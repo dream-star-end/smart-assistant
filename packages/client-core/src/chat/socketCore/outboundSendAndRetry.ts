@@ -37,6 +37,7 @@ export type { ClientDeviceClass }
 
 export type SendMessageParams = {
   switchAuthorization?: SwitchAuthorizationLike
+  draftChatProjectId?: string
   sessId: string
   agentId: string
   text: string
@@ -232,6 +233,7 @@ function buildSendInboundPayload(
     channel: 'webchat',
     peer: { id: sessId, kind: 'dm' },
     agentId: p.agentId,
+    ...(p.draftChatProjectId ? { draftChatProjectId: p.draftChatProjectId } : {}),
     content: {
       text: p.text,
       ...(hasDistinctDisplay ? { displayText: p.displayText } : {}),
@@ -301,6 +303,7 @@ export async function sendUserMessageFlow(
   const userMsg = addMessage(sess, 'user', p.displayText ?? p.text, {
     ...(authorization ? { id: authorization.requestId } : {}),
     status: 'queued',
+    ...(p.draftChatProjectId ? { _draftChatProjectId: p.draftChatProjectId } : {}),
     ...(clientDeviceClass ? { _clientDeviceClass: clientDeviceClass } : {}),
     _media: media?.filter((m) => m.hidden !== true),
     _retryMedia: p.imageEdit ? outboundMedia : undefined,
@@ -515,6 +518,8 @@ export async function retryUserMessageFlow(
   }
   const clientDeviceClass = ctx.host?.detectClientDeviceClass?.()
   const payload = buildRetryInboundPayload(sess.id, agentId, replay, routing, clientDeviceClass)
+  const draft = userMsg._draftChatProjectId ?? source._draftChatProjectId
+  if (draft) payload.draftChatProjectId = draft
   applyRetryIdentityAndIdempotency(sess, userMsg, payload, terminal, nextId)
   if (clientDeviceClass) userMsg._clientDeviceClass = clientDeviceClass
   userMsg.status = 'sending'

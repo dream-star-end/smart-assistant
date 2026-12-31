@@ -895,18 +895,18 @@ test("dream_scope returns authoritative owner & project binding only for contain
       ...fake.storage,
       async verifyClientSessionOwnership(sessionId, userId) {
         assert.equal(userId, "c:42");
-        if (sessionId === "web-personal" || sessionId === "web-proj" || sessionId === "web-bad-bind") {
+        if (["web-personal", "web-proj", "web-bad-bind", "web-chat-only"].includes(sessionId)) {
           return "owner";
         }
         if (sessionId === "web-foreign") return "forbidden";
         return "not_found";
       },
       async getChatProjectBindBySessionId(sessionId) {
-        if (sessionId === "web-proj") {
+        if (sessionId === "web-proj" || sessionId === "web-chat-only") {
           return {
             chatProjectId: "cp-1",
             userId: "c:42",
-            boardProjectId: "board-alpha",
+            boardProjectId: sessionId === "web-proj" ? "board-alpha" : null,
             name: "Alpha",
             instructions: null,
           };
@@ -931,7 +931,7 @@ test("dream_scope returns authoritative owner & project binding only for contain
       auth: `Bearer ${TOKEN_U42}`,
       body: {
         action: "dream_scope",
-        sessionIds: ["web-personal", "web-proj", "web-bad-bind", "web-foreign", "web-missing"],
+        sessionIds: ["web-personal", "web-proj", "web-bad-bind", "web-foreign", "web-missing", "web-chat-only"],
       },
     }),
     res,
@@ -944,6 +944,7 @@ test("dream_scope returns authoritative owner & project binding only for contain
       "web-personal": { bound: false, boardProjectId: null },
       "web-proj": { bound: true, boardProjectId: "board-alpha" },
     },
+    unsupported: ["web-chat-only"],
   });
 });
 

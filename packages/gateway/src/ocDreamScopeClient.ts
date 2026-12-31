@@ -8,7 +8,10 @@ export interface MasterDreamScopeEntry {
   readonly bound: boolean
   readonly boardProjectId: string | null
 }
-export type MasterDreamScopeMap = ReadonlyMap<string, MasterDreamScopeEntry>
+export type MasterDreamScopeMap = ReadonlyMap<string, MasterDreamScopeEntry> & {
+  /** Never part of the grant map. Only owner-verified unsupported chat projects. */
+  readonly unsupported?: ReadonlySet<string>
+}
 
 const _dreamQueueLim = createLimitRegistry()
 _dreamQueueLim.register({
@@ -32,7 +35,7 @@ _dreamQueueLim.register({
   value: 128,
 })
 const MASTER_DREAM_SCOPE_TIMEOUT_MS = _dreamQueueLim.resolve('gateway.auto_dream_queue.master_scope_timeout_ms')
-const MASTER_DREAM_SCOPE_BATCH_MAX = _dreamQueueLim.resolve('gateway.auto_dream_queue.master_scope_batch_max')
+export const MASTER_DREAM_SCOPE_BATCH_MAX = _dreamQueueLim.resolve('gateway.auto_dream_queue.master_scope_batch_max')
 
 function containerTriggerMatchesTenant(triggerUserId: string): boolean {
   const ocUid = containerBindingSettings().OC_USER_ID?.trim()
@@ -45,7 +48,7 @@ export function managedPendingOwner() {
   return id && /^[1-9]\d*$/.test(id) && masterChannelEndpoint() ? id : undefined
 }
 
-function parseMasterDreamScopes(raw: unknown): Map<string, MasterDreamScopeEntry> | null {
+function parseMasterDreamScopes(raw: unknown): MasterDreamScopeMap | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const body = raw as Record<string, unknown>
   if (body.ok !== true || !body.scopes || typeof body.scopes !== 'object' || Array.isArray(body.scopes)) {
@@ -60,7 +63,10 @@ function parseMasterDreamScopes(raw: unknown): Map<string, MasterDreamScopeEntry
     if (row.bound ? !row.boardProjectId : row.boardProjectId !== null) return null
     map.set(sessionId, { bound: row.bound, boardProjectId: row.boardProjectId })
   }
-  return map
+  if (body.unsupported === undefined) return map
+  if (!Array.isArray(body.unsupported) || body.unsupported.length > MASTER_DREAM_SCOPE_BATCH_MAX ||
+      !body.unsupported.every(id => typeof id === 'string' && isCanonicalSessionId(id) && !map.has(id))) return null
+  return Object.assign(map, { unsupported: new Set<string>(body.unsupported) })
 }
 
 /**
@@ -81,6 +87,7 @@ export async function fetchMasterAutoDreamScopes(
 export async function fetchMasterAutoDreamScopesChecked(
   peerIds: readonly string[],
   triggerUserId: string,
+  signal?: AbortSignal,
 ): Promise<MasterDreamScopeMap | null | undefined> {
   const master = masterChannelEndpoint()
   if (!master) return undefined
@@ -88,11 +95,12 @@ export async function fetchMasterAutoDreamScopesChecked(
   const batch = [...new Set(peerIds.filter(isCanonicalSessionId))]
   if (!batch.length || batch.length > MASTER_DREAM_SCOPE_BATCH_MAX) return null
   try {
+    const timeout = AbortSignal.timeout(MASTER_DREAM_SCOPE_TIMEOUT_MS)
     const res = await postDreamScope(
       `${master.baseUrl}${ASSISTANT_SESSIONS_INTERNAL_PATH}`,
       master.bearer,
       batch,
-      AbortSignal.timeout(MASTER_DREAM_SCOPE_TIMEOUT_MS),
+      signal ? AbortSignal.any([signal, timeout]) : timeout,
     )
     if (!res.ok) return null
     return parseMasterDreamScopes(await res.json())

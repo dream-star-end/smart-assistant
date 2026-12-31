@@ -87,7 +87,11 @@ test('managed learning over a full page: an outage cannot advance the oldest pro
     assert.equal(queue.unknownSources, 1)
     assert.equal(queue.scopedCount, 94)
     assert.equal(queue.pendingSessions, 95)
-    assert.equal((await create().getPublicStatus(agentId)).pendingSessions, 94)
+    // Raw markers include a foreign and a rebound session. The verified
+    // settings projection must not promise to learn either of them.
+    const status = await create().getPublicStatus(agentId)
+    assert.equal(status.pendingSessions, 92)
+    assert.equal(status.excludedSources, 2)
     const dir = new MemoryDir(agentId)
     for (const i of [0, 1]) {
       const file = `note-${i}.md`

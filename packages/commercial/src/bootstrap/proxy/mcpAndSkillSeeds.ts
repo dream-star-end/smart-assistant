@@ -169,6 +169,8 @@ export function assembleMcpAndSkillHandlers(
   });
   const autoDreamPolicyHandler: AutoDreamPolicyHandler = makeAutoDreamPolicyHandler({
     identityRepo,
+    selfhost: deps.runtimeChannel === "v5" &&
+      deps.flavorIdentity.status === "ok" && deps.flavorIdentity.flavor === "selfhost",
   });
   const autoDreamOptimizerHandler = makeAutoDreamOptimizerHandler({
     identityRepo,

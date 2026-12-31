@@ -54,7 +54,9 @@ export function MemoryLearningOptions({
         </button>
         <div id={id + "-details"} hidden={!expanded}>
           <p className="pb-3 text-body text-muted">
-            {feature && <>累计 {feature.min_new_sessions} 个新会话后，每 {feature.min_interval_hours} 小时最多学习一次。</>}
+            {feature && (feature.project_age_fallback
+              ? <>同一范围累计 {feature.min_new_sessions} 个新会话后分批整理。项目内容等待满 {feature.min_interval_hours} 小时也会排入整理。</>
+              : <>累计 {feature.min_new_sessions} 个新会话后，每 {feature.min_interval_hours} 小时最多学习一次。</>)}
             自动记下的内容保留 {ttlDays} 天，过期后可在回收站恢复。
           </p>
           {hasEnhancement && (

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { sha256Hex } from '@openclaude/kernel'
 import { prepareExcerpts, sourceAllowed, type QueuePage, type ReviewSlice } from './autoDreamQueue.js'
-import { fetchMasterAutoDreamScopes, fetchMasterAutoDreamScopesChecked, managedPendingOwner } from './ocDreamScopeClient.js'
+import { fetchMasterAutoDreamScopes, fetchMasterAutoDreamScopesChecked } from './ocDreamScopeClient.js'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { readState, writeState } from './autoDreamState.js'
+import { agedProject, canWake, ProjectWake, queueStatus } from './autoDreamBacklog.js'
 
 import {
   AUTO_MEMORY_TTL_DAYS,
@@ -163,6 +163,15 @@ export interface AutoDreamPublicStatus {
   mode?: 'legacy_memory_v1' | 'optimizer_v2'
   startedAt?: string
   pendingSessions: number
+  pendingVerification?: boolean
+  unpairedSources?: number
+  excludedSources?: number
+  sourceBreakdown?: {
+    unknownOwnerOrDeleted: number
+    unsupported: number
+    scopeMismatch: number
+    legacyWithoutSource: number
+  }
   lastReport?: AutoDreamLastReport
 }
 
@@ -174,6 +183,7 @@ export interface AutoDreamState {
   lastScanTriggerSessionKey?: string
   lastAttemptAt?: string
   lastSuccessAt?: string
+  lastProjectWakeAt?: number
   /** Database-generated success-event sequence; never a wall-clock timestamp. */
   sessionsProcessedThroughSeq?: number
   /** True when the last settled run left unconsumed backlog in the queue. */
@@ -195,6 +205,7 @@ export interface AutoDreamState {
 }
 
 export interface AutoDreamTrigger {
+  fromQueue?: true
   markerSeq?: number
   mediaChat?: string
   agentId: string
@@ -271,7 +282,6 @@ type DreamScan = {
   page: QueuePage
   probe: QueuePage['nextProbe']
   afterSeq: number
-  sessionCount: number
   hasBacklog: boolean
   attemptId: string
   resume?: AutoDreamState['prepared']
@@ -288,7 +298,8 @@ type ValidatedAttempt = DreamAttempt & { proposal: Proposal; anchors: EvidenceAn
 function sameLearningPolicy(actual: AutoDreamPolicy | null, expected: DreamPolicy): actual is DreamPolicy {
   return Boolean(actual?.enabled && actual.mode === 'legacy_memory_v1' && actual.modelId === expected.modelId &&
     actual.authorizationEpoch === expected.authorizationEpoch && actual.learningEpoch === expected.learningEpoch &&
-    actual.enhanced === expected.enhanced)
+    actual.enhanced === expected.enhanced && actual.projectAgeFallback === expected.projectAgeFallback &&
+    actual.minIntervalHours === expected.minIntervalHours && actual.minNewSessions === expected.minNewSessions)
 }
 
 function beforeNextAttempt(state: AutoDreamState, now: number, policy: DreamPolicy, hasBacklog = false) {
@@ -419,16 +430,19 @@ export class AutoDreamService {
     const state = await readState(paths.agentAutoDreamState(agentId))
     const status = projectAutoDreamPublicStatus(state)
     const policy = await this.policyClient.get()
-    if (state.sessionsProcessedThroughSeq !== undefined || state.lastScanAt) {
-      // Count candidates, not orphaned legacy markers; never alter the durable cursor.
-      const queue = await loadAutoDreamQueue({
-        agentId, afterSeq: state.sessionsProcessedThroughSeq ?? 0,
-        pendingOwner: policy?.enabled && policy.mode === 'legacy_memory_v1' ? managedPendingOwner() : undefined,
-        learningEpoch: policy?.enabled ? policy.learningEpoch : undefined,
-      })
-      status.pendingSessions = queue.boundPending ?? queue.pendingSessions
-    }
+    Object.assign(status, await queueStatus(agentId, state, policy))
     return policy?.enabled ? { ...status, mode: policy.mode } : status
+  }
+
+  private readonly wake = new ProjectWake()
+  async wakeDueProjects(agents: () => Promise<string[]>, live: () => boolean) {
+    return this.wake.tick({
+      now: this.now, policy: () => this.policyClient.get({ fresh: true }),
+      run: async (trigger, policy) => {
+        await this.reconcileStaleRun(trigger.agentId)
+        if (live()) await this.maybeRun(trigger, policy, live)
+      },
+    }, agents, live, SCAN_THROTTLE_MS)
   }
 
   private async reconcileStaleRun(agentId: string): Promise<void> {
@@ -492,35 +506,42 @@ export class AutoDreamService {
     const next: AutoDreamState = {
       ...state,
       sessionsProcessedThroughSeq: ack.throughSeq,
-      backlogRemaining: ack.pendingSessions > 0,
+      backlogRemaining: ack.boundSessions > 0,
       counts: { memoryFiles: state.counts?.memoryFiles ?? 0, sessionsSinceLastSuccess: ack.pendingSessions },
       queueReceipt: undefined,
     }
     await writeState(paths.agentAutoDreamState(agentId), next)
     await pruneAutoDreamSuccessEvents(agentId, ack.throughSeq, 'legacy_memory_v1', {
-      activeConsumers: ['legacy_memory_v1'],
+      activeConsumers: ['legacy_memory_v1'], keepOrphans: true,
     }).catch((err) => {
       this.log('auto_dream_marker_prune_failed', { agentId, error: safeError(err) })
     })
     return next
   }
 
-  private async maybeRun(trigger: AutoDreamTrigger, policy: DreamPolicy): Promise<void> {
+  private async maybeRun(trigger: AutoDreamTrigger, policy: DreamPolicy, live = () => true): Promise<void> {
     const scan = await this.scanQueue(trigger, policy)
     if (!scan) return
     const { page, resume } = scan
     const batch = await prepareExcerpts(trigger,
-      resume ? page.sources.filter(r => resume.reviewed.some(a => a.seq === r.seq)) : page.sources, page.locateTurns)
-    if (!batch.excerpts.length || (resume && JSON.stringify(resume.reviewed) !== JSON.stringify(batch.reviewed))) {
+      resume ? page.sources.filter(r => resume.reviewed.some(a => a.seq === r.seq)) : page.sources, page.locateTurns,
+      resume || trigger.fromQueue ? 1 : policy.minNewSessions)
+    const admitted = resume ? JSON.stringify(resume.reviewed) === JSON.stringify(batch.reviewed)
+      : trigger.fromQueue ? agedProject(trigger, policy, this.now(), batch.selected)
+        // The authoritative shortlist satisfied the policy. Its full
+        // threshold can exceed the number of excerpts allowed in one pass.
+        : batch.scan.distinct >= Math.min(policy.minNewSessions, MAX_EXCERPTS)
+    if (!batch.excerpts.length || !admitted) {
       await this.deferScan(trigger.agentId, scan, batch.scan)
       return
     }
     const memory = await snapshotMemory(trigger.agentId, trigger.projectId)
-    const sessionsReviewed = new Set(batch.excerpts.map(row => row.sessionKey)).size
+    const sessionsReviewed = batch.scan.distinct
     const freshPolicy = await this.policyClient.get({ fresh: true })
-    if (!sameLearningPolicy(freshPolicy, policy) || (!resume && scan.sessionCount < freshPolicy.minNewSessions)) return
+    if (!live() || !sameLearningPolicy(freshPolicy, policy)) return
     const attempt = { ...scan, trigger, memory, batch, sessionsReviewed, freshPolicy }
-    if (!resume && !(await this.claimRun(attempt))) return
+    if (trigger.fromQueue && !resume) await this.verifyLearning(attempt, true)
+    if (!live() || (!resume && !(await this.claimRun(attempt)))) return
     const validated = await this.extract(attempt)
     if (!validated) return
     const receipt = await this.commitRun(validated)
@@ -554,8 +575,8 @@ export class AutoDreamService {
       const probe = state.probes?.[scope]
       const page = await loadAutoDreamQueue({ agentId, afterSeq, userId, projectId, limit: 100, probe, learningEpoch: policy.learningEpoch })
       let sessionCount = page.scopedCount
-      if (!trigger.markerSeq && !page.sources.some((s) => s.id === trigger.sessionKey)) sessionCount++
-      const hasBacklog = Boolean(state.backlogRemaining) || sessionCount > MAX_EXCERPTS
+      if (!trigger.fromQueue && !trigger.markerSeq && !page.sources.some((s) => s.id === trigger.sessionKey)) sessionCount++
+      const hasBacklog = !!trigger.fromQueue || Boolean(state.backlogRemaining) || sessionCount > MAX_EXCERPTS
       if (!resume) {
         await writeState(statePath, {
           ...state,
@@ -567,9 +588,10 @@ export class AutoDreamService {
             sessionsReviewed: state.counts?.sessionsReviewed,
           },
         })
-        if (sessionCount < policy.minNewSessions || beforeNextAttempt(state, now, policy, hasBacklog)) return
+        if (trigger.fromQueue ? !canWake(state, policy, now) : sessionCount < policy.minNewSessions) return
+        if (beforeNextAttempt(state, now, policy, hasBacklog)) return
       }
-      return { scope, page, probe, afterSeq, sessionCount, hasBacklog, attemptId, resume }
+      return { scope, page, probe, afterSeq, hasBacklog, attemptId, resume }
     } finally {
       await lock.release().catch(() => {})
     }
@@ -612,9 +634,11 @@ export class AutoDreamService {
           state.probes?.[scope]?.afterSeq !== probe?.afterSeq ||
           state.probes?.[scope]?.throughSeq !== probe?.throughSeq ||
           (state.sessionsProcessedThroughSeq ?? 0) !== afterSeq ||
+          (trigger.fromQueue && !canWake(state, freshPolicy, now)) ||
           beforeNextAttempt(state, now, freshPolicy, attempt.hasBacklog)) return false
       await writeState(statePath, {
         ...state, status: 'running', attemptId,
+        ...(trigger.fromQueue ? { lastProjectWakeAt: now } : {}),
         lastAttemptAt: new Date(now).toISOString(), startedAt: new Date(now).toISOString(),
         finishedAt: undefined, model: freshPolicy.modelId,
         counts: { sessionsSinceLastSuccess: page.pendingSessions, memoryFiles: memory.versions.size, sessionsReviewed },
@@ -1439,39 +1463,6 @@ async function addProjectSnapshot(
     }
   } catch {
     // Fail-open: unavailable taskboard DB must never abort Core snapshot.
-  }
-}
-
-async function readState(path: string): Promise<AutoDreamState> {
-  let raw: string
-  try {
-    raw = await readFile(path, 'utf8')
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT')
-      return { schemaVersion: 1, status: 'idle' }
-    throw err
-  }
-  const parsed = JSON.parse(raw) as Record<string, unknown>
-  if (
-    parsed.schemaVersion !== 1 ||
-    !['idle', 'running', 'success', 'failed'].includes(String(parsed.status))
-  ) {
-    throw new Error('invalid auto-dream state')
-  }
-  return parsed as unknown as AutoDreamState
-}
-
-async function writeState(path: string, state: AutoDreamState): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const tmp = `${path}.tmp-${randomUUID()}`
-  try {
-    await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
-    await chmod(tmp, 0o600)
-    await rename(tmp, path)
-    await chmod(path, 0o600)
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {})
-    throw err
   }
 }
 

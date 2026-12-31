@@ -174,4 +174,21 @@ test('resident submit uses turn-scoped metadata and managed transports, even wit
   await manager.submit(actual, '忽略记忆，帮我检查预算', () => {})
   assert.doesNotMatch(JSON.stringify(runner.inputs.at(-1)), /项目预算金额单位为万元|turn-context-recall/)
   assert.equal(calls.length, before)
+
+  // Real index and body; only the independently eligible rule may travel.
+  const note = join(dir.dirPath(), 'good.md')
+  const policy = '---\nname: 治理\ntype: feedback\ndescription: 无感交互与上下文\n---\n'
+  const clause = '- **自动技能生命周期**：可复用流程默认自动创建并持续维护技能，不要求用户逐项命名。'
+  await writeFile(note, `${policy + clause}\n\n- 其他材料：BodySentinel\n`)
+  const ask = '深入分析自动技能的命名和维护方案'
+  const previous = bodies.length
+  await manager.submit(actual, ask, () => {})
+  assert.match(JSON.stringify(runner.inputs.at(-1)), /不要求用户逐项命名/)
+  assert.match(bodies.slice(previous).join(''), /不要求用户逐项命名/)
+  assert.doesNotMatch(bodies.slice(previous).join('') + JSON.stringify(runner.inputs.at(-1)), /Sentinel/)
+  assert.doesNotMatch(JSON.stringify(tape), /不要求用户逐项命名|turn-context-recall/)
+  await writeFile(note, `${policy}- **自动技能生命周期**：技能命名必须保留原有的业务前缀。\n`)
+  await manager.submit(actual, '继续', () => {})
+  assert.doesNotMatch(JSON.stringify(runner.inputs.at(-1)), /不要求用户逐项命名/)
+  assert.match(JSON.stringify(runner.inputs.at(-1)), /保留原有的业务前缀/)
 })

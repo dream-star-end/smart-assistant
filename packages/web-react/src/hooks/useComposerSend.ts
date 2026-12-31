@@ -671,7 +671,7 @@ function turnCollabFields(
 
 function dispatchTurn(
   c: SendControls, dest: Destination, owner: SendOwner, turn: Turn, tiers: TurnTiers,
-  payload: Pick<SendFrame, "displayText" | "media" | "imageEdit" | "replyTo" | "roundtableHandoff"> & {
+  payload: Pick<SendFrame, "draftChatProjectId" | "displayText" | "media" | "imageEdit" | "replyTo" | "roundtableHandoff"> & {
     target?: SendTarget;
     persistentTurn?: boolean;
     authorization?: SwitchAuthorization | null;
@@ -686,6 +686,7 @@ function dispatchTurn(
         sendScrollRef?.current?.(messageId);
       }
     },
+    ...(payload.draftChatProjectId ? { draftChatProjectId: payload.draftChatProjectId } : {}),
     ...(authorization ? { switchAuthorization: authorization } : {}),
     sessId: sessionId,
     agentId: agent.id,
@@ -701,18 +702,17 @@ function dispatchTurn(
   });
 }
 
-// Project and device are independent patches. Either may beat the row's PUT;
-// retry that field once, without blocking the user or retrying the message.
+// Device selection is independent. Project intent travels with the queued
+// message: a background PATCH could otherwise arrive after admission or a move.
 function patchDraftMetadata(
   { authAtStart, recoveryIdentityIsCurrent }: SendOwner, sessionId: string,
-  patch: { projectId: string } | { executionDeviceId: string },
+  patch: { executionDeviceId: string },
 ) {
   const apply = (retry: boolean) => {
     if (!recoveryIdentityIsCurrent()) return;
-    api.patchSessionMeta(authAtStart, sessionId, patch).catch((error: unknown) => {
+    api.patchSessionMeta(authAtStart, sessionId, patch).catch(() => {
       if (!recoveryIdentityIsCurrent()) return;
       if (retry) window.setTimeout(() => apply(false), 1500);
-      else if ("projectId" in patch) console.warn("patchSessionMeta(projectId) failed", error);
     });
   };
   apply(true);
@@ -769,7 +769,6 @@ function completeTurn(
     if (draftProjectRef.current === sendProjectId && (!target || selectedSessionIdRef.current === sessionId)) {
       setDraftProject(null);
     }
-    patchDraftMetadata(owner, sessionId, { projectId: sendProjectId });
   }
   if (execDevice) patchDraftMetadata(owner, sessionId, { executionDeviceId: execDevice });
 }
@@ -884,6 +883,8 @@ export function useComposerSend({
       const materialized = ensureTurnSession(c, dest, owner, draft, message.sessionTitle, target);
       const sent = await dispatchTurn(c, dest, owner, turn, tiers, {
         authorization, media, imageEdit, displayText, replyTo, target, roundtableHandoff, persistentTurn,
+        ...(owner.sendProjectId && (draft || materialized) && !isAssistantPrimarySessionId(dest.sessionId)
+          ? { draftChatProjectId: owner.sendProjectId } : {}),
       });
       if (sent === false || !owner.recoveryIdentityIsCurrent()) return false;
       completeTurn(c, dest, owner, draft, recovery, message.sessionTitle, materialized, target);

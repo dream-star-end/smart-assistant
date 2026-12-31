@@ -140,7 +140,7 @@ export async function skillLearningSettings(action?: SkillLearningAction): Promi
     const item = (await summary(before)).items.find(row => row.id === action.id)
     if (!item || item.locked) throw invalidLearning()
   }
-  const state = await changeLearning(current => manage(current, action), true)
+  const state = await changeLearning(current => manage(current, action), true, action.action === 'clear')
   if (!state) throw invalidLearning(true)
   for (const notify of consentListeners) {
     try { notify(state.enabled, maintenanceGrant(state)) } catch { /* observation is best effort */ }

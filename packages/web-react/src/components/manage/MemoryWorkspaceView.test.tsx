@@ -681,6 +681,19 @@ test("更多菜单直达最近变化，过往失败不会显示为设置异常�
   expect(await screen.findByRole("switch", { name: "自动记住新内容" })).toBeChecked();
 });
 
+test("部分来源待核实时只在最近变化说明，不把初筛数展示为学习承诺", async () => {
+  vi.mocked(api.getAutoDreamReport).mockResolvedValue({
+    status: "idle", pendingSessions: 39, pendingVerification: true, excludedSources: 16,
+  });
+  renderView();
+  await screen.findByText("深色模式偏好");
+  expect(screen.queryByText(/部分对话尚待核实/)).not.toBeInTheDocument();
+  openDropdown(screen.getByTestId("memory-more-trigger"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "最近变化" }));
+  expect(await screen.findByText(/部分对话尚待核实/)).toBeVisible();
+  expect(screen.queryByText(/39 个|16 条/)).not.toBeInTheDocument();
+});
+
 test("停止记住新内容时一并撤回增强整理，不会改动已有记忆的参考授权", async () => {
   vi.mocked(api.getMemoryIndex).mockResolvedValue({
     kind: "index", text: "", files: [active], personalRecallEnabled: true,

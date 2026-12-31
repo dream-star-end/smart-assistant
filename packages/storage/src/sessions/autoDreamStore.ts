@@ -195,8 +195,10 @@ interface QueueScope {
   userId?: string
   projectId?: string
   limit?: number
-  /** Status only: count recorded candidates, not historical cadence markers. */
+  /** Metadata for the verified status and idle scan. Never a content grant. */
   pendingOwner?: string
+  projectBefore?: number
+  inspection?: { after: number; limit: number }
   /** A bounded read window only; never used to acknowledge or prune work. */
   probe?: { afterSeq: number; throughSeq: number }
 }
@@ -206,15 +208,24 @@ function readQueue(db: Db, opts: QueueScope) {
     WHERE e.agent_id=? AND e.seq>? AND e.channel IN ('webchat','wechat','wecom','feishu','dingtalk','qq','telegram','discord','slack')
     AND COALESCE(s.done,0)<=0`
   const params = [opts.agentId, opts.afterSeq]
-  const boundPending = opts.pendingOwner ? db.prepare(`SELECT COUNT(DISTINCT e.session_id) AS n
+  const pending = opts.pendingOwner ? db.prepare(`SELECT e.*,s.user_id,s.project_id,s.turn_idx,s.peer_id
     ${where} AND s.done=0 AND s.user_id IN ('default',?,?)
     AND (e.channel!='webchat' OR s.peer_id IS NOT NULL)
-    AND (SELECT epoch FROM auto_dream_source_grants WHERE seq=e.seq) IS ?`)
-    .get(...params, opts.pendingOwner, `c:${opts.pendingOwner}`, opts.learningEpoch ?? null) as { n: number } : undefined
+    AND (SELECT epoch FROM auto_dream_source_grants WHERE seq=e.seq) IS ?
+    AND (? IS NULL OR (s.project_id IS NOT NULL AND e.completed_at<=?))
+    AND e.seq>? ORDER BY e.seq LIMIT ?`)
+    .all(...params, opts.pendingOwner, `c:${opts.pendingOwner}`, opts.learningEpoch ?? null,
+      opts.projectBefore ?? null, opts.projectBefore ?? null,
+      opts.inspection?.after ?? opts.afterSeq, opts.inspection ? opts.inspection.limit + 1 : -1) as Array<AutoDreamSuccessDbRow & {
+        user_id: string; project_id: string | null; turn_idx: number; peer_id: string | null
+      }> : undefined
+  const more = pending && opts.inspection && pending.length > opts.inspection.limit
+  if (more) pending?.pop()
   const stats = db.prepare(`SELECT COUNT(DISTINCT e.session_id) AS pendingSessions,
-      COUNT(*)-COUNT(s.seq) AS unknownSources, MIN(e.completed_at) AS oldestAt, MIN(e.seq) AS firstPending
+      COUNT(*)-COUNT(s.seq) AS unknownSources, MIN(e.completed_at) AS oldestAt, MIN(s.seq) AS firstPending,
+      COUNT(DISTINCT CASE WHEN s.done=0 THEN e.session_id END) AS boundSessions
       ${where}`).get(...params) as {
-    pendingSessions: number; unknownSources: number; oldestAt: number | null; firstPending: number | null
+    pendingSessions: number; unknownSources: number; oldestAt: number | null; firstPending: number | null; boundSessions: number
   }
   const scoped = where + ' AND s.done=0 AND s.user_id=? AND s.project_id IS ?' +
     ' AND (SELECT epoch FROM auto_dream_source_grants WHERE seq=e.seq) IS ?'
@@ -237,7 +248,17 @@ function readQueue(db: Db, opts: QueueScope) {
   const tail = rows.at(-1)
   return {
     ...stats,
-    boundPending: boundPending?.n,
+    boundPending: pending && !more ? new Set(pending.map(row => row.session_id)).size : undefined,
+    inspectAfter: more ? pending?.at(-1)?.seq : undefined,
+    candidates: pending?.map(row => ({
+      ...mapAutoDreamSuccessRow(row), peerId: row.peer_id, userId: row.user_id, projectId: row.project_id,
+    })),
+    async paired(seqs: number[], rowBudget: number, signal: AbortSignal) {
+      const preview = { rowBudget, signal, partial: false }
+      const read = await locateDreamTurns(db, pending ?? [], seqs, preview)
+      const paired = new Set(seqs.filter(seq => read(seq) !== null))
+      return { paired, partial: preview.partial }
+    },
     locateTurns: (seqs: number[]) => locateDreamTurns(db, rows, seqs),
     scopedCount: scopeStats.n,
     nextProbe: hasNext && tail ? { afterSeq: tail.seq, throughSeq: high } : undefined,
@@ -304,10 +325,10 @@ export async function settleAutoDreamQueue(opts: QueueScope & {
         opts.projectId ?? null, row.seq, opts.agentId)
       high = Math.max(high, row.seq)
     }
-    const { pendingSessions, firstPending } = readQueue(db, { agentId: opts.agentId, afterSeq: opts.afterSeq })
+    const { pendingSessions, firstPending, boundSessions } = readQueue(db, { agentId: opts.agentId, afterSeq: opts.afterSeq })
     // A gap can precede completed work in a different scope. Its source must survive.
     const throughSeq = firstPending === null ? high : Math.min(high, firstPending - 1)
-    return { pendingSessions, throughSeq }
+    return { pendingSessions, throughSeq, boundSessions }
   })()
 }
 
@@ -321,7 +342,7 @@ export async function pruneAutoDreamSuccessEvents(
   agentId: string,
   throughSeq: number,
   consumer: AutoDreamConsumer = 'legacy_memory_v1',
-  options?: { activeConsumers?: readonly AutoDreamConsumer[] },
+  options?: { activeConsumers?: readonly AutoDreamConsumer[]; keepOrphans?: boolean },
 ): Promise<void> {
   const db = await getSessionsDb()
   ensureQueue(db)
@@ -343,6 +364,17 @@ export async function pruneAutoDreamSuccessEvents(
     }
     const minSeq = Math.min(...consumers.map((row) => row.through_seq))
     if (minSeq <= 0) return
+    // Orphaned legacy cadence events have no possible consent binding. Skip
+    // them logically without deleting them or moving the optimizer's cursor.
+    if (options?.keepOrphans) {
+      const removed = db.prepare(`DELETE FROM auto_dream_success_events
+        WHERE agent_id=? AND seq<=? AND seq IN (SELECT seq FROM auto_dream_sources WHERE done IN (1,2))
+        RETURNING seq`).all(agentId, minSeq) as { seq: number }[]
+      const ids = JSON.stringify(removed.map(r => r.seq))
+      db.prepare('DELETE FROM auto_dream_source_grants WHERE seq IN (SELECT value FROM json_each(?))').run(ids)
+      db.prepare('DELETE FROM auto_dream_sources WHERE seq IN (SELECT value FROM json_each(?))').run(ids)
+      return
+    }
     db.prepare(`DELETE FROM auto_dream_source_grants WHERE seq IN
       (SELECT seq FROM auto_dream_success_events WHERE agent_id=? AND seq<=?)`).run(agentId, minSeq)
     db.prepare(`DELETE FROM auto_dream_sources WHERE seq IN

@@ -3,6 +3,16 @@
   "note": "Authoritative V5 Selfhost feature flag TTL registry (OCV5-847, Blueprint §4.2 ③). Temporary rollout flags default to <=30d TTL; permanent capability/safety toggles must set permanent=true with justification. Monotonicity is guarded by scripts/check-monotonic-baselines.ts.",
   "flags": [
     {
+      "name": "OC_CONTEXT_GOVERNANCE",
+      "owner": "@dream-star-end",
+      "createdAt": "2026-12-31",
+      "expireAt": null,
+      "permanent": true,
+      "ticket": "OCV5-1762",
+      "scope": "packages/protocol/src/contextGovernance.ts",
+      "description": "Shared runtime rollback controls for context governance. Memory 5.3 ranking, project wakes and method maintenance can be independently suspended without changing consent or deleting evidence."
+    },
+    {
       "name": "OC_SELFHOST_IMAGE_HANDOFF",
       "owner": "@dream-star-end",
       "createdAt": "2026-12-14",

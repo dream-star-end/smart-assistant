@@ -117,3 +117,49 @@ test('relay pins the attempt, sends only validated fields once and never reports
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('bound selfhost methods use only the signed supplemental channel, never a personal save or anonymous read', async () => {
+  const projectId = '0f4ba158-2000-4000-a123-000000000000'
+  const root = await mkdtemp(join(tmpdir(), 'method-relay-'))
+  const caller = join(root, 'attempt')
+  const seen: string[] = []
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const input = JSON.parse(body)
+    assert.equal(input.projectId, projectId)
+    assert.equal(req.headers['x-openclaude-delegate-context'], 'test-project-caller')
+    assert.equal(input.consume, input.operation === 'learn')
+    seen.push(input.operation)
+    res.end(JSON.stringify({ allowed: true, text: input.operation === 'method-view'
+      ? '[source: project method, read-only] 复核稿件版本' : '### project-method-53' }))
+  })
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address()
+    assert.ok(addr && typeof addr !== 'string')
+    await writeFile(caller, 'test-project-caller')
+    const env = {
+      OPENCLAUDE_PROJECT_ID: projectId, OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
+      OPENCLAUDE_GATEWAY_PORT: String(addr.port), OPENCLAUDE_DELEGATE_CONTEXT_FILE: caller,
+      OPENCLAUDE_GATEWAY_TOKEN: 'test-only',
+    }
+    await withSession(env, async client => {
+      assert.ok((await client.listTools()).tools.some(t => t.name === 'skill_learn'))
+      const call = (name: string, args: object) => client.callTool({ name, arguments: { ...args } })
+      assert.match(JSON.stringify(await call('skill_learn', proposal)), /已接收/)
+      assert.match(JSON.stringify(await call('skill_search', { query: '项目版本' })), /project-method-53/)
+      assert.match(JSON.stringify(await call('skill_view', { name: 'project-method-53' })), /复核稿件版本/)
+      assert.equal((await call('skill_view', { name: 'project-method-53', subfile: 'scripts/x' })).isError, true)
+    })
+    for (const extra of [{ OC_SELFHOST_ENGINE_LOCAL_TURNS: '0' }, { OPENCLAUDE_ADVISOR_READ_ONLY: '1' }]) {
+      await withSession({ ...env, ...extra }, async client => {
+        assert.equal((await client.listTools()).tools.some(t => t.name === 'skill_learn'), false)
+      })
+    }
+    assert.deepEqual(seen, ['learn', 'method-search', 'method-view'])
+  } finally {
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -122,3 +122,23 @@ test('feedback expires and an explicit clear also invalidates in-flight reads', 
   now += 24 * 60 * 60_000
   assert.equal(begin().bias(table), 0)
 })
+
+test('native table delivery is observable locally, not a Markdown match or a vote for an example', () => {
+  const generic = { ...table, hook: '优先用表格' }
+  const widget = (body: string) => `\x60\x60\x60ui\n${body}\n\x60\x60\x60`
+  const valid = widget('{"type":"table","columns":["地区","金额"],"rows":[["西部",30]]}')
+  for (const [query, value] of [
+    ['列一个表格', valid],
+    ['给我本周汇总', widget('{"type":"table","columns":["地区","金额"],"rows":[]}')],
+    ['给我本周汇总', widget('{"type":"table","columns":["地区","金额"],"rows":[["西部"]]}')],
+    ['给我本周汇总', widget('{"type":"table","columns":["地区","金额"],"rows":[["西部",30]]')],
+    ['给我本周汇总', `示例：\n${valid}`],
+  ] as const) {
+    const outcome = begin(query).finish({ ...done, rows: [generic], answer: value })
+    assert.deepEqual(outcome?.matches, [])
+  }
+  const outcome = begin().finish({ ...done, rows: [generic, table], answer: valid })
+  assert.equal(outcome?.matches.length, 1)
+  assert.equal(begin('不要表格').bias(generic), -1)
+  assert.equal(begin().bias(table), 0)
+})

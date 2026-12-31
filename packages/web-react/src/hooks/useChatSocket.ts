@@ -151,6 +151,7 @@ export type UseChatSocket = {
   send: (p: {
     /** UI only; not part of the request, routing snapshot or persisted dispatch. */
     onLocalUser?: (messageId: string) => void;
+    draftChatProjectId?: string;
     switchAuthorization?:SwitchAuthorization;
     sessId: string;
     agentId: string;

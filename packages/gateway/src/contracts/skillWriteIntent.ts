@@ -1,6 +1,6 @@
 import {
-  currentSkillMaintenanceGrant, offerSkillMaintenance, privateSkillTurn,
-  stageSkillMaintenance, type SkillMaintenanceGrant,
+  currentSkillMaintenanceGrant, offerSkillMaintenance, methodTurn,
+  stageSkillMaintenance, readProjectMethod, type SkillMaintenanceGrant,
 } from './skillMaintenance.js'
 import type { McpCallerScope } from '../callerIdentity.js'
 import type { ExtendedInboundMessage } from '../inbound/types.js'
@@ -13,7 +13,7 @@ type Intent = {
   operations: ReadonlySet<'create' | 'update' | 'delete'>
   clientMessageId: string
   frame: ExtendedInboundMessage
-  auto?: { grant: SkillMaintenanceGrant; startedAt: number; controller: AbortController }
+  auto?: { board: string | null; grant: SkillMaintenanceGrant; startedAt: number; controller: AbortController }
   attempt?: { scope: McpCallerScope; current: () => boolean }
 }
 
@@ -93,12 +93,12 @@ export function bindSkillWriteIntent(session: AgentSession, frame: ExtendedInbou
     return
   }
   const grant = currentSkillMaintenanceGrant()
-  if (!grant || !privateSkillTurn(session) || frame.channel !== 'webchat') return
+  if (!grant || !methodTurn(session) || frame.channel !== 'webchat') return
   const text = directText(frame, clientMessageId)
   if (!text || /(?:不要|不许|禁止|别|勿|不必|无需|先不)(?:自动)?(?:记录|保存|学习|沉淀|记住)|仅(?:此|本)次|do not (?:save|remember|learn)/iu.test(text)) return
   intents.set(turn, {
     name: null, operations: new Set(), clientMessageId, frame,
-    auto: { grant, controller: turn, startedAt: Date.now() },
+    auto: { board: session.projectId ?? null, grant, controller: turn, startedAt: Date.now() },
   })
 }
 
@@ -123,15 +123,26 @@ export function bindSkillWriteAttempt(
     traceId: session._currentTurnTraceId, callers: new Set<string>(),
   }
   intent.attempt = { scope, current }
-  if (intent.auto && privateSkillTurn(session)) offerSkillMaintenance(scope, { ...intent.auto })
+  if (intent.auto && methodTurn(session)) offerSkillMaintenance(scope, session, intent.auto)
   return scope
+}
+
+export async function lookupProjectMethod(
+  session: AgentSession, callerHash: string, kind: 'search' | 'view', value: string,
+) {
+  const intent = active(session)
+  const attempt = intent?.attempt
+  if (!intent?.auto?.board || !attempt?.scope.callers.has(callerHash) || !attempt.current() ||
+      !session._persistActiveTurn || !session._currentTurnKey) return
+  const text = await readProjectMethod(attempt.scope, kind, value)
+  if (text && active(session)?.attempt === attempt && attempt.current()) return text
 }
 
 export function proposeSkillMaintenance(
   session: AgentSession, callerHash: string, name: string, proposal: unknown,
 ) {
   const intent = active(session)
-  if (!intent?.auto || !intent.attempt || !privateSkillTurn(session) ||
+  if (!intent?.auto || !intent.attempt || !methodTurn(session) ||
       !intent.attempt.scope.callers.has(callerHash) || !intent.attempt.current() ||
       !session._persistActiveTurn || !session._currentTurnKey) return false
   return stageSkillMaintenance(intent.attempt.scope, name, proposal)

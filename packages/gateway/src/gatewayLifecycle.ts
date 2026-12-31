@@ -51,6 +51,7 @@ export function gatewayHostView<T extends PrivateHost>(owner: import('./gatewayA
 }
 
 export interface GatewayLifecycleHost {
+  readonly autoDream: Pick<Gateway['autoDream'], 'wakeDueProjects'>
   readonly turnLifecycle: ReturnType<typeof import('./turnHost.js').bindTurnLifecycle>
   readonly delegatedWork: Pick<ReturnType<typeof import('./delegateGatewayWork.js').bindDelegatedWork>, 'recoverAtBoot'>
   startScheduling(config: Gateway['deps']['config']): ReturnType<typeof import('./cronTaskWebhook.js').startGatewayScheduling>
@@ -516,6 +517,12 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
 
   // TaskStore: schedule-triggered tasks run alongside cron (check every 60s)
   this._taskSchedulerTimer = setInterval(() => {
+    if (isEngineLocalTurnExempt() && !this._shuttingDown) {
+      void this.autoDream.wakeDueProjects(
+        async () => (await this._getAgentsConfig()).agents.map(a => a.id).filter(id => !isHiddenSystemAgentId(id)),
+        () => !this._shuttingDown,
+      ).catch(() => this.log.warn('auto_dream_wake_deferred'))
+    }
     this._tickScheduledTasks().catch((err) =>
       this.log.error('task-scheduler tick failed', undefined, err),
     )

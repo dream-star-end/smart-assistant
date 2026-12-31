@@ -483,6 +483,7 @@ function reconstructSteerPendingOfflineItem(
       },
       ...(replay.replyTo ? { replyToId: replay.replyTo.messageId } : {}),
       ...(clientDeviceClass ? { clientDeviceClass } : {}),
+      ...(user._draftChatProjectId ? { draftChatProjectId: user._draftChatProjectId } : {}),
       ...routingWireFields(routing, true),
       ts,
     },

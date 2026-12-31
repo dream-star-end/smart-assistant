@@ -1,6 +1,7 @@
 import type { MemoryDecision } from '@openclaude/storage'
 import type { Candidate, RecallProof } from './engine/semanticIndex.js'
 import type { Goal } from './taskMemoryIntent.js'
+import { contextFeature } from './settings/contextGovernance.js'
 
 /** Evidence affects the order of plausible memories, never their eligibility. */
 export interface TaskRanking {
@@ -8,6 +9,7 @@ export interface TaskRanking {
   prior?: Promise<(row: Candidate) => number>
   bias(row: Candidate): number
   facet(row: Candidate): 'preference' | 'correction' | 'project' | 'lesson' | 'reference'
+  trace?: { scored: number; nominated: number; reviewed: number }
 }
 
 type Scored = { row: Candidate; score: number }
@@ -21,7 +23,7 @@ function shortlist(ranked: Scored[], task: TaskRanking) {
     const bias = task.bias(row)
     const adjustment = Math.max(-1, Math.min(0.5, bias)) * 0.04
     const relevance = score + Math.min(0.065, row.rank * 0.003) + adjustment
-    return [{ row, relevance, adjustment, facet: task.facet(row) }]
+    return [{ row, score, relevance, adjustment, facet: task.facet(row) }]
   }).sort((a, b) => b.relevance - a.relevance)
   const facets = new Set<string>()
   const first = choices.filter(({ facet }) => {
@@ -29,7 +31,21 @@ function shortlist(ranked: Scored[], task: TaskRanking) {
     facets.add(facet)
     return true
   })
-  return [...new Set([...first, ...choices])].slice(0, 6)
+  // Protect the best literal nomination and vector winner before filling
+  // by facet and relevance. Keep the merged order (including valid learning
+  // tie-breaks); a nomination alone is never a delivery signal.
+  const ordered = [...new Set([...first, ...choices])]
+  if (ordered.length <= 6) return ordered
+  if (!contextFeature('memory53Ranking')) return ordered.slice(0, 6)
+  const slots = new Set<typeof ordered[number]>()
+  const literal = choices.reduce((a, b) => a.row.rank >= b.row.rank ? a : b)
+  if (literal.row.rank >= 8) slots.add(literal)
+  slots.add(choices.reduce((a, b) => a.score >= b.score ? a : b))
+  for (const item of ordered) {
+    if (slots.size >= 6) break
+    slots.add(item)
+  }
+  return ordered.filter(item => slots.has(item))
 }
 
 export async function selectTaskMemories(
@@ -38,6 +54,7 @@ export async function selectTaskMemories(
 ): Promise<Candidate[]> {
   const learned = await task.prior
   if (!live()) return []
+  if (task.trace) task.trace.scored = ranked.length
   const chosen = shortlist(ranked, {
     ...task,
     bias(row) {
@@ -49,6 +66,7 @@ export async function selectTaskMemories(
       return long < 0 ? long : Math.max(recent, long)
     },
   })
+  if (task.trace) task.trace.nominated = chosen.length
   const verified = await Promise.all(chosen.map(({ row }) => proof.verify(row)))
   const candidates = chosen.filter((_, i) => verified[i])
   if (!candidates.length || !live()) return []
@@ -62,6 +80,7 @@ export async function selectTaskMemories(
     candidates.pop()
   }
   if (!items.length) return []
+  if (task.trace) task.trace.reviewed = items.length
   const stage = { plan: '方案取舍', verify: '验证与交付', diagnose: '故障定位', produce: '完成产物' }[task.stage]
   const questions = Object.fromEntries(items.map(({ id }) => [id, {
     type: 'noul' as const,

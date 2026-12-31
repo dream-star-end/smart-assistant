@@ -4,7 +4,7 @@
  */
 import { isPlatformReservedSkillName, parseSkillEvalsJson, serializeSkillEvals, validateSkillName } from '@openclaude/storage'
 import { normalizeSkillSaveArgs, type SkillSaveArgs } from './skillSaveArgs.js'
-import { canOfferSkillLearn, prepareSkillWrite, submitSkillLearning } from './skillWritePolicy.js'
+import { canOfferSkillLearn, prepareSkillWrite, submitSkillLearning, captureProjectMethodLookup } from './skillWritePolicy.js'
 import { handleSkillListRead, handleSkillSearchRead, handleSkillViewRead } from './skillReadTools.js'
 import { postJsonToGateway } from './gatewayClient.js'
 import type { McpMemorySession } from './memoryServerSession.js'
@@ -15,11 +15,26 @@ export async function handleSkillList(s: McpMemorySession) {
 }
 
 export async function handleSkillSearch(s: McpMemorySession, args: { query: string; limit?: number } | undefined) {
-  return handleSkillSearchRead(s.skills, args, { agentId: s.ctx.agentId, env: s.ctx.env, allowSideEffects: true })
+  const query = typeof args?.query === 'string' ? args.query.trim() : ''
+  const [result, methods] = await Promise.all([
+    handleSkillSearchRead(s.skills, args, { agentId: s.ctx.agentId, env: s.ctx.env, allowSideEffects: true }),
+    captureProjectMethodLookup(s, 'search', query)?.().catch(() => undefined),
+  ])
+  if (!methods || result.isError) return result
+  const normal = result.content[0]?.text ?? ''
+  const other = normal.startsWith('No matching skills found') && !normal.includes('Archived skills') ? '' : normal
+  return toolOk((`本项目只读方法（用 skill_view 查读）：\n${methods}\n\n${other}`).trim())
 }
 
 export async function handleSkillView(s: McpMemorySession, args: { name: string; subfile?: string }) {
-  return handleSkillViewRead(s.skills, args, { agentId: s.ctx.agentId, env: s.ctx.env, allowSideEffects: true })
+  const method = !args?.subfile && typeof args?.name === 'string'
+    ? captureProjectMethodLookup(s, 'view', args.name.trim()) : undefined
+  const result = await handleSkillViewRead(s.skills, args, { agentId: s.ctx.agentId, env: s.ctx.env, allowSideEffects: true })
+  if (result.isError && result.content[0]?.text === 'skill not found') {
+    const text = await method?.().catch(() => undefined)
+    if (text) return toolOk(text)
+  }
+  return result
 }
 
 export async function handleSkillLearn(s: McpMemorySession, rawArgs: unknown, signal?: AbortSignal) {

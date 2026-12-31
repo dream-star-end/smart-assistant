@@ -39,6 +39,11 @@ interface Dependencies {
   learning?: LearningServices
 }
 
+type TaskTrace = {
+  sources: number; clauses: number; scored: number; nominated: number; reviewed: number
+  unavailable: boolean; deadline: boolean
+}
+
 type Brief = { scope: string; until: number; goal: Goal; turns: number }
 // Subject tokens only; never restore memory on a new session or from a transcript.
 const lastGoal = new WeakMap<AgentSession, Brief>()
@@ -77,19 +82,29 @@ export async function selectForTask(
   session: AgentSession, task: TaskIntent, scope: string, turn: Turn, bias: (row: Candidate) => number,
   deps: Dependencies = { sources: taskRecallSources, engine: ranker },
   learning?: ReturnType<typeof beginTaskLearning>,
+  trace?: TaskTrace,
 ): Promise<TaskSource[]> {
   const live = () => !turn.signal.aborted && turn.current()
   if (!live()) return []
   const sources = await deps.sources(session, task.query, live)
   if (!live() || !sources.length) return []
+  if (trace) {
+    trace.sources = sources.length
+    trace.clauses = sources.filter(source => source.clause).length
+  }
   const byRow = new Map(sources.map(source => [source.row, source]))
   const rows = sources.map(s => s.row)
   const prior = learning?.bias(rows, live)
   const result = await deps.engine.rank(scope, task.query, rows, live, {
-    sessionId: session.sessionKey, implicit: true, observe: turn.observe, signal: turn.signal,
+    sessionId: session.sessionKey, implicit: true, signal: turn.signal,
+    observe(event) {
+      if (trace && event === 'decision_unavailable') trace.unavailable = true
+      turn.observe(event)
+    },
     verify: async row => live() && !!await byRow.get(row)?.verify(),
-  }, { bias, prior, stage: task.stage, facet: row => byRow.get(row)!.facet })
+  }, { bias, prior, stage: task.stage, trace, facet: row => byRow.get(row)!.facet })
   if (!live()) return []
+  if (trace && result === null) trace.unavailable = true
   turn.observe(result === null ? 'primary_unavailable' : result.file ? 'primary_match' : 'primary_abstained')
   return (result?.taskRows ?? []).flatMap(row => byRow.get(row) ?? [])
 }
@@ -102,23 +117,29 @@ async function reviewed(sources: TaskSource[], current: () => boolean) {
 
 function startRead(
   session: AgentSession, intent: TaskIntent, scope: string, turn: Turn, bias: (row: Candidate) => number,
-  deps?: Dependencies, learning?: ReturnType<typeof beginTaskLearning>,
+  trace: TaskTrace, deps?: Dependencies, learning?: ReturnType<typeof beginTaskLearning>,
 ) {
   const deadline = AbortSignal.timeout(budget)
   const signal = AbortSignal.any([turn.signal, deadline])
   const live = () => !signal.aborted && turn.current()
-  const read = selectForTask(session, intent, scope, { ...turn, signal }, bias, deps, learning).catch(() => [])
+  const read = selectForTask(session, intent, scope, { ...turn, signal }, bias, deps, learning, trace)
+    .catch(() => { trace.unavailable = true; return [] })
   // Launch now; check the actual sources again only once runner prep finishes.
   return async () => {
-    if (!live()) return { rows: [], expired: deadline.aborted }
+    if (!live()) {
+      trace.deadline = deadline.aborted
+      return { rows: [], expired: deadline.aborted }
+    }
     let stop!: () => void
     const stopped = new Promise<TaskSource[]>(resolve => {
       stop = () => resolve([])
       signal.addEventListener('abort', stop, { once: true })
     })
     try {
+      // Recheck after runner preparation, not just immediately after scoring.
       const checked = read.then(rows => reviewed(rows, live)).catch(() => [])
       const rows = await Promise.race([stopped, checked])
+      trace.deadline = deadline.aborted
       return { rows, expired: deadline.aborted }
     } finally {
       signal.removeEventListener('abort', stop)
@@ -145,7 +166,8 @@ export function beginTaskMemory(session: AgentSession, text: string, turn: Turn,
   const learning = beginTaskLearning(session, intent?.stage, allowed, deps?.learning)
   if (!allowed) return
   const start = Date.now()
-  const ready = intent ? startRead(session, intent, scope, { ...turn, current }, feedback.bias, deps, learning) : undefined
+  const trace: TaskTrace = { sources: 0, clauses: 0, scored: 0, nominated: 0, reviewed: 0, unavailable: false, deadline: false }
+  const ready = intent ? startRead(session, intent, scope, { ...turn, current }, feedback.bias, trace, deps, learning) : undefined
   let offered: Candidate[] | undefined
   let delivered: Candidate[] = []
   let finished = false
@@ -168,13 +190,19 @@ export function beginTaskMemory(session: AgentSession, text: string, turn: Turn,
     finish(completed: boolean) {
       if (finished) return
       finished = true
-      const valid = current()
+      const valid = current() && direct(session)
       if (completed && valid && intent) lastGoal.set(session, {
         scope, turns: session.turns, until: Date.now() + 20 * 60_000,
         goal: { stage: intent.stage, topic: intent.topic },
       })
       const answer = (session.currentAssistantBuf ?? '').replace(/\x60{3}ui\s*\{\s*"type"\s*:\s*"next"\s*,\s*"text"\s*:\s*"[^"\r\n]*"\s*\}\s*\x60{3}\s*$/u, '')
       const observation = feedback.finish({ rows: delivered, answer, completed, current: valid })
+      // One anonymous record per eligible turn, never per retry. Counts before
+      // ACK measure opportunities; local conformance is not business success.
+      log.info('memory_task_outcome', {
+        stage: intent?.stage ?? 'not_routed', ...trace, offered: offered?.length ?? 0, submitted: delivered.length,
+        confirmedTurn: completed && valid, observedConstraints: observation?.matches.length ?? 0,
+      })
       const pending = completed && valid ? learning?.finish(text, answer, delivered, observation) : undefined
       offered = undefined
       delivered = []

@@ -102,6 +102,23 @@ test('真实连续性口令「之前那个…继续推进」判为 continuity；
   )
 })
 
+test('bound search default is confined to one live turn, not a parent, chat or subsequent turn', async () => {
+  const key = 'turn-board'
+  const board = 'a1111111-2222-4333-8444-555555555555'
+  const policy = { ...DEFAULT_MEMORY_SEARCH_POLICY, boardProjectId: board.toUpperCase() }
+  await writeMemoryTurnPolicy(key, policy, 1000)
+  const first = await readMemoryTurnPolicy(key, 1001)
+  assert.equal(first.boardProjectId, board)
+  assert.equal(inheritMemoryTurnPolicy(first).boardProjectId, undefined)
+  assert.equal((await readMemoryTurnPolicy(key, 1000 + MEMORY_TURN_POLICY_TTL_MS)).boardProjectId, undefined)
+  for (const next of [DEFAULT_MEMORY_SEARCH_POLICY, { ...policy, boardProjectId: 'chat-project' },
+    { ...policy, allowed: false, reason: 'explicit_ignore' as const }]) {
+    await writeMemoryTurnPolicy(key, next, 2000)
+    assert.equal((await readMemoryTurnPolicy(key, 2001)).boardProjectId, undefined)
+  }
+  await clearMemoryTurnPolicy(key)
+})
+
 test('policy 原子读写；过期 allow 降级为默认检索，过期 deny 保持 fail-closed', async () => {
   await writeMemoryTurnPolicy('s1', { allowed: true, reason: 'explicit_continuity' }, 1000)
   assert.deepEqual(await readMemoryTurnPolicy('s1', 1001), {

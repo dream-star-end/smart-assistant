@@ -10,6 +10,7 @@
  */
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve, sep } from 'node:path'
+import { skillApplicability } from '@openclaude/protocol'
 import {
   formatSkillDeliveryHint,
   groupSkillDirectory,
@@ -327,8 +328,11 @@ async function semanticSearchResult(
   const semantic = await semanticSkillRank(list, query, limit, ctx.env)
   if (!semantic) return null
   const byName = new Map(list.map(s => [s.name, s]))
+  const applies = skillApplicability(query)
   const matched = semantic.flatMap(r => {
     const s = byName.get(r.name)
+    if (s && query.toLowerCase() !== s.name && !s.tags?.includes(`alias:${query.toLowerCase()}`) &&
+        applies(s.description, s.tags?.includes('auto-maintained')) === false) return []
     return s ? [{ r, s }] : []
   })
   if (!matched.length) return null

@@ -415,7 +415,7 @@ test("startInProject 在发送被拦截时保留用户输入草稿不丢字，�
   }
 });
 
-test.each([false, true])("only accepted messages settle draft metadata; identity change cancels retries: %s", async (changeIdentity) => {
+test.each([false, true])("draft project travels with send; only the device patch retries within the same identity: %s", async (changeIdentity) => {
   const id = "web-first-send";
   const noop = () => {};
   const auth = createMemoryAuthSession(noop, "fixture");
@@ -450,14 +450,14 @@ test.each([false, true])("only accepted messages settle draft metadata; identity
     expect(setDraftProject).not.toHaveBeenCalled();
     expect(patch).not.toHaveBeenCalled();
     expect(await submit("/solo retry me")).toBe(true);
-    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: "retry me", collabMode: "solo" }));
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: "retry me", collabMode: "solo", draftChatProjectId: "proj" }));
     expect(setActiveId).toHaveBeenCalledWith(id);
     expect(setDraftProject).toHaveBeenCalledWith(null);
-    expect(patch.mock.calls).toEqual([[auth, id, { projectId: "proj" }], [auth, id, { executionDeviceId: "pc" }]]);
+    expect(patch.mock.calls).toEqual([[auth, id, { executionDeviceId: "pc" }]]);
     patch.mockResolvedValue({ ok: true, updatedAt: 1 });
     if (changeIdentity) authRef.current = createMemoryAuthSession(noop, "other");
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(patch).toHaveBeenCalledTimes(changeIdentity ? 2 : 4);
+    expect(patch).toHaveBeenCalledTimes(changeIdentity ? 1 : 2);
     expect(send).toHaveBeenCalledTimes(2);
   } finally {
     hook.unmount();

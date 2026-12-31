@@ -401,6 +401,9 @@ async function dispatchAssistantSessionsAction(
     const verifyOwnership = storage.verifyClientSessionOwnership ?? verifyClientSessionOwnership;
     const getProjectBind = storage.getChatProjectBindBySessionId ?? getChatProjectBindBySessionId;
     const scopes: Record<string, { bound: boolean; boardProjectId: string | null }> = {};
+    // Outside the grant map: older readers and authorization checks must
+    // continue to deny chat projects without a backing work project.
+    const unsupported: string[] = [];
     for (const sessionId of new Set(body.sessionIds)) {
       const owner = await verifyOwnership(sessionId, userId);
       if (owner !== "owner") continue;
@@ -409,9 +412,11 @@ async function dispatchAssistantSessionsAction(
         scopes[sessionId] = { bound: false, boardProjectId: null };
       } else if (bind.userId === userId && bind.boardProjectId) {
         scopes[sessionId] = { bound: true, boardProjectId: bind.boardProjectId };
+      } else if (bind.userId === userId) {
+        unsupported.push(sessionId);
       }
     }
-    sendJson(res, 200, { ok: true, scopes });
+    sendJson(res, 200, { ok: true, scopes, ...(unsupported.length ? { unsupported } : {}) });
     return;
   }
   if (body.action === "visible_surface") {

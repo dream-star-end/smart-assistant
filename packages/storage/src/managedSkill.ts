@@ -48,11 +48,11 @@ function mayMaintain(row: SkillContent, digest: string | undefined, start: numbe
 }
 
 export async function maintainPersonalSkill(
-  proposal: MethodProposal, generation: string, startedAt: number,
+  proposal: MethodProposal, generation: string, startedAt: number, current: () => boolean = () => true,
 ): Promise<Decision> {
   if (!validMethod(proposal) || !Number.isFinite(startedAt)) return 'invalid'
   const state = await learningSnapshot()
-  if (!generation || !state.enabled || state.autoMaintain !== true ||
+  if (!current() || !generation || !state.enabled || state.autoMaintain !== true ||
       generation !== state.generation || startedAt < state.since) return 'disabled'
   const store = buildAgentSkillStore('main')
   const matches = (await store.list()).filter(row => isSameProcedure(row, proposal))
@@ -68,7 +68,7 @@ export async function maintainPersonalSkill(
   const description = proposal.description.trim()
   const body = proposal.body.trim()
   if (row && row.description === description && row.body.trim() === body) return 'unchanged'
-  const commitManaged = await managedPublisher(generation, name, digest ?? null)
+  const commitManaged = await managedPublisher(generation, name, digest ?? null, current)
   const result = await store.save({ name, description, tags: ['auto-maintained'] }, body, {
     agentIds: ['main'], expectedBase: row, commitManaged,
   })

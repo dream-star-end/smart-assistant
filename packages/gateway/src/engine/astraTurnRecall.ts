@@ -1,4 +1,5 @@
 import { createLimitRegistry } from '@openclaude/kernel'
+import { skillApplicability, skillRequestSubject } from '@openclaude/protocol'
 import { type RecallSkill, digest, label, recallMemoryFile, recallPointer, recallTopic } from '../contracts/engineRecallTopic.js'
 import { contextFeature } from '../settings/contextGovernance.js'
 import { memoryHintRevision, type HintDelivery } from './memoryPromptPolicy.js'
@@ -52,7 +53,12 @@ function skillCandidates(catalog: RecallCatalog) {
   return catalog.topics ? roots.concat(catalog.topics.slice(0, 512 - roots.length)) : roots
 }
 
-function rankSkills(catalog: RecallCatalog, named: (name: string) => boolean, score: (text: string) => number) {
+function rankSkills(catalog: RecallCatalog, query: string) {
+  const subject = skillRequestSubject(query)
+  if (!subject) return []
+  const words = new Set(subject.match(/[a-z0-9_-]+/gi) ?? [])
+  const score = recallTopic(subject)
+  const applies = skillApplicability(query)
   const skills: Hit[] = []
   const deadline = performance.now() + 5
   // Stop fuzzy scoring on budget exhaustion, not exact lookups. A named
@@ -62,7 +68,11 @@ function rankSkills(catalog: RecallCatalog, named: (name: string) => boolean, sc
     if (fuzzy && i && i % 32 === 0 && performance.now() >= deadline) fuzzy = false
     const { name, description } = row
     if (!/^[\p{L}\d_-]{2,96}$/u.test(name)) continue
-    const rank = named(name) ? 1000 : fuzzy ? score(`${name} ${description.slice(0, 220)}`) : 0
+    const explicit = words.has(name.toLowerCase()) || (/\p{Script=Han}/u.test(name) && subject.includes(name.toLowerCase()))
+    if (!explicit && !fuzzy) continue
+    const scope = explicit ? undefined : applies(description, row.learned)
+    if (scope === false) continue
+    const rank = explicit ? 1000 : (scope ? 8 : 0) + score(`${name} ${description.slice(0, 220)}`)
     if (rank >= 6) skills.push({ score: rank, line: skillLine(row) })
   }
   return skills
@@ -83,7 +93,7 @@ function references(query: string, index: string, catalog: RecallCatalog, memory
     const rank = m[2] === semanticFile ? 6 : rankMemory(m[1]!, m[3] ?? '')
     if (rank >= 6) memory.push({ score: rank, line: `[${title}](memory/${m[2]})${hook ? ` — ${hook}` : ''}` })
   }
-  const skills = rankSkills(catalog, named, score)
+  const skills = rankSkills(catalog, query)
   const experts: Hit[] = []
   const team = collab.test(query)
   for (const row of catalog.directory.slice(0, 32768).split('\n')) {

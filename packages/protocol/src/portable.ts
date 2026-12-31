@@ -4,6 +4,7 @@
  * Keep explicit exports: Node-only operations stay on the complete package entry.
  */
 export { isHiddenSystemAgentId, isTopLevelInteractiveSessionKey } from './agentVisibility.js'
+export { type ContextFeature, resolveContextFeature } from './contextGovernance.js'
 export { ANTIGRAVITY_DEFAULT_STRONG_MODEL } from './antigravityFailover.js'
 export {
   AUTHORITY_TURN_MAX_LIFETIME_MS,

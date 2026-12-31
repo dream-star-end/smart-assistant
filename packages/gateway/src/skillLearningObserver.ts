@@ -1,6 +1,6 @@
 import { createLimitRegistry } from '@openclaude/kernel'
-import { setSkillMaintenanceGrant } from './contracts/skillMaintenance.js'
-import { maintainPersonalSkill, validMethod, observeSkillOutcome, watchSkillLearning, type SkillOutcome } from '@openclaude/storage'
+import { setSkillMaintenanceGrant, type SkillMaintenanceGrant } from './contracts/skillMaintenance.js'
+import { observeSkillOutcome, watchSkillLearning, type SkillOutcome } from '@openclaude/storage'
 import type { ToolCalledEvent, TurnCompletedEvent } from '@openclaude/protocol'
 import { eventBus, type GatewayEventBus } from './eventBus.js'
 import type { AgentSession } from './sessionTypes.js'
@@ -144,12 +144,12 @@ export function bindSkillLearningObserver(
 
 let stop: (() => void) | undefined
 
-export function startSkillLearningObserver(lookup: SessionLookup) {
+export function startSkillLearningObserver(lookup: SessionLookup, maintenanceGrant: (generation: string) => SkillMaintenanceGrant) {
   stop?.()
   stop = bindSkillLearningObserver(eventBus, lookup, observeSkillOutcome, update =>
     watchSkillLearning((enabled, generation) => {
       setSkillMaintenanceGrant(enabled && generation
-        ? { generation, validate: validMethod, maintain: maintainPersonalSkill }
+        ? maintenanceGrant(generation)
         : undefined)
       update(enabled)
     }))

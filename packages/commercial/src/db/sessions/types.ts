@@ -165,6 +165,8 @@ export interface AdmitUserTurnInput {
   dispatchId: string;
   ownerId: string;
   exclusiveSession?: boolean;
+  /** First-send intent only; authoritatively resolved within the admission transaction. */
+  draftChatProjectId?: string;
   message: MessageLike & { id: string };
   recovery?:
     | {
@@ -200,6 +202,7 @@ export type AdmitUserTurnResult =
   | { kind: "session_not_found" }
   | { kind: "session_deleted" }
   | { kind: "session_busy" }
+  | { kind: "project_context_unavailable" }
   | { kind: "recovery_conflict"; reason: string }
   | { kind: "append_error"; reason: string };
 
@@ -230,6 +233,10 @@ export interface TurnTapeStateResult {
 }
 
 export interface DispatchAdmissionBackend {
+  /** Legacy/desktop transports have no dispatch lease but share the exact same binding transaction. */
+  persistProjectDraft?: (
+    input: Pick<AdmitUserTurnInput, "uid" | "sessionId" | "agentId" | "message"> & { draftChatProjectId: string },
+  ) => Promise<PgAppendCoreResult>;
   admitUserTurn(input: AdmitUserTurnInput): Promise<AdmitUserTurnResult>;
   reconcileAutomaticRecoveryJobs(userId: bigint, limit?: number): Promise<number>;
   recoverInterruptedAdmission(dispatchId: string): Promise<boolean>;

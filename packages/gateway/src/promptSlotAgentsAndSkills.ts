@@ -398,6 +398,7 @@ function deferredSkillRows(skills: SkillMetadata[], ctx: PromptSlotContext) {
     return {
       name: row.name,
       description: sanitize(row.description),
+      ...(row.tags?.includes('auto-maintained') ? { learned: true } : {}),
       ...(hint ? { deliveryHint: formatSkillDeliveryHint(hint) } : {}),
     }
   })

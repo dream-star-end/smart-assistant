@@ -402,6 +402,7 @@ export function reconstructJournalUserMessage(item: StoredPendingDispatch): Chat
     ...(typeof item._steerPendingKey === "string" && item._steerPendingKey
       ? { _steerPendingKey: item._steerPendingKey }
       : {}),
+    ...(payload.draftChatProjectId ? { _draftChatProjectId: payload.draftChatProjectId } : {}),
     _routing: buildJournalRouting(payload),
     _sendAttempt: Number.isSafeInteger(attempt) && attempt >= 0 ? attempt : 0,
   };

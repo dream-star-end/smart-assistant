@@ -159,6 +159,9 @@ describe("model preferences", () => {
       min_new_sessions: 5,
     };
     expect(extractAutoDreamFeature({ prefs: {}, features: { auto_dream: feature } })).toEqual(feature);
+    const aging = { ...feature, project_age_fallback: true };
+    expect(extractAutoDreamFeature({ features: { auto_dream: aging } })).toEqual(aging);
+    expect(extractAutoDreamFeature({ features: { auto_dream: { ...feature, project_age_fallback: "true" } } })).toEqual(feature);
     expect(
       extractAutoDreamFeature({
         prefs: {},

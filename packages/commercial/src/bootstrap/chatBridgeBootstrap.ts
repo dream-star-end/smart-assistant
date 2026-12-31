@@ -663,6 +663,7 @@ export function createCommercialUserChatBridge(deps: {
       hasCompletedClientTurn(sessionId, MASTER_USER_PREFIX + uid.toString(), clientMessageId),
     loadGoalState: deps.goalStateService?.get.bind(deps.goalStateService) ?? null,
     updateGoalEngineMetrics: deps.goalStateService?.updateEngineMetrics.bind(deps.goalStateService),
+    persistProjectDraft: deps.dispatchAdmissionBackend?.persistProjectDraft,
     persistMasterUserMessage: async (uid, sessionId, message) =>
       appendServerAuthoredMessage(sessionId, MASTER_USER_PREFIX + uid.toString(), message),
     createProjectAsset,

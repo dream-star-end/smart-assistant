@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { checkToken } from '../auth.js'
-import { checkSkillWriteIntent, proposeSkillMaintenance } from '../contracts/skillWriteIntent.js'
+import { checkSkillWriteIntent, proposeSkillMaintenance, lookupProjectMethod } from '../contracts/skillWriteIntent.js'
 import { DELEGATE_CONTEXT_HEADER } from '../contracts/launchNames.js'
 import type { PreAuthRoutesIo } from './preAuth.js'
 
@@ -22,6 +22,16 @@ export async function handleSkillWriteIntent(
   const session = io.skillSession?.(claims.sessionKey)
   if (!session || session.agentId !== claims.agentId || session.sessionKey !== claims.sessionKey ||
       session._currentTurnTraceId !== claims.traceId || (session.projectId ?? null) !== body.projectId) return deny()
+  if (body.operation === 'method-search' || body.operation === 'method-view') {
+    if (body.consume || !session.projectId || typeof body.value !== 'string' ||
+        !body.value.trim() || body.value.length > 512) return deny()
+    const kind = body.operation === 'method-view' ? 'view' : 'search'
+    if (kind === 'view' && name !== body.value) return deny()
+    const text = await lookupProjectMethod(session, claims.callerHash, kind, body.value).catch(() => undefined)
+    if (!text || session._currentTurnTraceId !== claims.traceId || session.projectId !== body.projectId) return deny()
+    io.sendJson(res, 200, { allowed: true, text })
+    return
+  }
   const accepted = body.operation === 'learn'
     ? body.consume === true && proposeSkillMaintenance(session, claims.callerHash, name, body.proposal)
     : checkSkillWriteIntent(session, claims.callerHash, name, body.operation, body.consume)

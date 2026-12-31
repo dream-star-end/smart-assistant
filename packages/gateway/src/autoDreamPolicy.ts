@@ -1,4 +1,5 @@
 import { masterRequestSettings } from './settings/containerRuntime.js'
+import { contextFeature } from './settings/contextGovernance.js'
 import { AUTO_DREAM_POLICY_PATH } from '@openclaude/protocol'
 import { type MasterRequest, readMasterStream } from './transport/masterRpc.js'
 import { registerGatewayPort } from './gatewayTypes.js'
@@ -21,6 +22,7 @@ export type AutoDreamPolicy =
       learningEpoch?: string
       minIntervalHours: number
       minNewSessions: number
+      projectAgeFallback?: true
       auditContext?: {
         preferences: Record<string, unknown>
         installedPlugins: Array<{ slug: string; kind: string }>
@@ -182,6 +184,8 @@ export function parseAutoDreamPolicy(raw: unknown): AutoDreamPolicy {
     ...(typeof row.learningEpoch === 'string' ? { learningEpoch: row.learningEpoch } : {}),
     minIntervalHours: row.minIntervalHours,
     minNewSessions: row.minNewSessions,
+    ...(mode === 'legacy_memory_v1' && row.projectAgeFallback === true && contextFeature('memory53Wake')
+      ? { projectAgeFallback: true as const } : {}),
     ...(auditContext ? { auditContext } : {}),
   }
 }

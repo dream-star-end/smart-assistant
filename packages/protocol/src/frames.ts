@@ -341,9 +341,12 @@ export const InboundMessage = Type.Object({
   _workspaceMode: Type.Optional(SessionWorkspaceMode),
   /** Master-owned snapshot for this turn; never accepted from clients. */
   _chatAppsContext: Type.Optional(PersonalChatContext),
-  /** Master-only chat project of this session, injected on frames routed to a
-   * desktop device (selects the bound local project folder). Browser input is
-   * always stripped first. */
+  /** Browser intent only. The master must authorize and commit the binding before dispatch.
+   * Never use this id as a source of project permissions or a desktop path. */
+  draftChatProjectId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  /** Master-only chat project of this session, verified for first-send drafts
+   * and desktop turns (selects the bound local project folder). Browser input
+   * is always stripped first. */
   _chatProjectId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   /** Device class the browser/desktop client authored this turn on (OCV5-1154). Optional and
    * strictly enumerated; old clients omit it and the commercial bridge falls back to UA

@@ -184,7 +184,9 @@ export function beginTaskLearning(
         }
         if (events.length) await services.write(events, current)
         const outstanding = rows.filter(row => !observed.some(m => m.id === feedbackNote(row)))
+        let judged = false
         if (receipt && outstanding.length && auth.enhanced && current() && judging < 2) {
+          judged = true
           judging++
           try {
             const findings = await services.judge({ query, answer, rows: outstanding, signal: AbortSignal.timeout(5000) })
@@ -202,7 +204,21 @@ export function beginTaskLearning(
             }
           } finally { judging-- }
         }
+        if (!current()) return
         if (events.length) log.info('memory_feedback_evidence', { signals: events.map(e => e.signal) })
+        if (receipt) {
+          // Do not count corrections on the previous turn as evidence about
+          // this one. Absence of a finding is neither approval nor failure.
+          const votes = events.filter(e => e.turn === turn)
+          log.info('memory_feedback_coverage', {
+            stage, candidates: notes.size,
+            matching: votes.filter(e => e.signal === 'match').length,
+            adopted: votes.filter(e => e.signal === 'adopt').length,
+            misused: votes.filter(e => e.signal === 'misuse').length,
+            unknown: notes.size - new Set(votes.map(e => e.note)).size,
+            semantic: !outstanding.length ? 'not_needed' : !auth.enhanced ? 'disabled' : judged ? 'screened' : 'busy',
+          })
+        }
       }
       // The caller never awaits this work. A failed optional write cannot turn
       // a successful task into a retry or cause a second response.

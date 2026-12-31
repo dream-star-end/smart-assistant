@@ -10,7 +10,9 @@ type Row = { role: string; content: string }
 // per turn stalls chat for seconds on a mature volume. Resolve only row numbers
 // in bounded slices, without holding a transaction across event-loop yields.
 // The returned reader is private to this pass; it does not cache message text.
-export async function locateDreamTurns(db: Db, rows: Marker[], selected: number[]) {
+export async function locateDreamTurns(
+  db: Db, rows: Marker[], selected: number[], preview?: { rowBudget: number; signal: AbortSignal; partial: boolean },
+) {
   const wanted = new Set(selected)
   const bySeq = new Map<number, Marker>()
   const bySession = new Map<string, Map<number, number[]>>()
@@ -28,8 +30,12 @@ export async function locateDreamTurns(db: Db, rows: Marker[], selected: number[
   // after scanning the prefix, turning a page walk into a quadratic scan.
   const page = db.prepare(`SELECT rowid AS id,session_id AS sid,turn_idx AS idx FROM sessions_fts
     WHERE rowid>CAST(? AS INTEGER) AND rowid<=CAST(? AS INTEGER) ORDER BY rowid LIMIT 128`)
-  let cursor = 0
+  // Only settings previews can stop early. Paid attempts must still
+  // independently prove the complete pair, even for very old records.
+  let cursor = preview ? Math.max(0, end - preview.rowBudget) : 0
+  if (preview && cursor > 0) preview.partial = true
   while (cursor < end) {
+    if (preview?.signal.aborted) { preview.partial = true; return () => null }
     const addresses = page.all(cursor, end) as Address[]
     if (!addresses.length) break
     for (const { id, sid, idx } of addresses) {
@@ -42,7 +48,8 @@ export async function locateDreamTurns(db: Db, rows: Marker[], selected: number[
   // An append while the scan yielded cannot introduce a second pair. A
   // deletion, replacement or reassignment must still pass the live checks.
   const newer = db.prepare('SELECT 1 FROM sessions_fts WHERE rowid>CAST(? AS INTEGER) AND session_id=? AND turn_idx=? LIMIT 1')
-  const pair = db.prepare(`SELECT role,content FROM sessions_fts WHERE rowid IN (?,?)
+  // A settings read may inspect role pairs, never message bodies.
+  const pair = db.prepare(`SELECT role,${preview ? "'' AS content" : 'content'} FROM sessions_fts WHERE rowid IN (?,?)
     AND session_id=? AND turn_idx=? ORDER BY rowid`)
   return (seq: number) => {
     const row = bySeq.get(seq)

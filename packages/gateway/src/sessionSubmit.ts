@@ -620,7 +620,9 @@ async function prepareSubmitContext(turn: SerializedSubmit, args: {
     log.debug('efficiency guard prepare failed', { sessionKey: session.sessionKey, err: String(err) })
   })
   resources.memoryTurnPolicyLease = await acquireMemoryTurnLease(memoryTurnPolicyRecords, {
-    sessionKey: session.sessionKey, decision: memoryTurnPolicy, logicalTurnAbort,
+    sessionKey: session.sessionKey, logicalTurnAbort,
+    decision: session.projectId && memoryTurnPolicy.allowed
+      ? { ...memoryTurnPolicy, boardProjectId: session.projectId } : memoryTurnPolicy,
     interrupt: () => session.runner.interrupt(),
     onRefreshFailure: (err) => log.error('memory turn policy refresh failed; interrupting turn', { sessionKey: session.sessionKey, reason: memoryTurnPolicy.reason, err: String(err) }),
   })
