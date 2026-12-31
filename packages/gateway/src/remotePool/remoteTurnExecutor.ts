@@ -75,6 +75,7 @@ export interface LaneToolCatalogFingerprintInput {
   readonly supportsVision?: boolean
   readonly swarmMcpKey: string
   readonly agentToolsets?: readonly string[]
+  readonly assistantOrchestrator?: boolean
 }
 
 /** Deterministic cache key for container-side ToolHost + compiled `Cc5ToolCatalog` reuse. */
@@ -87,7 +88,8 @@ export function computeLaneToolCatalogFingerprint(
     Array.isArray(input.agentToolsets) && input.agentToolsets.length > 0
       ? [...input.agentToolsets].sort().join(',')
       : ''
-  return `v:${visionFlag}|s:${input.swarmMcpKey}|t:${toolsetsKey}`
+  const orchestratorFlag = input.assistantOrchestrator ? '1' : '0'
+  return `v:${visionFlag}|s:${input.swarmMcpKey}|t:${toolsetsKey}|o:${orchestratorFlag}`
 }
 
 export interface LaneWirePromptCache {

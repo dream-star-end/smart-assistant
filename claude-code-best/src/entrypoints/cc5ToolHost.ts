@@ -135,6 +135,44 @@ export function isCc5ToolConcurrencySafe(
   return false
 }
 
+export function isCc5AssistantOrchestratorEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR === '1'
+}
+
+export function selectCc5HostTools<T extends { readonly name: string; readonly isMcp?: boolean }>(
+  assembledTools: readonly T[],
+  opts: {
+    readonly assistantOrchestrator: boolean
+    readonly toolSearch: boolean
+    readonly isDeferredTool: (tool: T) => boolean
+    readonly searchToolName: string
+  },
+): { readonly tools: T[]; readonly listedTools: T[] } {
+  const nonInteractive = assembledTools.filter(
+    tool => !INTERACTIVE_TOOLS.has(tool.name),
+  )
+  if (opts.assistantOrchestrator) {
+    // Assistant orchestrator sessions forbid all native tools (including SearchExtraTools /
+    // ExecuteExtraTool) at PreToolUse; expose only connected MCP tools eagerly so remote models
+    // can invoke every whitelisted orchestrator tool directly without a SearchExtraTools deadlock.
+    const mcpOnly = nonInteractive.filter(
+      tool => tool.isMcp === true || tool.name.startsWith('mcp__'),
+    )
+    return { tools: mcpOnly, listedTools: mcpOnly }
+  }
+  const listedTools = opts.toolSearch
+    ? nonInteractive.filter(
+        tool =>
+          !opts.isDeferredTool(tool) ||
+          tool.name === opts.searchToolName ||
+          CC5_EAGER_MCP_TOOLS.has(tool.name),
+      )
+    : nonInteractive.filter(tool => tool.name !== opts.searchToolName)
+  return { tools: nonInteractive, listedTools }
+}
+
 function requireHost(value: unknown): asserts value {
   if (!value) throw new Error('CC5_TOOL_HOST_REQUEST_REJECTED')
 }
@@ -779,11 +817,12 @@ async function bootCc5ToolHostWithProfile(
     ? connectCc5McpTools(profile.mcpConfigPath, mods)
     : undefined
   mcpPrefetch?.catch(() => {})
+  const assistantOrchestrator = isCc5AssistantOrchestratorEnv(process.env)
   const { toolPermissionContext } =
     await mods.permissionSetup.initializeToolPermissionContext({
       allowedToolsCli: [],
       disallowedToolsCli: profile.disallowedTools,
-      baseToolsCli: [],
+      baseToolsCli: assistantOrchestrator ? [''] : [],
       permissionMode: 'bypassPermissions',
       allowDangerouslySkipPermissions: true,
       addDirs: [],
@@ -797,9 +836,10 @@ async function bootCc5ToolHostWithProfile(
   const { clients, tools: mcpTools } = mcpPrefetch
     ? await mcpPrefetch
     : { clients: [], tools: [] }
-  const tools = mods.toolsMod
-    .assembleToolPool(store.getState().toolPermissionContext, mcpTools)
-    .filter(tool => !INTERACTIVE_TOOLS.has(tool.name))
+  const assembledTools = mods.toolsMod.assembleToolPool(
+    store.getState().toolPermissionContext,
+    mcpTools,
+  )
   const { toolToAPISchema } = mods.apiMod
   const { isSearchExtraToolsEnabled } = mods.searchExtraToolsMod
   const { isDeferredTool } = mods.searchPromptMod
@@ -808,21 +848,24 @@ async function bootCc5ToolHostWithProfile(
   const model = 'claude-sonnet-5'
   const getToolPermissionContext = async () =>
     store.getState().toolPermissionContext
-  const toolSearch = await isSearchExtraToolsEnabled(
-    model,
-    tools,
-    getToolPermissionContext,
-    agents,
-    'cc5-tool-host',
+  const nonInteractiveForSearch = assembledTools.filter(
+    tool => !INTERACTIVE_TOOLS.has(tool.name),
   )
-  const listedTools = toolSearch
-    ? tools.filter(
-        tool =>
-          !isDeferredTool(tool) ||
-          tool.name === SEARCH_EXTRA_TOOLS_TOOL_NAME ||
-          CC5_EAGER_MCP_TOOLS.has(tool.name),
+  const toolSearch = assistantOrchestrator
+    ? false
+    : await isSearchExtraToolsEnabled(
+        model,
+        nonInteractiveForSearch,
+        getToolPermissionContext,
+        agents,
+        'cc5-tool-host',
       )
-    : tools.filter(tool => tool.name !== SEARCH_EXTRA_TOOLS_TOOL_NAME)
+  const { tools, listedTools } = selectCc5HostTools(assembledTools, {
+    assistantOrchestrator,
+    toolSearch,
+    isDeferredTool,
+    searchToolName: SEARCH_EXTRA_TOOLS_TOOL_NAME,
+  })
   const listedSchemas = await Promise.all(
     listedTools.map(async tool => {
       const schema = (await toolToAPISchema(tool, {
