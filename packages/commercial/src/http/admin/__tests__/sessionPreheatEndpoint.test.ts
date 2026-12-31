@@ -245,6 +245,65 @@ test('POST /api/sessions/preheat preheats remote_pool lane via attached transpor
   assert.equal(containerCalls.length, 1)
 })
 
+test('remote preheat: validated transport overlaps exactly one container preheat, without awaiting it', async () => {
+  const order: string[] = []
+  const model = 'antigravity-gemini-4-neon-remote'
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  const result = await callPreheatEndpoint(
+    { sessionId: 'web_remote_pair', modelId: model, effortLevel: 'high' },
+    {
+      isSelfhostV5: true,
+      resolvePreheatTarget: async () => ({ isRemote: true, canonicalModelId: model }),
+      preheatRemoteSession: async (input, _runner, options) => {
+        order.push('selected')
+        const outcome = await options!.transport!({
+          ...input, engine: 'antigravity', driverId: 'antigravity',
+          selectedProfileId: 'test', selectedNodeId: 'test',
+        })
+        order.push('settled')
+        return outcome
+      },
+      remotePoolPreheatTransport: async () => {
+        order.push('remote')
+        await new Promise<void>(resolve => setImmediate(resolve))
+        order.push('reply')
+        return { preheated: false, reason: 'REMOTE_PREHEAT_TIMEOUT' }
+      },
+      preheatUserContainer: async args => {
+        order.push(`container:${args.modelId}:${args.effortLevel}`)
+        await held
+        throw new Error('late standby failure')
+      },
+    },
+  )
+  release()
+  assert.deepEqual(order, ['selected', 'remote', `container:${model}:high`, 'reply', 'settled'])
+  assert.equal(result.json.preheated, false)
+  assert.equal(result.json.reason, 'REMOTE_PREHEAT_TIMEOUT')
+})
+
+test('remote preheat: no speculative work before selection, synchronous standby failure stays advisory', async () => {
+  let calls = 0
+  const model = 'gpt-6-luna-remote'
+  const opts: Partial<SessionPreheatHttpDeps> = {
+    isSelfhostV5: true,
+    resolvePreheatTarget: async () => ({ isRemote: true, canonicalModelId: model }),
+    remotePoolPreheatTransport: async () => ({ preheated: true }),
+    preheatUserContainer: () => { calls++; throw new Error('standby unavailable') },
+  }
+  const body = { sessionId: 'web_remote_guard', modelId: model }
+  await assert.rejects(callPreheatEndpoint(body, {
+    ...opts, preheatRemoteSession: async () => { throw new Error('selection failed') },
+  }), /selection failed/)
+  assert.equal(calls, 0)
+  const res = await callPreheatEndpoint(body, {
+    ...opts, preheatRemoteSession: async () => ({ preheated: false, reason: 'NO_ELIGIBLE_REMOTE_PROFILE' }),
+  })
+  assert.equal(calls, 1)
+  assert.equal(res.json.reason, 'NO_ELIGIBLE_REMOTE_PROFILE')
+})
+
 test('preheatRemotePoolSession supports cc, codex, and antigravity profiles, respects B7 disabled gate, and reports REMOTE_TRANSPORT_NOT_ATTACHED when unattached', async () => {
   const makeRunner = (engine: 'cc' | 'codex' | 'antigravity') => ({
     query: async () => ({

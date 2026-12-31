@@ -172,7 +172,8 @@ export async function preheatLaneToolCatalog(input: {
   readonly isFenced: () => boolean
   readonly hasActiveTurn: () => boolean
   readonly isCatalogWarm: () => boolean
-  readonly ensureTools: () => Promise<Cc5ToolCatalog>
+  /** Undefined means a foreground turn or revision superseded this warm-up. */
+  readonly ensureTools: () => Promise<Cc5ToolCatalog | undefined>
 }): Promise<boolean> {
   if (input.isStopped() || input.isFenced() || input.hasActiveTurn()) {
     return false
@@ -180,8 +181,8 @@ export async function preheatLaneToolCatalog(input: {
   if (input.isCatalogWarm()) {
     return true
   }
-  await input.ensureTools()
-  return !input.isStopped() && !input.isFenced()
+  const catalog = await input.ensureTools()
+  return catalog !== undefined && !input.isStopped() && !input.isFenced()
 }
 
 export interface ValidatedLaneTurnSubmission {

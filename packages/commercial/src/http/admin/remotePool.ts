@@ -689,8 +689,7 @@ export async function handleSessionPreheat(
     return
   }
 
-  // The remote preheater allocates a real lane before the container preheater
-  // runs. Fence the resolved physical model here, not just the requested alias.
+  // Fence the resolved physical model before either preheater can run.
   let canonicalModelId = target.canonicalModelId
   if (deps.isSelfhostV5 !== true) {
     if (!isCommercialRemotePoolEnabled(user.id) || !deps.modelCatalog || !deps.loadUserModelAuthz ||
@@ -709,6 +708,28 @@ export async function handleSessionPreheat(
   }
   const transport = resolveRemotePoolTransport(deps)
   const preheatRemote = deps.preheatRemoteSession ?? preheatRemotePoolSession
+  // Only after the remote candidate passed selection. Standby warms local
+  // tools, not a second model. Its failure must not replace the lane receipt.
+  let requested = false
+  const warmContainerOnce = async () => {
+    if (requested || !containerPreheat || !parsed.sessionId) return
+    requested = true
+    await containerPreheat({
+      userId: `c:${user.id}`,
+      sessionId: parsed.sessionId,
+      agentId: parsed.agentId,
+      modelId: canonicalModelId,
+      ...(parsed.effortLevel !== undefined ? { effortLevel: parsed.effortLevel } : {}),
+    })
+  }
+  const selectedTransport: RemotePoolPreheatTransport | undefined =
+    transport && deps.isSelfhostV5 === true && canonicalModelId.endsWith('-remote')
+      ? input => {
+          const pending = transport(input)
+          void warmContainerOnce().catch(() => {})
+          return pending
+        }
+      : transport
   const outcome = await preheatRemote(
     {
       uid: String(user.id),
@@ -716,19 +737,10 @@ export async function handleSessionPreheat(
       canonicalModelId,
     },
     undefined,
-    transport ? { transport } : undefined,
+    selectedTransport ? { transport: selectedTransport } : undefined,
   )
-
-  // Concurrently warm container-side RemoteEngineAdapter / StandbyRemoteToolHostPool (fail-open).
-  if (containerPreheat && parsed.sessionId) {
-    void containerPreheat({
-      userId: `c:${user.id}`,
-      sessionId: parsed.sessionId,
-      agentId: parsed.agentId,
-      modelId: canonicalModelId,
-      ...(parsed.effortLevel !== undefined ? { effortLevel: parsed.effortLevel } : {}),
-    }).catch(() => {})
-  }
+  // Preserve the prior order for other targets and paths without transport.
+  if (!requested) void warmContainerOnce().catch(() => {})
 
   sendJson(res, 200, {
     ok: true,

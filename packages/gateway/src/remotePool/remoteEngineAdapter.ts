@@ -10,6 +10,7 @@
 import { desktopNativeProbeSettings, hasRemoteStandbyIdentity, standbyToolHostSettings } from '../gatewayRuntimeSettings.js'
 import { RenewTurnLeaseError } from '../masterTurnLease.js'
 import { EventEmitter } from 'node:events'
+import { createLogger } from '../logger.js'
 import { existsSync } from 'node:fs'
 import {
   parseRemoteDriverExecutionBackend,
@@ -56,6 +57,8 @@ import { remoteV4ResumeId } from './resumeId.js'
 import { remotePoolNeed } from './types.js'
 
 export { formatOrthogonalCapsuleToken, parseOrthogonalResumeToken, type ParsedOrthogonalResumeToken }
+
+const log = createLogger({ module: 'remoteEngineAdapter' })
 
 export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   readonly executionBackend: RemoteDriverExecutionBackend
@@ -189,6 +192,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         ),
       'REMOTE_TURN_BACKEND_MISMATCH',
     )
+    const timingStart = performance.now()
+    const catalogWarmAtEntry = this.lane.toolCatalogWarm
     const preValidated = this.lane.isBindingLoaded ? this.lane.validateTurnSubmission(params) : undefined
     // Snapshot before lazy lane startup. Never put user-authored goals in cached instructions.
     const goal = isCcbSlashCommandPrompt(params.input) ? '' : this.goalPrompt
@@ -221,7 +226,26 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       (phase) => this.emit('model_progress', phase),
       { isFinalized: () => finalized || this._activeRun !== activeHandle },
     )
+    // /command acceptance is local to the relay. The following interval also
+    // includes network, tools and generation; it is NOT a native provider TTFT.
+    let admittedMs: number | undefined
+    let submittedMs: number | undefined
+    let sawAnswer = false
+    const recordTiming = (stage: 'submitted' | 'first_text', elapsedMs: number) => {
+      if (!params.traceId || !/^[a-f0-9]{32}$/.test(params.traceId)) return
+      log.info('remote_turn_timing', {
+        traceId: params.traceId, engine: this.engineId, stage, elapsedMs,
+        attemptNo: params.timingDispatch?.attemptNo, engineAttempt: params.engineAttempt,
+        catalogWarmAtEntry, warmSessionReused: this.lane.lastTurnReusedWarmSession,
+        admittedMs, submittedMs,
+      })
+    }
     const emitEvent = (event: EngineEvent): void => {
+      if (!sawAnswer && !finalized && !userCancelled && interruptReason === null &&
+          event.kind === 'block' && event.block.kind === 'text' && event.block.text.trim()) {
+        sawAnswer = true
+        recordTiming('first_text', performance.now() - timingStart)
+      }
       observeRemoteModelProgress(modelProgress, event)
       params.onEvent(event)
     }
@@ -435,6 +459,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           },
           {
             onNativeSession: (nativeId) => {
+              admittedMs = performance.now() - timingStart
               touchActivity()
               if (!this._spawnEmitted) {
                 this._spawnEmitted = true
@@ -454,7 +479,9 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
               this._threadCumulativeBaseline = { ...admittedRaw }
             },
             onSubmitted: () => {
+              submittedMs = performance.now() - timingStart
               resolveSubmitted()
+              recordTiming('submitted', submittedMs)
               modelProgress.markCallStart()
             },
             onRenewalFailure: (error) => {
