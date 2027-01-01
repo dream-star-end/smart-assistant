@@ -62,6 +62,7 @@ import type { AuthSession } from "../../../lib/types";
 import { isFlowVideo, selectedVideo, videoRange } from "../../../lib/studio/videoOptions";
 import { resolveNodeTakes, resolvePreviewTake } from "../../../lib/studio/workflowMedia";
 import { WorkflowMusicChoice } from "./WorkflowMusicChoice";
+import { StudioCastVoice } from "./StudioCastVoice";
 import { NodeThumbnail } from "./WorkflowTakeViewer";
 import {
   FALLBACK_VOICES_BY_CHANNEL,
@@ -693,7 +694,9 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   };
 
   const patchConfig = (partial: Record<string, unknown>) => {
-    return onUpdateNode(node.id, { config: { ...node.config, ...partial } });
+    const unbind = node.kind === "gen_tts" && Array.isArray(node.config.castRefs) &&
+      node.config.castRefs.length && !partial.castRefs && ("voiceId" in partial || "channel" in partial);
+    return onUpdateNode(node.id, { config: { ...node.config, ...(unbind ? { castRefs: [], style: "", emotion: "", speed: 1 } : {}), ...partial } });
   };
 
   const commitText = () => {
@@ -815,6 +818,9 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
       if (cleanVoice !== serverVoice) {
         pendingConfig.voiceId = cleanVoice;
         pendingConfig.voice = cleanVoice;
+        if (Array.isArray(node.config.castRefs) && node.config.castRefs.length) {
+          Object.assign(pendingConfig, { castRefs: [], style: "", emotion: "", speed: 1 });
+        }
         hasConfigChanges = true;
       }
     }
@@ -1318,6 +1324,11 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               )}
             </div>
 
+            {asString(node.config.castSummary) && (
+              <div className="text-meta text-muted truncate" title={asString(node.config.castSummary)}>
+                本镜角色 · {asString(node.config.castSummary)}
+              </div>
+            )}
             {/* Compact Model Picker with Provider Online/Offline Dot */}
             <div className="flex items-center gap-1.5">
               <span
@@ -1556,6 +1567,14 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                       </option>
                     ))}
                   </select>
+                  <StudioCastVoice
+                    cast={props.projectSettings?.cast}
+                    config={node.config}
+                    channels={ttsCatalog?.stateByValue}
+                    disabled={isBusy}
+                    className={`${WF_SELECT} flex-1 min-w-0`}
+                    onApply={settings => { void patchConfig(settings); }}
+                  />
                 </div>
                 {soundSelected ? (
                   <select

@@ -48,6 +48,29 @@ function scene(timeline: WorkflowTimeline = {
 }
 
 describe("精剪和直接合成使用同一个时钟", () => {
+  test("提取原声不改画面，独立裁切、关键帧和按序效果随剪辑保存", async () => {
+    const props = scene();
+    render(<StudioTimelineEditor {...props} />);
+    fireEvent.click(screen.getByText("提取原声"));
+    fireEvent.click(screen.getByLabelText("a · 原声 精调音轨"));
+    fireEvent.change(screen.getByLabelText("a · 原声 源入点"), { target: { value: "0.3" } });
+    fireEvent.click(screen.getByText("在播放头添加音量点"));
+    fireEvent.change(screen.getByLabelText("a · 原声 第 1 点增益"), { target: { value: "-7" } });
+    fireEvent.click(screen.getByText("+ 高通"));
+    fireEvent.click(screen.getByText("+ 压缩"));
+    fireEvent.click(screen.getByLabelText("a · 原声 人声自动闪避"));
+    fireEvent.change(screen.getByLabelText("a · 原声 闪避深度"), { target: { value: "9" } });
+    fireEvent.click(screen.getByText("保存剪辑"));
+    await screen.findByText("已保存");
+    const saved = props.onSaveTimeline.mock.calls[0]![0] as WorkflowTimeline;
+    expect(saved.clips[0]).toMatchObject({ nodeId: "a", inSec: 0, outSec: 5 });
+    expect(saved.audioTracks.at(-1)).toMatchObject({
+      kind: "sfx", nodeId: "a", inSec: 0.3, outSec: 5, startSec: 0,
+      ducking: true, duckDb: 9, gainKeyframes: [{ atSec: 0, gainDb: -7 }],
+      effects: [{ type: "highpass", hz: 100 }, { type: "compressor", thresholdDb: -18, ratio: 3 }],
+    });
+  });
+
   test("暂停修订不清空未保存草稿，恢复后仍按原版本保存", async () => {
     const props = scene();
     const restore = vi.fn();

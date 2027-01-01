@@ -89,7 +89,7 @@ oc-studio motion resume <jobId> --json
 
 ### Step 5：单独上传外部/既有包装视频（`oc-studio upload`）
 
-仅确认本地成品尚未入库时用 `oc-studio upload`（取 `asset.id` 与 `asset.blobSha`；支持 `.mp4` / `.webm` / `.png` / `.jpg` / `.webp` / `.mp3` / `.wav`，单文件 ≤ 25MB）独立上传：
+仅确认本地成品尚未入库时用 `oc-studio upload`（取 `asset.id` 与 `asset.blobSha`；支持 `.mp4` / `.webm` / `.png` / `.jpg` / `.webp` / `.mp3` / `.wav`，视频单文件 ≤ 128 MiB，其它 ≤ 25 MiB）独立上传：
 
 ```bash
 oc-studio upload <pid> /home/agent/.openclaude/generated/data-card.mp4 --json

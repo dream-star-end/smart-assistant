@@ -36,6 +36,27 @@ function scene(timeline: Record<string, unknown> = {}) {
 }
 
 describe('studio workflow plans', () => {
+  it('mixes a locked native take independently across picture cuts and keeps SFX off the dialogue bus', () => {
+    const gainKeyframes = [{ atSec: 0, gainDb: 0 }, { atSec: 1, gainDb: -9 }]
+    const effects = [{ type: 'highpass', hz: 200 }]
+    const input = scene({
+      keepVideoAudio: false,
+      audioTracks: [
+        { kind: 'sfx', takeId: 'rain', startSec: 1.4, inSec: 0.2, outSec: 1.8, gain: 1, ducking: true, duckDb: 9, effects, gainKeyframes },
+        { kind: 'voice', nodeId: 'v1', startSec: 2 },
+      ],
+    })
+    const cut = prepareCut(input)
+    const plan = planCut(input, cut, new Map([['rain', 'first']]))
+    assert.equal(plan.request.keepVideoAudio, false)
+    assert.deepEqual(plan.spec.voice?.[0], {
+      file: 'v0.mp4', bed: true, startSec: 1.4, inSec: 0.2, outSec: 1.8, gainDb: 0, duckDb: 9, effects, gainKeyframes,
+    })
+    assert.equal(plan.spec.voice?.[1]?.bed, undefined)
+    input.node.config = { ducking: false }
+    assert.equal(planCut(input, cut, new Map([['rain', 'first']])).spec.voice?.[0]?.duckDb, 0)
+  })
+
   it('does not reuse clips, voice edits or export settings from another branch', () => {
     const input = scene({
       composeNodeId: 'another', clips: [{ takeId: 'wrong', blobSha: 'stale' }],

@@ -2,6 +2,12 @@ import { describe, expect, test } from 'vitest'
 import { budgetPercent, formatAgo, formatCredits, formatDuration, formatModelPricing, formatTimecode, workflowFailureText } from './format'
 
 describe('studio format (OCV5-593)', () => {
+  test('studio identifies the failed preflight field without exposing the raw diagnostic', () => {
+    const message = workflowFailureText('FLOW_POOL_CHECK_ASPECT: private')
+    expect(message).toMatch(/画幅.*未提交生成.*未扣费/)
+    expect(message).not.toContain('private')
+  })
+
   test('credits, durations and time codes', () => {
     expect(formatCredits('32205')).toBe('32,205')
     expect(formatDuration(37)).toBe('0:37')

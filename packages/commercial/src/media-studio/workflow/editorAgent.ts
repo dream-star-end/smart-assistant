@@ -23,7 +23,11 @@ import {
   type WorkflowEdge, type WorkflowGraphView, type WorkflowNode, type WorkflowTimeline,
   DEFAULT_TIMELINE, isUserLockedTimeline,
 } from './types.js'
-import { REVIEW_CLIP_POINTS, type VideoReviewMode, buildVideoReviewGuidance, prepareVideoReviewMedia } from './videoReviewPrep.js'
+import type { SubtitleCue } from '../compose/ass.js'
+import {
+  type ContinuityFinding, type ReviewCoverage, type ReviewedClip, continuityPrompt, parseContinuity, reviewCoverage,
+} from './continuityReview.js'
+import { type VideoReviewMode, buildVideoReviewGuidance, prepareVideoReviewMedia } from './videoReviewPrep.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MIN_CLIP_SEC = 0.5
@@ -95,12 +99,8 @@ export interface FinalCutAvReviewResult {
   summary: string
   reviewMode: VideoReviewMode | 'none'
   audioInspected: boolean
-  coverage?: {
-    durationSec: number
-    sampleTimesSec?: number[]
-    videoDurationSec?: number
-    audioDurationSec?: number
-  }
+  coverage?: ReviewCoverage
+  continuity?: ContinuityFinding[]
   issues: string[]
   suggestedClipTrims?: FinalCutSuggestedClipTrim[]
   costCredits: bigint
@@ -593,10 +593,6 @@ export async function runStudioEditorAgent(args: RunStudioEditorAgentArgs): Prom
   }
 }
 
-type ReviewedClip = {
-  clipId: string; nodeId?: string; startSec: number; endSec: number; inSec: number; outSec: number
-}
-
 // Shortening a clip also moves every downstream shot. Project the same anchors
 // as planCut; absolute dialogue stays put. Never fix picture by cutting a line.
 function wouldCutDialogue(
@@ -708,6 +704,8 @@ export async function verifyComposedFinalCut(args: {
   modelId: string; finalVideoPath: string; durationSec: number; editSummary?: string; signal?: AbortSignal
   brief?: string; targetSec?: number; settings?: Record<string, unknown>
   clipMap?: readonly ReviewedClip[]
+  cues?: readonly SubtitleCue[]
+  castByNode?: ReadonlyMap<string, string>
   renderedSourceAudio?: boolean
 }): Promise<FinalCutAvReviewResult> {
   args.signal?.throwIfAborted()
@@ -734,9 +732,7 @@ export async function verifyComposedFinalCut(args: {
     filmPlan ? `场记与交付约束：${filmPlan}` : '',
     args.targetSec ? `项目预期约 ${args.targetSec} 秒，若与用户明确指定片长冲突，请以用户需求为准。` : '',
     args.editSummary ? `本版剪辑说明：${args.editSummary.slice(0, 300)}` : '',
-    args.clipMap?.length
-      ? `镜头时间表（clipIndex 从 0 开始；startSec/endSec 是成片时间，inSec/outSec 是源素材时间）：${JSON.stringify(args.clipMap.map((clip, clipIndex) => ({ clipIndex, ...clip })))}`
-      : '',
+    continuityPrompt(args.clipMap, reviewCoverage(prepared, durationSec, false), args.cues, args.castByNode),
     buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, 0, prepared),
     '检查可见的首尾废帧、黑帧、字幕错字、叠字和遮挡。抽帧不能证明帧间动作或精确口型同步；仅报告有证据的区间，不能凭估计提出裁剪。',
     prepared.hasAudio
@@ -746,7 +742,7 @@ export async function verifyComposedFinalCut(args: {
     '仅对高置信的单镜首尾废帧提出裁剪，逐条照抄本版 clipIndex 和 clipId。issueAtSec 是废帧在成片中的秒数；inSec 或 outSec 是源片绝对秒数，只写对应一端。每镜最多一条，最多裁 1 秒且不得超过该镜一半，至少留 0.5 秒。',
     '检查相邻镜的轴线、动作方向、视线与原声衔接。不可裁台词、正常停顿、转场或片尾，不可凭单帧推断卡顿；证据不足或需重排的仅写入 issues，suggestedClipTrims 留空。',
     '只输出一个合法 JSON 对象（严禁 Markdown 代码块）：',
-    '{"verdict":"pass|revise|fail","summary":"一句中文终审结论","audioInspected":false,"issues":[],"suggestedClipTrims":[{"clipIndex":0,"clipId":"照抄镜头时间表","confidence":"high","issueAtSec":0,"inSec":0.1,"reason":"首帧黑场"}]}',
+    '{"verdict":"pass|revise|fail","summary":"一句中文终审结论","audioInspected":false,"issues":[],"continuity":[],"suggestedClipTrims":[{"clipIndex":0,"clipId":"照抄镜头时间表","confidence":"high","issueAtSec":0,"inSec":0.1,"reason":"首帧黑场"}]}',
   ].filter(Boolean).join('\n')
 
   try {
@@ -770,24 +766,22 @@ export async function verifyComposedFinalCut(args: {
       }
     }
     const audioInspected = prepared.hasAudio && parsed.audioInspected === true
-    const coverage = {
-      durationSec,
-      ...(prepared.videoDurationSec ? { videoDurationSec: Math.min(prepared.videoDurationSec, durationSec) } : {}),
-      ...(audioInspected && prepared.audioDurationSec ? { audioDurationSec: Math.min(prepared.audioDurationSec, durationSec) } : {}),
-      ...(prepared.sampledPoints === REVIEW_CLIP_POINTS.length
-        ? { sampleTimesSec: REVIEW_CLIP_POINTS.map(point => round2(point * durationSec)) } : {}),
-    }
+    const coverage = reviewCoverage(prepared, durationSec, audioInspected)
+    const continuity = parseContinuity(parsed.continuity, args.clipMap, coverage)
     // Don't turn a contact sheet, a truncated proxy, or a repeated source with
     // ambiguous clip identity into automatic destructive trims.
     const coveredSec = (args.renderedSourceAudio ?? timeline?.keepVideoAudio)
       ? Math.min(coverage.videoDurationSec ?? 0, coverage.audioDurationSec ?? 0)
       : coverage.videoDurationSec ?? 0
-    const suggestedClipTrims = verdict === 'fail' && prepared.mode === 'native_video' &&
+    // Don't erase continuity evidence by auto-changing the film beneath its timecodes.
+    const suggestedClipTrims = verdict === 'fail' && !continuity.length && prepared.mode === 'native_video' &&
       !constraints?.strictDuration && constraints?.titlePlacement !== 'end'
       ? parseSuggestedClipTrims(parsed.suggestedClipTrims, args.clipMap, coveredSec, timeline)
       : undefined
     return {
-      verdict, summary,
+      verdict: verdict === 'pass' && continuity.length ? 'revise' : verdict,
+      summary: verdict === 'pass' && continuity.length ? '发现连续性疑点，请按时间码复核。' : summary,
+      ...(continuity.length ? { continuity } : {}),
       reviewMode: prepared.mode, audioInspected, coverage, issues: stringList(parsed.issues).map(issue => issue.slice(0, 240)),
       ...(suggestedClipTrims?.length ? { suggestedClipTrims } : {}), costCredits,
     }

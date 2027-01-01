@@ -9,6 +9,7 @@
  */
 
 import { isVideoCanvas, isVideoFps, type VideoFps } from '../videoFormat.js'
+import { type AudioMix, type Bed, MAX_MIX_POINTS, mixBeds, mixFilters, readAudioMix } from './audioMix.js'
 
 export const SANDBOX_IN = '/work/in'
 export const SANDBOX_OUT = '/work/out'
@@ -99,7 +100,9 @@ export interface ComposeSpec {
   clipAudioGainDb?: number
   grade?: 'none' | 'warm' | 'cool' | 'film'
   subtitles?: { file: string; burn: boolean }
-  voice?: Array<{
+  voice?: Array<AudioMix & {
+    /** Legacy unspecified entries are dialogue; ambient and extra scores bypass the key bus. */
+    bed?: boolean
     file: string
     startSec: number
     gainDb?: number
@@ -119,10 +122,8 @@ export interface ComposeSpec {
  * optional. Without placement/trim fields, fit the whole track to the finished cut. Explicit
  * placements play once unless loop is set; never move a cue earlier to fill the film.
  */
-export interface MusicEdit {
+export interface MusicEdit extends AudioMix {
   gainDb?: number
-  /** Maximum reduction under narration; zero bypasses ducking. */
-  duckDb?: number
   fadeInSec?: number
   fadeOutSec?: number
   /** Where the music starts / ends in the film (seconds of the cut). */
@@ -133,7 +134,14 @@ export interface MusicEdit {
   outSec?: number
   /** Repeat the trimmed part until endSec, joining repeats with a crossfade. Needs outSec. */
   loop?: { crossfadeSec?: number }
-  duck?: { attackMs?: number; releaseMs?: number }
+}
+
+function checkedMix(raw: object): AudioMix {
+  try {
+    return readAudioMix(raw)
+  } catch (err) {
+    throw new ComposeSpecError(err instanceof Error ? err.message : 'invalid audio mix')
+  }
 }
 
 const MUSIC_LOOP_MAX_REPEATS = 24
@@ -155,6 +163,8 @@ export function validateMusicEdit(raw: unknown): MusicEdit {
   const known = new Set([
     'gainDb',
     'duckDb',
+    'effects',
+    'gainKeyframes',
     'fadeInSec',
     'fadeOutSec',
     'startSec',
@@ -167,12 +177,11 @@ export function validateMusicEdit(raw: unknown): MusicEdit {
   ])
   for (const k of Object.keys(m))
     if (!known.has(k)) throw new ComposeSpecError(`music.${k} is not supported`)
-  const out: MusicEdit = {}
+  const out: MusicEdit = checkedMix(m)
   const opt = (k: keyof MusicEdit, lo: number, hi: number) => {
     if (m[k] !== undefined) (out as Record<string, number>)[k] = inRange(m[k], lo, hi, `music.${k}`)
   }
   opt('gainDb', -40, 6)
-  opt('duckDb', 0, 30)
   opt('fadeInSec', 0, 10)
   opt('fadeOutSec', 0, 10)
   opt('startSec', 0, LIMITS.maxTotalSec)
@@ -199,19 +208,6 @@ export function validateMusicEdit(raw: unknown): MusicEdit {
       const span = out.endSec - (out.startSec ?? 0)
       if (loopRepeats(span, out.outSec - (out.inSec ?? 0), xf) > MUSIC_LOOP_MAX_REPEATS)
         throw tooManyRepeats()
-    }
-  }
-  if (m.duck !== undefined) {
-    if (!m.duck || typeof m.duck !== 'object' || Array.isArray(m.duck))
-      throw new ComposeSpecError('music.duck must be an object')
-    const d = m.duck as Record<string, unknown>
-    out.duck = {
-      ...(d.attackMs !== undefined
-        ? { attackMs: Math.round(inRange(d.attackMs, 1, 2000, 'music.duck.attackMs')) }
-        : {}),
-      ...(d.releaseMs !== undefined
-        ? { releaseMs: Math.round(inRange(d.releaseMs, 10, 5000, 'music.duck.releaseMs')) }
-        : {}),
     }
   }
   return out
@@ -291,7 +287,7 @@ function autoMusic(input: number, m: MusicEdit, totalSec: number): string[] {
     `[mhead]atrim=end=${num(xf)}[mjoin]`,
     `[mbed][mjoin]acrossfade=d=${num(xf)}:c1=tri:c2=tri,` +
       `aloop=loop=${loops}:start=${xf * 48000}:size=${samples},asetpts=N/SR/TB,` +
-      `atrim=end=${num(totalSec)},volume=${num(m.gainDb ?? -8, 2)}dB${musicFades(m, totalSec)}[mus]`,
+      `atrim=end=${num(totalSec)},volume=${num(m.gainDb ?? -8, 2)}dB${mixFilters(m)}${musicFades(m, totalSec)}[mus]`,
   ]
 }
 
@@ -339,7 +335,7 @@ function musicPlacement(input: number, m: MusicEdit, totalSec: number): string[]
   }
   const delayMs = Math.round(start * 1000)
   graph.push(
-    `[${body}]atrim=end=${num(span)}${musicFades(m, span)}` +
+    `[${body}]atrim=end=${num(span)}${mixFilters(m)}${musicFades(m, span)}` +
       `${delayMs > 0 ? `,adelay=${delayMs}|${delayMs}` : ''},apad=whole_dur=${num(totalSec)}[mus]`,
   )
   return graph
@@ -805,10 +801,14 @@ function validateSpec(spec: ComposeSpec): void {
   if (spec.grade !== undefined && !(spec.grade in GRADES))
     throw new ComposeSpecError('unknown grade preset')
   if (spec.subtitles) assertBasename(spec.subtitles.file, 'subtitles.file')
+  let mixPoints = 0
   if (spec.voice) {
     if (!Array.isArray(spec.voice) || spec.voice.length > LIMITS.maxVoice)
       throw new ComposeSpecError(`voice must have <= ${LIMITS.maxVoice} entries`)
     spec.voice.forEach((v, i) => {
+      if (v.bed !== undefined && typeof v.bed !== 'boolean')
+        throw new ComposeSpecError('voice.bed must be boolean')
+      mixPoints += checkedMix(v).gainKeyframes?.length ?? 0
       assertBasename(v.file, `voice[${i}].file`)
       inRange(v.startSec, 0, LIMITS.maxTotalSec, `voice[${i}].startSec`)
       if (v.tempo !== undefined) inRange(v.tempo, 1, 1.12, 'voice.tempo')
@@ -828,8 +828,9 @@ function validateSpec(spec: ComposeSpec): void {
   }
   if (spec.music) {
     assertBasename(spec.music.file, 'music.file')
-    validateMusicEdit(spec.music)
+    mixPoints += validateMusicEdit(spec.music).gainKeyframes?.length ?? 0
   }
+  if (mixPoints > MAX_MIX_POINTS) throw new ComposeSpecError(`音量关键帧总数超过 ${MAX_MIX_POINTS} 个`)
   if (spec.loudness) {
     inRange(spec.loudness.targetLufs, -30, -10, 'loudness.targetLufs')
     if (spec.loudness.measured !== undefined) validateLoudnormMeasured(spec.loudness.measured)
@@ -914,7 +915,10 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
 
   // audio
   const voiceLabels: string[] = []
+  const beds: Bed[] = []
   for (const [i, v] of (spec.voice ?? []).entries()) {
+    const mix = checkedMix(v)
+    if (v.file.endsWith('.mp4')) argv.push('-vn')
     argv.push('-t', String(LIMITS.maxTotalSec), '-i', inPath(v.file))
     const delayMs = Math.round(v.startSec * 1000)
     const parts: string[] = []
@@ -926,7 +930,7 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
     }
     parts.push('aresample=48000')
     if (v.tempo) parts.push(`atempo=${num(v.tempo, 4)}`)
-    parts.push(`volume=${num(v.gainDb ?? 0, 2)}dB`)
+    parts.push(`volume=${num(v.gainDb ?? 0, 2)}dB${mixFilters(mix)}`)
     if (v.fadeInSec !== undefined && v.fadeInSec > 0) {
       parts.push(`afade=t=in:st=0:d=${num(v.fadeInSec)}`)
     }
@@ -942,7 +946,8 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
     }
     parts.push(`adelay=${delayMs}|${delayMs}`)
     graph.push(`[${input}:a:0]${parts.join(',')}[a${i}]`)
-    voiceLabels.push(`a${i}`)
+    if (v.bed) beds.push({ label: `a${i}`, duckDb: mix.duckDb, duck: mix.duck })
+    else voiceLabels.push(`a${i}`)
     input += 1
   }
   let voiceBus: string | null = null
@@ -955,31 +960,15 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
     )
     voiceBus = 'vox'
   }
-  let audio: string | null = voiceBus
   if (spec.music) {
+    if (spec.music.file.endsWith('.mp4')) argv.push('-vn')
     argv.push('-t', String(LIMITS.maxTotalSec), '-i', inPath(spec.music.file))
-    const m = spec.music
+    const m = validateMusicEdit(spec.music)
     graph.push(...musicPlacement(input, m, totalSec))
     input += 1
-    if (voiceBus) {
-      const duck = m.duckDb ?? 12
-      if (duck > 0) {
-        // A ratio alone cannot cap reduction for loud voices. Keep a dry share at -duck dB.
-        const wet = 1 - 10 ** (-duck / 20)
-        graph.push('[vox]asplit=2[voxa][voxk]')
-        graph.push(
-          `[mus][voxk]sidechaincompress=threshold=0.01:ratio=20:mix=${num(wet, 6)}:` +
-            `attack=${m.duck?.attackMs ?? 20}:release=${m.duck?.releaseMs ?? 400}[musd]`,
-        )
-        graph.push('[voxa][musd]amix=inputs=2:normalize=0:duration=first[amix]')
-      } else {
-        graph.push('[vox][mus]amix=inputs=2:normalize=0:duration=first[amix]')
-      }
-      audio = 'amix'
-    } else {
-      audio = 'mus'
-    }
+    beds.push({ label: 'mus', duckDb: m.duckDb ?? 12, duck: m.duck })
   }
+  let audio = mixBeds(graph, voiceBus, beds, num(totalSec))
   const clipAudioLabels: string[] = []
   if (spec.clipAudioGainDb !== undefined) {
     const gainDb = num(spec.clipAudioGainDb, 2)

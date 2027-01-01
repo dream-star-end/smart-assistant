@@ -615,6 +615,14 @@ describe('OCV5-1764 project final delivery', () => {
     expect(screen.queryByRole('button', { name: '设为定稿' })).toBeNull()
   })
 
+  test('the pinned preview is a separate download and never stands in for the master', async () => {
+    const { view, receipt } = deliveryFixture()
+    view.project.settings.finalDelivery = { ...receipt, previewSha: 'previewSha' }
+    render(<StudioFilmPreview auth={auth} view={view} />)
+    expect(await screen.findByRole('link', { name: '下载定稿预览版' })).toHaveAttribute('href', '/t/previewSha')
+    expect(screen.getByRole('link', { name: '下载定稿原片' })).toHaveAttribute('href', '/t/renderSha')
+  })
+
   test('keeps earlier downloads separate from the viewed film and requires replacement confirmation', async () => {
     const { view, graph, receipt } = deliveryFixture()
     view.project.settings.finalDelivery = {

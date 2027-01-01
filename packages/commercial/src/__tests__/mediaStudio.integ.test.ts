@@ -146,6 +146,86 @@ async function liveHolds(): Promise<number> {
 }
 
 describe('media studio store (0324)', () => {
+  test('external master: atomic import, pin CAS, replay protection, cut restore and version history', async (t) => {
+    if (skip(t)) return
+    const store = new StudioStore(getPool())
+    const workflow = new StudioWorkflowStore(getPool())
+    const uid = await user()
+    const p = await store.createProject(uid, {})
+    const unrelated = await store.createProject(uid, {})
+    const root = await mkdtemp(path.join(tmpdir(), 'oc-studio-master-'))
+    try {
+      const blobs = blobStore(root)
+      async function upload(name: string, mime = 'video/mp4', projectId = p.id) {
+        const id = randomUUID()
+        const source = Buffer.from(name)
+        const result = await blobs.put({ userId: BigInt(uid), mime, source, maxBytes: source.length,
+          ref: { kind: 'upload', id } })
+        await store.addUploadAsset(uid, projectId, { assetId: id, blobSha: result.sha, name, mime, bytes: source.length })
+        return { id, sha: result.sha }
+      }
+      const film = await upload('1080p')
+      const preview = await upload('720p')
+      const foreign = await upload('unrelated', 'video/mp4', unrelated.id)
+      const mix = await upload('mix', 'audio/wav')
+      const shot = await upload('shot')
+      const nodeId = randomUUID()
+      const takeId = randomUUID()
+      await query(
+        `INSERT INTO studio_takes(id,project_id,owner_kind,owner_id,version,provider,op,status,blob_sha)
+         VALUES ($1,$2,'bible',$3,1,'test','video.generate','succeeded',$4)`, [takeId, p.id, nodeId, shot.sha])
+      await workflow.patchGraph(uid, p.id, {
+        upsertNodes: [{ id: nodeId, kind: 'gen_video', activeTakeId: takeId }],
+      })
+      const clip = { id: 's1', label: 'shot', nodeId, inSec: 0, outSec: 2, durationSec: 3 }
+      const track = { id: 'a', label: 'mix', assetId: mix.id, kind: 'voice' as const, gain: 1, startSec: 0, durationSec: 2 }
+      const captionTrack = { cues: [{ startSec: 0.1, endSec: 1, text: '回家' }] }
+      const input = { importMaster: { masterAssetId: film.id, previewAssetId: preview.id, pinPreviousTakeId: null },
+        timeline: { clips: [clip], audioTracks: [track], captionTrack, resolution: 'vertical' as const,
+          subtitles: 'burn' as const, keepVideoAudio: false }, expectedRevisionId: null }
+      const before = await quota('u:' + uid)
+      await assert.rejects(workflow.patchGraph(uid, p.id, { ...input, importMaster: { masterAssetId: foreign.id } }),
+        { code: 'INVALID_PATCH' })
+      const saved = await workflow.patchGraph(uid, p.id, input, undefined, 'agent')
+      const pin = saved.finalDelivery
+      assert.ok(pin && saved.timeline.revisionId)
+      assert.equal(pin.blobSha, film.sha)
+      assert.equal(pin.previewSha, preview.sha)
+      assert.equal(saved.timeline.clips[0]?.takeId, takeId)
+      assert.equal(saved.timeline.audioTracks.length, 1)
+      assert.deepEqual(saved.timeline.captionTrack, captionTrack)
+      assert.equal(saved.timeline.composeNodeId, pin.composeNodeId)
+      assert.equal((await store.getProject(uid, p.id))?.status, 'done')
+      assert.equal(await quota('u:' + uid), before)
+      const conflict = { code: 'STUDIO_REVISION_CHANGED' }
+      await assert.rejects(workflow.patchGraph(uid, p.id, input), conflict)
+      await assert.rejects(workflow.patchGraph(uid, p.id, { ...input, expectedRevisionId: pin.revisionId }), conflict)
+      const current = await workflow.getGraph(uid, p.id)
+      assert.equal(current.nodes.length, 3, 'failed pin rolled back branch creation')
+      assert.equal(current.cutHistory?.length, 1)
+      const edited = await workflow.patchGraph(uid, p.id, {
+        timeline: { ...saved.timeline, clips: [{ ...saved.timeline.clips[0]!, outSec: 1.5 }] },
+        expectedRevisionId: pin.revisionId,
+      })
+      const restored = await workflow.patchGraph(uid, p.id, {
+        restoreRevisionId: pin.revisionId, expectedRevisionId: edited.timeline.revisionId,
+      })
+      assert.equal(restored.cutHistory?.length, 3)
+      assert.deepEqual(restored.timeline.clips, saved.timeline.clips)
+      assert.deepEqual(restored.timeline.audioTracks, saved.timeline.audioTracks)
+      assert.deepEqual(restored.timeline.captionTrack, captionTrack)
+      const versions = await workflow.listNodeTakes(uid, p.id, pin.composeNodeId)
+      assert.equal(versions.takes[0]?.id, pin.takeId)
+      assert.deepEqual((await store.getProject(uid, p.id))?.settings.finalDelivery, pin)
+      const refs = await query<{ sha256: string }>(
+        "SELECT sha256 FROM studio_blob_refs WHERE ref_kind='final' AND user_id=$1 AND ref_id=$2", [uid, pin.takeId])
+      assert.deepEqual(new Set(refs.rows.map(r => r.sha256)), new Set([film.sha, preview.sha]))
+      assert.deepEqual(await readFile((await blobs.open(BigInt(uid), pin.blobSha))!.path), Buffer.from('1080p'))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('OCV5-1581: director references and complete paged node videos are scoped to the owning project', async (t) => {
     if (skip(t)) return
     const store = new StudioStore(getPool())

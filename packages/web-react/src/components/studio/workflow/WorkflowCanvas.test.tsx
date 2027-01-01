@@ -90,6 +90,30 @@ function makeNode(
   };
 }
 
+test("project cast applies the chosen stage to one line without generating or adopting a take", () => {
+  const view = makeView();
+  view.project.settings.cast = [{
+    id: "dad", name: "父亲", voice: { channel: "gemini", id: "Achird", style: "轻声" },
+    stages: [{ id: "then", age: 38 }, { id: "now", age: 58, voice: { channel: "gemini", id: "Charon", style: "缓慢" } }],
+  }];
+  const onPatchGraph = vi.fn();
+  const onRunNodes = vi.fn();
+  render(<WorkflowCanvas auth={makeAuth()} view={view} edges={[]} selectedNodeIds={[]}
+    onSelectNodes={vi.fn()} onPatchGraph={onPatchGraph} onRunNodes={onRunNodes}
+    nodes={[
+      makeNode("line", "gen_tts", { config: { channel: "gemini", text: "哎！" } }),
+      makeNode("shot", "gen_video", { config: { castSummary: "父亲，58岁，花白" } }),
+    ]} />);
+  expect(screen.getByText("本镜角色 · 父亲，58岁，花白")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("角色声线"), { target: { value: "dad:now" } });
+  expect(onPatchGraph).toHaveBeenCalledWith(expect.objectContaining({
+    upsertNodes: [expect.objectContaining({ id: "line", config: expect.objectContaining({
+      channel: "gemini", text: "哎！", castRefs: ["dad:now"], voice: "Charon", voiceId: "Charon", emotion: "缓慢",
+    }) })],
+  }));
+  expect(onRunNodes).not.toHaveBeenCalled();
+});
+
 test("Sound has independent voice, music and ambience paths; losing capability does not switch providers", () => {
   const onPatchGraph = vi.fn();
   const props = {

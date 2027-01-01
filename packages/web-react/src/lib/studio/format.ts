@@ -89,6 +89,26 @@ export function workflowFailureText(error?: string | null): string {
       return 'Flow 报价超过本次点数上限，未提交生成。请联系管理员核对报价。'
     case 'FLOW_POOL_QUOTE_CHANGED':
       return 'Flow 报价在提交前发生变化，未提交生成。请核对点数后再试。'
+    case 'FLOW_POOL_CHECK_ASPECT':
+      return 'Flow 未能核对画幅，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
+    case 'FLOW_POOL_CHECK_DURATION':
+      return 'Flow 未能核对时长，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
+    case 'FLOW_POOL_CHECK_MODEL':
+      return 'Flow 未能核对模型，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
+    case 'FLOW_POOL_CHECK_MODE':
+      return 'Flow 未能核对生成模式，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
+    case 'FLOW_POOL_CHECK_QUANTITY':
+      return 'Flow 未能核对生成数量，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
+    case 'FLOW_POOL_CHECK_PICKER':
+      return 'Flow 未能核对素材选择，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
+    case 'FLOW_POOL_CHECK_ATTACH':
+      return 'Flow 未能核对素材上传，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
+    case 'FLOW_POOL_CHECK_FRAME_BINDING':
+      return 'Flow 未能核对首尾帧绑定，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
+    case 'FLOW_POOL_CHECK_PROMPT':
+      return 'Flow 未能核对提示词填入，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
+    case 'FLOW_POOL_CHECK_SETTINGS':
+      return 'Flow 未能核对生成设置，未提交生成，未扣费。请核对该项设置或联系管理员检查编辑器。'
     case 'FLOW_POOL_PREFLIGHT':
       return 'Flow 提交前检查未通过，未提交生成。请核对模型、时长、画幅和点数；如有素材，也请检查上传和首尾帧绑定。'
     case 'FLOW_POOL_BUSY':

@@ -18,8 +18,10 @@ import { type AudioEnvelopeAnalysis, analyzeAudioEnvelope } from './compose/anal
 import { STUDIO_UPLOAD_MAX_BYTES, type StudioHttpDeps, enrichCreativeCapabilities } from './studioCapabilities.js'
 import { getStudioVoiceService, parseVoiceSearchQuery } from './voices/index.js'
 import { audioDurationMs } from './music/audioLength.js'
+import { uploadProjectAsset, UPLOAD_TYPES } from './httpUploads.js'
 import { parseMusicQuery } from './httpContext.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS } from './providers/types.js'
+import { alignCaptionTrack, readCaptionAlignment } from './workflow/captionAlignment.js'
 import { studioFilmFeatures } from './workflow/filmFeatures.js'
 import { enqueueWorkflowRun } from './workflow/runner.js'
 import {
@@ -63,19 +65,6 @@ const ANNOTATION_RE = new RegExp(`^/annotations/(${UUID_SEG})(?:/(send|apply|rej
 const BLOB_RE = /^\/blobs\/([0-9a-f]{64})$/
 const SHA_HEX_RE = /^[0-9a-f]{64}$/
 
-const UPLOAD_SNIFFERS: Record<string, (b: Buffer) => boolean> = {
-  'video/mp4': (b) =>
-    b.length >= 16 &&
-    b.toString('ascii', 4, 8) === 'ftyp' &&
-    /^(?:isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV)$/.test(b.toString('ascii', 8, 12)),
-  'video/webm': (b) =>
-    b.length >= 12 && b.readUInt32BE(0) === 0x1a45dfa3 && b.subarray(0, 128).includes('webm'),
-  'image/png': (b) => b.length >= 8 && b.readUInt32BE(0) === 0x89504e47,
-  'image/jpeg': (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
-  'image/webp': (b) => b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP',
-  'audio/mpeg': (b) => b.length >= 3 && (b.toString('ascii', 0, 3) === 'ID3' || (b[0] === 0xff && (b[1]! & 0xe0) === 0xe0)),
-  'audio/wav': (b) => b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WAVE',
-}
 const ANALYZE_EXT_BY_MIME: Record<string, string> = {
   'video/mp4': 'mp4',
   'video/webm': 'webm',
@@ -142,7 +131,7 @@ function mapBlobError(err: unknown): never {
 
 async function readSniffedUpload(req: IncomingMessage, allowedMimes?: ReadonlySet<string>): Promise<{ mime: string; data: Buffer }> {
   const mime = String(req.headers['content-type'] ?? '').split(';', 1)[0]!.trim().toLowerCase()
-  const sniff = UPLOAD_SNIFFERS[mime]
+  const sniff = Object.hasOwn(UPLOAD_TYPES, mime) && UPLOAD_TYPES[mime]
   if (!sniff || (allowedMimes && !allowedMimes.has(mime)))
     throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', allowedMimes ? 'upload an MP3 or WAV file' : 'unsupported upload type')
   const declared = Number(req.headers['content-length'])
@@ -444,28 +433,6 @@ async function handleMusicAndAux(c: RouteCtx): Promise<boolean> {
   return true
 }
 
-async function handleProjectUpload(c: RouteCtx, projectId: string): Promise<void> {
-  const { req, res, uid, studio, tracker } = c
-  if (!(await studio.store.projectOwned(uid, projectId))) throw notFound()
-  if (isHttpDisconnected(req, res)) return
-  const release = tracker.begin('studio', res)
-  try {
-    const { mime, data } = await readSniffedUpload(req)
-    let name = 'upload'
-    try { name = decodeURIComponent(String(req.headers['x-filename'] ?? '')).replace(/\p{Cc}/gu, '').slice(0, 200) || 'upload' } catch { /* keep default filename */ }
-    const assetId = randomUUID()
-    const stored = await studio.blobs
-      .put({ userId: BigInt(uid), mime, maxBytes: data.length, source: data, ref: { kind: 'upload', id: assetId } })
-      .catch(mapBlobError)
-    try {
-      sendJson(res, 201, { asset: await studio.store.addUploadAsset(uid, projectId, { assetId, name, blobSha: stored.sha, mime, bytes: stored.bytes }) })
-    } catch (err) {
-      await studio.blobs.dropRefs(BigInt(uid), { kind: 'upload', id: assetId }).catch(() => { /* ignore: best-effort orphan ref cleanup */ })
-      throw err
-    }
-  } finally { release() }
-}
-
 function parseFrameRate(raw: unknown): number | null {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.round(raw * 1000) / 1000
   if (typeof raw !== 'string' || !raw.trim()) return null
@@ -566,6 +533,7 @@ async function handleProjectAnalyze(c: RouteCtx, projectId: string): Promise<voi
       throw new HttpError(400, 'BAD_REQUEST', `buckets must be ${ANALYZE_BUCKETS_RANGE.lo}..${ANALYZE_BUCKETS_RANGE.hi}`)
     buckets = b
   }
+  const alignment = body.captionAlignment === undefined ? undefined : readCaptionAlignment(body.captionAlignment)
   const blobSha = await resolveAnalyzeBlobSha(c, projectId, body)
   const file =
     (await studio.blobs.open(BigInt(uid), blobSha)) ??
@@ -585,12 +553,17 @@ async function handleProjectAnalyze(c: RouteCtx, projectId: string): Promise<voi
     if (probe.hasAudio && probe.durationSec > 0) {
       const waveRes = await compose.run(jobId, { op: 'waveform_pcm', file: inputName })
       const pcm = await readWaveformPcm(outDir, waveRes.outputs)
-      audio = analyzeAudioEnvelope(pcm, probe.durationSec, buckets !== undefined ? { buckets } : undefined)
+      if (alignment && Math.abs(pcm.length / 16000 - probe.durationSec) > 0.15)
+        throw new HttpError(400, 'STUDIO_CAPTION_ALIGNMENT', '音轨与素材时长不符，请改用完整独立人声轨。')
+      const opts = alignment ? { buckets: Math.ceil(probe.durationSec * 50) } : buckets !== undefined ? { buckets } : undefined
+      audio = analyzeAudioEnvelope(pcm, probe.durationSec, opts)
     }
     const suggestedTrim = audio
       ? { inSec: audio.suggestedTrimInSec, outSec: audio.suggestedTrimOutSec }
       : { inSec: 0, outSec: probe.durationSec }
-    sendJson(res, 200, { projectId, blobSha, probe, audio, suggestedTrim })
+    sendJson(res, 200, { projectId, blobSha, probe, audio, suggestedTrim,
+      ...(alignment ? { captionAlignment: alignCaptionTrack(alignment, audio) } : {}),
+    })
   } finally {
     await compose.cleanup(jobId).catch(() => { /* ignore: best-effort compose sandbox cleanup */ })
     release()
@@ -658,6 +631,8 @@ async function handleProjectRoutes(c: RouteCtx): Promise<void> {
   }
   if (!action && method === 'PATCH') {
     const { expectedRev, ...fields } = bodyRecord(await readJsonBody(req))
+    if (fields.cast !== undefined && !Number.isInteger(expectedRev))
+      throw new HttpError(400, 'BAD_REQUEST', 'cast requires expectedRev')
     const rev = expectedRev ?? (await studio.store.getProject(uid, projectId!))?.rev
     if (rev === undefined) throw notFound()
     sendJson(res, 200, { project: await studio.store.updateProject(uid, projectId!, Number(rev), projectFields(fields)) })
@@ -670,7 +645,7 @@ async function handleProjectRoutes(c: RouteCtx): Promise<void> {
     sendJson(res, 200, { project: updated })
     return
   }
-  if (action === 'uploads' && method === 'POST') { await handleProjectUpload(c, projectId!); return }
+  if (action === 'uploads' && method === 'POST') { await uploadProjectAsset(c, projectId!); return }
   if (method !== 'POST') throw notFound()
   if (action === 'analyze') { await handleProjectAnalyze(c, projectId!); return }
   if (action === 'creative' || action === 'creative-place') {

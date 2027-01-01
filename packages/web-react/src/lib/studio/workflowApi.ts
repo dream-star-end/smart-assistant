@@ -34,6 +34,7 @@ export interface StudioFinalDelivery {
   takeId: string;
   revisionId: string;
   blobSha: string;
+  previewSha?: string;
   srtSha?: string;
   version: number;
 }

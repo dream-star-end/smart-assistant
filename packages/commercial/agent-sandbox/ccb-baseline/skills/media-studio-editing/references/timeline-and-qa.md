@@ -101,7 +101,7 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
 |---|---|---|---|
 | `id` | `string` | 是 | 音轨项唯一标识（如 `"vo-1"`、`"sfx-chime-1"`、`"bgm-main"`） |
 | `kind` | `"voice"` \| `"music"` \| `"sfx"` | 是 | 音轨类别：`"voice"` 参与主干人声并触发配乐侧链闪避；`"music"` 作背景配乐轨；`"sfx"` 作音效轨 |
-| `nodeId` | `string`（UUID） | 推荐 | 绑定的画布音频节点 UUID（`gen_tts` / `gen_music` / `source_music` / `gen_sfx` / `source_asset`） |
+| `nodeId` | `string`（UUID） | 推荐 | 绑定的画布音频节点 UUID（`gen_tts` / `gen_music` / `source_music` / `gen_sfx` / `source_asset`），或提取有声视频节点的原声 |
 | `takeId` | `string`（UUID） | 可选 | 指定音频 Take UUID，优先于 nodeId；保存时可能自动钉住当前 Take |
 | `label` | `string` | 是 | 音轨说明标签（如 `"镜1 口播"`） |
 | `startSec` | `number`（`>= 0`） | 是 | 成片绝对起点；存在有效 `clipId` 和 `clipOffsetSec` 时按镜头起点加偏移优先 |
@@ -109,7 +109,10 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
 | `outSec` | `number`（`> inSec`） | 可选 | 源音频裁剪终点（秒），切除尾部静音或多余气口 |
 | `durationSec` | `number`（`>= 0.1`） | 是 | 源音频总时长（秒）；当配置 `fadeOutSec` 时，引擎按 `effDur = (outSec - (inSec ?? 0)) || durationSec` 精确计算淡出起点 |
 | `gain` | `number` | 是 | 线性增益倍率（`1.0` = `0 dB` 标准人声；音效常用 `0.5`–`0.8`；配乐常用 `0.35`–`0.5`） |
-| `ducking` | `boolean` | 可选 | 配乐轨开启人声侧链闪避（建议 `true`） |
+| `ducking` | `boolean` | 可选 | 配乐或环境声轨开启人声侧链闪避；只有 `voice` 轨触发 |
+| `duckDb`、`duck` | 数字、对象 | 可选 | 闪避深度、启动和恢复时间，见 [多轨精剪](audio-mix.md) |
+| `gainKeyframes` | 数组 | 可选 | 相对本轨裁后起点的分贝关键帧；每轨最多 32 点 |
+| `effects` | 数组 | 可选 | 高通、低通、压缩，顺序处理，每轨最多 6 项 |
 | `muted` | `boolean` | 可选 | 设为 `true` 时临时静音该轨而不删除配置 |
 | `fadeInSec` | `number`（`0`..`5`） | 推荐 | 音频首部淡入秒数（人声防爆音推荐 `0.04`–`0.06`；配乐推荐 `0.8`） |
 | `fadeOutSec` | `number`（`0`..`5`） | 推荐 | 音频尾部淡出秒数（人声防爆音推荐 `0.06`–`0.10`；配乐推荐 `1.5`） |
@@ -280,3 +283,10 @@ oc-studio extract-frame <pid> --video-node <cutId> --position last --offset-sec 
 4. **接缝顺滑与跨镜影调一致**：接力硬切点无重复帧跳顿，多镜色温反差经 `compose_cut.config.grade`（如 `"film"`）统一，无刺眼曝光断层。
 5. **原生音画同步与听感洁净**：无 J/L-cut 抢拍、口播吞字、入出点爆音或 BGM 压人声，多段口播气口顺畅。
 6. **时长闭环**：以实测为准，比对扣除实际微裁、叠化后的预期时长及用户硬约束；文件落盘 `/home/agent/.openclaude/generated/studio-<sha12>.mp4` 且校验非空后，再附裸绝对路径与真实 `studio_project_card` 交付。
+
+### 4.4 短剧跨镜复核与局部返修
+
+1. 用 `oc-studio inspect <pid> --json` 核实目标合成节点的 `outputData.takeId/blobSha/revisionId` 与目标成片相符，再读该版 `outputData.clipMap` 和 `finalAvReview`。不要用当前时间线推测旧片切点。AI 精剪已启用终审时，`finalAvReview.continuity[]` 是本次检查发现的**候选疑点**；直接合成不会自动加审。没有记录不表示无问题或已看全片。
+2. 按 §4.1 实看本版。先核首尾、每处接缝与同角色重现，再核角色身份和年龄阶段、服装发型、道具与空间、动作方向和视线、表情与声线、漏词/重复/抢话。叙事需要的年龄变化、闪回、画外音、反打不可当作穿帮。核对剧本后逐字实听；只有可见说话者且听到同期对白时才判断口型疑点。稀疏抽帧无法证明连续动作或精确同步。
+3. 在成片页点「定位疑点」和「对照第 … 镜」，或对同一 `source_ref` 按 `startSec/endSec` 复看，再围绕 `compare.atSec` 前后各 1.5 秒另开窗口（裁到实际片长内）。疑似口型问题加密帧率，记录实看实听的范围，未覆盖就标待核。「复核此处」只写导演草稿，不会改片。无结构化报告时也按「本版成片秒数 → 对照镜秒数 → 实证 → 最小修复」提交观察。
+4. 获准后以 `clipId` 锁定本次出现；`number` 从 1 开始，`atSec` 是成片秒数，`sourceSec` 是画面素材时间，不是音轨时间或裁切指令。重复素材不得按 `nodeId` 替换全部出现位置。叠化区同时含两镜，先看两侧，不自动改其中一镜。优先改一条字幕、对白落点或指定片段的已有候选；仅在允许重拍时单跑该镜。按 §三保留其他轨道和锁、校验版本、只重压目标合成。最后复看该段、对照镜和相邻接缝，旧版结论不沿用到新文件。

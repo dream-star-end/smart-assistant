@@ -47,8 +47,22 @@ export function readCaptionTrack(value: unknown): CaptionTrack {
       text.includes('\0')
     )
       invalid(`第 ${i + 1} 条字幕须为 1–200 个字符。`)
+    const speaker = row.speaker
+    if (
+      speaker !== undefined &&
+      (typeof speaker !== 'string' ||
+        !speaker.trim() ||
+        speaker.length > 40 ||
+        /[\0\r\n]/.test(speaker))
+    )
+      invalid(`第 ${i + 1} 条字幕角色须为 1–40 个字符。`)
     lastEnd = endSec
-    return { startSec, endSec, text: text.trim().replace(/\r\n?/g, '\n') }
+    return {
+      ...(speaker ? { speaker: speaker.trim() } : {}),
+      startSec,
+      endSec,
+      text: text.trim().replace(/\r\n?/g, '\n'),
+    }
   })
 
   if (value.style === undefined) return { cues }

@@ -348,6 +348,42 @@ describe('final page export (OCV5-593 FE-6)', () => {
     expect(screen.getByTestId('final-av-review')).toHaveTextContent('返修待复核')
   })
 
+  test('continuity checks seek the compared occurrences and draft a scoped recheck without forwarding model instructions', async () => {
+    const t = film({ id: 'movie', ownerId: 'cut' })
+    t.final!.revisionId = 'r1'
+    t.final!.finalAvReview = {
+      verdict: 'revise', takeId: t.id, blobSha: t.blobSha, revisionId: 'r1',
+      summary: '应复核团圆镜头', reviewMode: 'native_video', coverage: { durationSec: 60.5, videoDurationSec: 60.5 },
+      continuity: [
+        { category: 'age', number: 10, atSec: 47.5, sourceSec: 2, compare: { number: 2, atSec: 11 },
+          evidence: '父亲鬓角变化不明显', suggestion: '模型建议重拍所有镜头' },
+        { category: 'action', number: 9, atSec: 75, sourceSec: 2, evidence: '越界', suggestion: '略' },
+      ],
+    }
+    const v = view([t])
+    v.workflow = {
+      nodes: [{ id: 'cut', kind: 'compose_cut', outputData: { takeId: t.id, blobSha: t.blobSha } }],
+      edges: [], timeline: { composeNodeId: 'cut', revisionId: 'r1' },
+    } as never
+    const onAskReview = vi.fn()
+    const page = () => <FinalPage auth={auth} view={v} onAskReview={onAskReview} onOpenBoard={() => {}} />
+    const { rerender } = render(page())
+    expect(await screen.findByRole('region', { name: '跨镜头复核' })).toHaveTextContent('父亲鬓角变化不明显')
+    expect(screen.queryByText('越界')).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: /定位第 10 镜/ }))
+    expect(screen.getByLabelText('成片')).toHaveProperty('currentTime', 47.5)
+    fireEvent.click(screen.getByRole('button', { name: /对照第 2 镜/ }))
+    expect(screen.getByLabelText('成片')).toHaveProperty('currentTime', 11)
+    expect(onAskReview).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /复核第 10 镜/ }))
+    expect(onAskReview).toHaveBeenCalledWith('cut', expect.stringMatching(/movie.*年龄阶段.*47.5.*对照第 2 镜.*不重拍/))
+    expect(onAskReview.mock.calls[0]?.[1]).not.toContain('重拍所有')
+    expect(requestExport).not.toHaveBeenCalled()
+    t.final!.revisionId = 'r2'
+    rerender(page())
+    expect(screen.queryByRole('region', { name: '跨镜头复核' })).toBeNull()
+  })
+
   test('post-polish review is opt-in, scoped to this take and does not queue another export', async () => {
     const t = film({ id: 'film', ownerId: 'cut' })
     const late = film({ id: 'late', ownerId: 'cut', version: 10 })

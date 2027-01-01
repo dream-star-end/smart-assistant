@@ -52,6 +52,7 @@ import type {
 import type { AuthSession } from "../../../lib/types";
 import { useConfirm } from "../../ui/ConfirmDialog";
 import { MediaThumb } from "../MediaThumb";
+import { gainFactor, StudioTrackMix } from "./StudioTrackMix";
 import { captionIssue, captionsForCut, StudioCaptionEditor } from "./StudioCaptionEditor";
 
 const TL_ICON_BTN =
@@ -191,7 +192,7 @@ function buildAudioTrackFromNode(
   const measured = take?.durationMs || Number(node.outputData?.durationMs);
   const durationSec = round2(
     Math.max(
-      0.5,
+      0.1,
       measured > 0
         ? measured / 1000
         : typeof node.config.seconds === "number" && Number.isFinite(node.config.seconds)
@@ -231,7 +232,7 @@ function trackEnvelope(track: TimelineAudioTrack, elapsed: number, total: number
   if (elapsed < 0 || elapsed >= len) return 0;
   const fadeIn = track.fadeInSec ?? 0;
   const fadeOut = track.fadeOutSec ?? 0;
-  return Math.min(1, fadeIn ? elapsed / fadeIn : 1, fadeOut ? (len - elapsed) / fadeOut : 1);
+  return gainFactor(track.gainKeyframes, elapsed) * Math.min(1, fadeIn ? elapsed / fadeIn : 1, fadeOut ? (len - elapsed) / fadeOut : 1);
 }
 
 function syntheticClipTake(
@@ -845,6 +846,17 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     updateDraft((prev) => ({ ...prev, audioMode: "manual", audioTracks: [...audioTracks, track] }));
   };
 
+  const placeIndependent = (source: TimelineAudioTrack, startSec: number) => {
+    const track = { ...source, id: `audio-${crypto.randomUUID()}`, clipId: undefined, clipOffsetSec: undefined, startSec: round2(startSec) };
+    updateDraft(prev => ({ ...prev, audioMode: "manual", audioTracks: [...audioTracks, track] }));
+  };
+
+  const selectedNode = selectedClip?.nodeId ? nodeById.get(selectedClip.nodeId) : undefined;
+  const selectedTake = selectedClip?.takeId ? view.takes.find(t => t.id === selectedClip.takeId) : undefined;
+  const knownAudio = selectedTake?.qa?.hasAudio ?? (selectedClip?.takeId && selectedClip.takeId !== selectedNode?.activeTakeId
+    ? undefined : selectedNode?.outputData?.hasAudio);
+  const canExtract = (selectedClip?.takeId || selectedNode) && knownAudio !== false && !(selectedNode && isImageNode(selectedNode));
+
   const unaddedVisualNodes = useMemo(() => {
     const used = new Set(draft.clips.map((c) => c.nodeId).filter(Boolean));
     return [...candidateVideoNodes, ...candidateImageNodes].filter((n) => !used.has(n.id));
@@ -1258,7 +1270,8 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               playheadSec >= track.startSec &&
               playheadSec < track.startSec + trackLength(track);
             const duckFactor =
-              track.ducking && track.kind === "music" && composeNode?.config.ducking !== false && hasActiveVoiceAtPlayhead ? 0.25 : 1;
+              track.ducking && track.kind !== "voice" && composeNode?.config.ducking !== false && hasActiveVoiceAtPlayhead
+                ? 10 ** (-(track.duckDb ?? 12) / 20) : 1;
             return (
               <TrackAudioMonitor
                 key={track.id}
@@ -1506,6 +1519,18 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                   disabled={!revisionsEnabled} onClick={() => duplicateClip(selectedClip)}>
                   重复片段
                 </button>
+                {canExtract && (
+                  <button type="button" className="shrink-0 text-caption text-accent hover:underline disabled:opacity-40"
+                    title={draft.keepVideoAudio ? "请先关闭原片声音，避免重复播放" : "仅添加独立音轨，不改画面"}
+                    disabled={!revisionsEnabled || draft.keepVideoAudio || audioTracks.length >= 60}
+                    onClick={() => placeIndependent({
+                      id: selectedClip.id, label: `${selectedClip.label} · 原声`, kind: "sfx",
+                      takeId: selectedClip.takeId, nodeId: selectedClip.nodeId, gain: 1,
+                      startSec: 0, durationSec: selectedClip.durationSec, inSec: selectedClip.inSec, outSec: selectedClip.outSec,
+                    }, starts.get(selectedClip.id) ?? 0)}>
+                    提取原声
+                  </button>
+                )}
                 {selectedClip.nodeId && onFocusNode && (
                   <button
                     type="button"
@@ -1702,7 +1727,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                       <span>{track.muted ? "已静音" : "静音"}</span>
                     </button>
 
-                    {track.kind === "music" && composeNode?.config.ducking !== false && (
+                    {track.kind !== "voice" && composeNode?.config.ducking !== false && (
                       <button
                         type="button"
                         aria-pressed={Boolean(track.ducking)}
@@ -1724,6 +1749,13 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                     >
                       <Trash2 size={12} />
                     </button>
+                    <StudioTrackMix
+                      track={track}
+                      playhead={playheadSec}
+                      duckEnabled={composeNode?.config.ducking !== false}
+                      update={patch => updateAudioTrack(track.id, patch)}
+                      duplicate={() => placeIndependent(track, playheadRef.current)}
+                    />
                   </div>
                 );
               })}

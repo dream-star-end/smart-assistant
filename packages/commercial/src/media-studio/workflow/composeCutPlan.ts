@@ -2,6 +2,7 @@
 // Only fresh spec objects are mutated: saved timeline and upstream inputs stay reusable.
 import { STUDIO_CAPTION_LIMITS, studioAudioSchedule, studioClipGainDb, studioTiming, studioTrackStart } from '@openclaude/protocol/mediaGeneration'
 import { type SubtitleCue, toAss, toSrt } from '../compose/ass.js'
+import { readAudioMix } from '../compose/audioMix.js'
 import { readCaptionTrack } from './captionTrack.js'
 import { phrases } from '../compose/finish.js'
 import type { ComposeSpec } from '../compose/spec.js'
@@ -199,7 +200,7 @@ function editedTime(value: unknown, max: number, allowZero = false) {
   return Number.isFinite(n) && (n > 0 || (allowZero && n === 0)) ? round2(Math.min(max, n)) : undefined
 }
 
-function editedVoice(file: string, t: TimelineAudioTrack, durationSec?: number): Voice {
+function editedVoice(file: string, t: TimelineAudioTrack, duck: boolean, durationSec?: number): Voice {
   const startSec = Math.max(0, Math.min(600, round2(Number(t.startSec) || 0)))
   const inSec = editedTime(t.inSec, 600, true)
   const out = editedTime(t.outSec, 600)
@@ -207,6 +208,11 @@ function editedVoice(file: string, t: TimelineAudioTrack, durationSec?: number):
   const fadeOutSec = editedTime(t.fadeOutSec, 5)
   return {
     file, startSec,
+    ...readAudioMix(t),
+    ...(t.kind === 'sfx' || t.kind === 'music' ? {
+      bed: true,
+      duckDb: t.ducking && duck ? t.duckDb ?? 12 : 0,
+    } : {}),
     gainDb: gainToDb(typeof t.gain === 'number' ? t.gain : 1),
     ...(inSec !== undefined ? { inSec } : {}),
     ...(out !== undefined && out > (inSec ?? 0) ? { outSec: out } : {}),
@@ -224,7 +230,8 @@ function editedMusic(file: string, t: TimelineAudioTrack, duck: boolean): Compos
     ...(inSec !== undefined ? { inSec } : {}),
     ...(out !== undefined && out > (inSec ?? 0) ? { outSec: out } : {}),
     gainDb: gainToDb(typeof t.gain === 'number' ? t.gain : 0.45),
-    duckDb: t.ducking !== false && duck ? 12 : 0,
+    ...readAudioMix(t),
+    duckDb: t.ducking !== false && duck ? t.duckDb ?? 12 : 0,
     fadeInSec: Math.max(0, Math.min(5, Number(t.fadeInSec ?? 0.8))),
     fadeOutSec: Math.max(0, Math.min(5, Number(t.fadeOutSec ?? 1.5))),
     ...(t.startSec > 0 ? { startSec: round2(t.startSec) } : {}),
@@ -270,15 +277,25 @@ function editedAudio(
       throw new MediaProviderError('INVALID_INPUT', false, `第 ${index + 1} 条音轨「${name}」缺少音频，请重新选择素材或静音`)
     }
     if (!sha) continue
-    const ext = AUDIO_EXT[media?.mime ?? str(ref?.outputData?.mime)] ?? 'mp3'
-    if (t.kind === 'music' && !music) {
+    const mime = media?.mime ?? str(ref?.outputData?.mime)
+    const isVideo = ref?.kind === 'gen_video' || mime.startsWith('video/') || ref?.config.mediaKind === 'video'
+    if (isVideo && media?.hasAudio === false && (!t.takeId || t.takeId === media.takeId)) {
+      throw new MediaProviderError('INVALID_INPUT', false, `第 ${index + 1} 条音轨的视频没有声音，请重新选择或静音`)
+    }
+    const ext = isVideo ? 'mp4' : AUDIO_EXT[mime] ?? 'mp3'
+    // The loopable music bus needs at least one second. Short stings go
+    // through the one-shot bed path, preserving the exact trim.
+    const short = t.outSec !== undefined && t.outSec - (t.inSec ?? 0) < 1
+    if (t.kind === 'music' && !music && !short) {
       const file = `m.${ext}`
       files[file] = sha
       music = editedMusic(file, t, duck)
     } else {
-      const file = `a${voice.length}.${ext}`
+      // A split native track reuses the same sandbox file via a fresh audio-only decoder.
+      const picture = Object.keys(files).find(key => key.endsWith('.mp4') && files[key] === sha)
+      const file = picture ?? `a${voice.length}.${ext}`
       files[file] = sha
-      placeVoice(graph, offsets, voice, editedVoice(file, t, editedVoiceDuration(t, media, ref)), t.nodeId)
+      placeVoice(graph, offsets, voice, editedVoice(file, t, duck, editedVoiceDuration(t, media, ref)), t.nodeId)
     }
   }
   return { voice, music, offsets }
@@ -307,7 +324,8 @@ function connectedAudio(
     const file = `a${i}.${AUDIO_EXT[a.mime ?? ''] ?? 'mp3'}`
     const { startSec } = times[i]!
     files[file] = a.blobSha
-    placeVoice(graph, offsets, voice, { file, startSec }, a.nodeId)
+    const bed = a.nodeKind === 'gen_sfx' || a.nodeKind === 'gen_music' || a.nodeKind === 'source_music'
+    placeVoice(graph, offsets, voice, { file, startSec, ...(bed ? { bed: true } : {}) }, a.nodeId)
   }
   return { voice, music, offsets }
 }
@@ -386,7 +404,7 @@ function branchTimeline(nodeId: string, settings: Record<string, unknown>) {
 // (including mute) must not be undone by probing the incoming edges instead.
 export function cutSourceRefs(nodeId: string, settings: Record<string, unknown>, edges: readonly WorkflowEdge[]) {
   const { timeline, clips, tracks } = branchTimeline(nodeId, settings)
-  const refs: Array<{ id: string; kind: 'video' | 'audio'; position: string; label?: string }> = []
+  const refs: Array<{ id: string; kind: 'video' | 'audio'; position: string; label?: string; embedded?: boolean }> = []
   for (const [i, clip] of clips.entries()) {
     if (clip.nodeId && !clip.takeId && !str(clip.blobSha)) {
       refs.push({ id: clip.nodeId, kind: 'video', position: `第 ${i + 1} 段`, label: clip.label })
@@ -394,7 +412,7 @@ export function cutSourceRefs(nodeId: string, settings: Record<string, unknown>,
   }
   for (const [i, track] of tracks.entries()) {
     if (track.nodeId && !track.takeId && audible(track)) {
-      refs.push({ id: track.nodeId, kind: 'audio', position: `第 ${i + 1} 条音轨`, label: track.label })
+      refs.push({ id: track.nodeId, kind: 'audio', embedded: true, position: `第 ${i + 1} 条音轨`, label: track.label })
     }
   }
   for (const edge of edges) {
@@ -460,7 +478,7 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
   const starts = new Map(clipMap.map(c => [c.clipId, c.startSec]))
   const placed = tracks.map(t => ({ ...t, startSec: studioTrackStart(t, starts) }))
   const audio = tracks.length || timeline.audioMode === 'manual'
-    ? editedAudio(graph, placed, input.inputs.audios, files, duck, shaByTake,
+    ? editedAudio(graph, placed, [...input.inputs.videos, ...input.inputs.audios], files, duck, shaByTake,
       timeline.audioMode === 'manual' || timeline.editedBy === 'user' || timeline.editedBy === 'agent')
     : connectedAudio(graph, input.inputs.audios, clipMap, files, duck)
   const { resolution, subtitlesMode, grade, width, height } = exportSettings(input, timeline)

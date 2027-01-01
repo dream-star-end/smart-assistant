@@ -1,3 +1,4 @@
+import { castSummary } from '../cast.js'
 import { captionSource, proofStudioCaptions } from './captionListening.js'
 import { soundNodeJob, usesSound, validateAudioNode } from './audioNodes.js'
 import { musicCommit } from '../../flow/music.js'
@@ -940,7 +941,10 @@ async function resolveCutUploads(
   const bySha = new Map(rows.map(row => [row.blob_sha, row]))
   for (const { ref, where, id, sha } of wanted) {
     const row = id ? byId.get(id) : bySha.get(sha)
-    if (!row?.blob_sha || (sha && sha !== row.blob_sha) || !row.mime?.startsWith(`${ref.kind}/`)) {
+    // A timeline can explicitly place a video's audio at another time. Ordinary
+    // audio edges still require audio assets; never change project/owner checks.
+    const embedded = ref.kind === 'audio' && ref.embedded && row?.mime?.startsWith('video/')
+    if (!row?.blob_sha || (sha && sha !== row.blob_sha) || (!embedded && !row.mime?.startsWith(`${ref.kind}/`))) {
       throw missing(`${where}的${ref.kind === 'video' ? '视频' : '音频'}不可用，请重新选择本项目素材`)
     }
     if (task?.uploadShas?.[ref.id] && task.uploadShas[ref.id] !== row.blob_sha) {
@@ -2130,6 +2134,15 @@ async function renderAndProbeCut(
     await writeFile(join(inDir, name), content)
   }
   if (plan.request.keepVideoAudio) await probeClipAudio(runner, jobId, signal, plan)
+  const checked = new Set(plan.spec.clips.filter(c => c.hasAudio).map(c => c.file))
+  for (const { file } of [...(plan.spec.voice ?? []), ...(plan.spec.music ? [plan.spec.music] : [])]) {
+    if (!file.endsWith('.mp4') || checked.has(file)) continue
+    const probe = await runner.run(jobId, { op: 'probe', file }, signal)
+    const streams = (probe.stdoutJson as { streams?: Array<{ codec_type?: string }> } | undefined)?.streams
+    if (!Array.isArray(streams) || !streams.some(s => s?.codec_type === 'audio'))
+      throw new MediaProviderError('INVALID_INPUT', false, '提取原声的视频没有可用音轨，请重新选择或静音')
+    checked.add(file)
+  }
   const out = await runner.run(jobId, { op: 'compose', spec: plan.spec }, signal)
   let film = out.outputs.find((o) => o.name === 'final.mp4')
   if (!film) {
@@ -2304,6 +2317,14 @@ async function maybeVerifyAndPolishCut(args: {
       targetSec: input.projectTargetSec,
       settings: input.projectSettings,
       clipMap: plan.clipMap,
+      cues: plan.cues,
+      castByNode: new Map(input.nodes.flatMap(node => {
+        const { castRefs, castSummary: snapshot } = node.config
+        if (node.kind !== 'gen_video' || !castRefs || node.stale ||
+            saved?.clips?.some(c => c.nodeId === node.id && c.takeId && c.takeId !== node.activeTakeId)) return []
+        const text = str(snapshot) || castSummary(input.projectSettings.cast, castRefs)
+        return text ? [[node.id, text] as const] : []
+      })),
       renderedSourceAudio: plan.spec.clips.some(c => c.hasAudio),
       signal,
     })
@@ -2395,6 +2416,7 @@ async function maybeVerifyAndPolishCut(args: {
         reviewMode: review.reviewMode,
         audioInspected: review.audioInspected,
         issues: review.issues,
+        ...(review.continuity ? { continuity: review.continuity } : {}),
         coverage: review.coverage,
         autoPolished: false,
       },

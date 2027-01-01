@@ -511,6 +511,37 @@ describe('videoReviewPrep', () => {
       assert.equal(grokCalls[1]?.media?.audio?.mediaType, 'audio/wav')
       assert.equal(byAsset.data?.audioDurationSec, 1)
 
+      // Re-inspect an existing final, not the latest graph: compare two
+      // occurrences of one source and reject a lip claim past the audio stream.
+      const rechecked = await runDirectorVideoInspect({
+        pool: {
+          query: async (sql: string) => sql.includes('FROM studio_takes t') ? { rows: [{
+            id: takeId, blob_sha: videoSha, duration_ms: 8000, version: 2, owner_kind: 'final',
+            clip_map: [
+              { clipId: 'before', nodeId, startSec: 0, endSec: 4, inSec: 1, outSec: 5 },
+              { clipId: 'after', nodeId, startSec: 4, endSec: 8, inSec: 0, outSec: 4 },
+            ], cues: [{ startSec: 6, endSec: 7, text: '要过桥吗' }],
+          }] } : { rows: [] },
+        } as unknown as Pool,
+        store, blobs, compose, userId, projectId, directorModel: 'antigravity-gemini-4-neon', takeId,
+        grok: async req => ({
+          ...await grok(req),
+          text: JSON.stringify({
+            verdict: 'pass', summary: '正常', score: 1, audioInspected: true,
+            continuity: [
+              { category: 'gaze', atSec: 6, compareSec: 2, evidence: '视线都向右', suggestion: '复核反打' },
+              { category: 'lip_sync', atSec: 7.8, evidence: '音画有错位', suggestion: '调整对白' },
+            ],
+          }),
+        }),
+      })
+      assert.match(grokCalls.at(-1)!.prompt, /要过桥吗/)
+      assert.equal(rechecked.data?.verdict, 'needs_review')
+      const notes = rechecked.data?.continuity as { clipId: string; compare: { clipId: string } }[]
+      assert.equal(notes.length, 1)
+      assert.equal(notes[0]?.clipId, 'after')
+      assert.equal(notes[0]?.compare.clipId, 'before')
+
       // A silent proxy may be reviewed visually, but a model's invented audio issues are not evidence.
       compose.proxyHasAudio = false
       const inspect = {

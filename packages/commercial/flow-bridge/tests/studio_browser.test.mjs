@@ -628,3 +628,42 @@ test('English Omni Length slider and pre-filechooser Rights to use consent dialo
 
 
 
+
+test('nano3: change portrait/square using Flow radio menu and legacy menu; never submit or accept stale ratios', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  let role = 'menuitemradio'
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body:
+    html.replace('<button>宽高比：16:9</button>', `
+      <button id="ratio" aria-label="Aspect ratio, 16:9" aria-haspopup="menu">16:9</button>
+      <div id="ratios" role="menu" hidden>
+      <button role="${role}">21:9</button>
+      <button role="${role}">9:16 Portrait</button>
+      <button role="${role}">1:1</button></div>
+      <script>
+      const toggle = document.querySelector('#ratio'), ratiosEl = document.querySelector('#ratios')
+      toggle.onclick = () => { ratiosEl.hidden = false }
+      ratiosEl.onclick = e => {
+        const value = e.target.innerText.split(' ')[0]
+        toggle.innerText = value
+        toggle.setAttribute('aria-label', 'Aspect ratio, ' + value)
+        ratiosEl.hidden = true
+      }
+      </script>`) }))
+  const job = { step: 'prepare', model: 'nano3', kind: 'image', cap: 0,
+    marker: 'ratio', deadline: Date.now() + 60000, inputs: [] }
+  for (role of ['menuitemradio', 'menuitem']) {
+    await page.goto(url)
+    for (const aspect of ['9:16', '1:1']) {
+      const result = await run(page, { ...job, aspect })
+      assert.equal(result.code, 'READY', JSON.stringify(result))
+      assert.equal(await page.locator('#ratio').innerText(), aspect)
+    }
+    await page.locator('#ratio').evaluate(el => { el.innerText = '21:10' })
+    const result = await run(page, { ...job, project:'qa_studio_1255', aspect:'1:1', step:'submit', prompt:'must not send', quote:0 })
+    assert.equal(result.code, 'SETUP')
+    assert.equal(result.stage, 'aspect')
+    assert.equal(await page.evaluate(() => clicks), 0)
+  }
+})

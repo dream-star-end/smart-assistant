@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { buildComposeJob } from '../orchestrator/composeJob.js'
-import { creativeJob, creativeRequest, googleJob, providerFor, parseTranscript } from '../orchestrator/creativeContract.js'
+import { creativeInputHint, creativeJob, creativeRequest, googleJob, providerFor, parseTranscript } from '../orchestrator/creativeContract.js'
 import { creativeInputs, creativeJobCreditPrice } from '../orchestrator/creativeStudio.js'
 import { soundRequest, withOfficialSound } from '../orchestrator/officialSound.js'
 import { MediaProviderError } from '../providers/types.js'
@@ -727,4 +727,13 @@ test('OCV5-1601: reserveAudio removes 24h 10/60 quota caps while preserving coun
   state = { mine: 120, total: 500, pending: 24 }
   await assert.rejects(reserveAudio(client, '42', 1), { status: 429, code: 'STUDIO_AUDIO_BUSY' })
   assert.equal(inserted.length, 2)
+})
+
+test('creative dialogue preflight reports field and limits without leaking input', () => {
+  const input = { job: { ...dialogue, style: 'x'.repeat(121) }, requestId: randomUUID(), confirmed: true }
+  const parsed = creativeRequest.safeParse(input)
+  assert.ok(!parsed.success)
+  const msg = creativeInputHint(input, parsed.error.issues[0])
+  assert.match(msg, /job[.]style.*121.*120.*未提交生成.*未扣费/)
+  assert.doesNotMatch(msg, /xxx/)
 })

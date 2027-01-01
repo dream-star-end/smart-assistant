@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
@@ -6,6 +7,8 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 import { type ContainerIdentityRepo, hashSecret } from '../../auth/containerIdentity.js'
 import { studioAccess } from '../access.js'
@@ -64,6 +67,78 @@ describe('media-studio internalHttp (/internal/v3/studio/*)', () => {
 
   after(async () => {
     await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  test('oc-studio align previews actual PCM, pins the edit and preserves manual style/other tracks on explicit replacement', async () => {
+    const script = join(tmpDir, 'script.txt')
+    await writeFile(script, '女儿：爸？\n父亲：哎！')
+    const pcm = Buffer.alloc(32000)
+    pcm.fill(12, 3200, 9600)
+    pcm.fill(30, 19200, 28800)
+    await writeFile(join(tmpDir, 'wave.pcm'), pcm)
+    const timeline = {
+      revisionId: TAKE_ID, clips: [], audioTracks: [{ id: 'music', gainDb: -3 }], subtitles: 'srt',
+      captionTrack: { style: { sizePct: 4 }, cues: [{ text: '人工版', startSec: 0, endSec: 1 }] },
+    }
+    const patches: unknown[] = []
+    const meta = {
+      job: { kind: 'captions', sourceId: TAKE_ID }, sourceBlobSha: blobSha,
+      cues: [{ text: '爸。哎。', startSec: 0, endSec: 2 }],
+    }
+    const studio = {
+      access: studioAccess({ OC_STUDIO_ENABLED: true, OC_STUDIO_ALLOWED_UIDS: [] }),
+      blobs: { open: async () => ({ path: blobPath, mime: 'audio/wav' }) },
+      store: {
+        projectOwned: async () => true,
+        projectView: async () => ({
+          project: { id: PROJECT_ID }, assets: [{ id: ASSET_ID, meta }],
+          takes: [{ id: TAKE_ID, status: 'succeeded', blobSha }],
+        }),
+      },
+      workflowStore: {
+        listTemplates: async () => ({}),
+        getGraph: async () => ({ timeline }),
+        patchGraph: async (_uid: string, _pid: string, patch: { timeline: typeof timeline }) => {
+          patches.push(patch)
+          return { timeline: { ...patch.timeline, revisionId: NODE_ID } }
+        },
+      },
+      compose: {
+        configured: () => true,
+        prepare: async () => ({ inDir: tmpDir, outDir: tmpDir }),
+        run: async () => ({ stdoutJson: { durationSec: 2, hasAudio: true } }),
+        cleanup: async () => {},
+      },
+    } as unknown as StudioHttpDeps
+    const srv = await startServer(makeStudioInternalHandler({
+      identityRepo: makeIdentityRepo(), studio, lookupUserRole: async () => 'admin',
+    }))
+    const cli = fileURLToPath(new URL('../../../agent-sandbox/platform-runtime/bin/oc-studio.py', import.meta.url))
+    const align = (...args: string[]) => promisify(execFile)('python3', [
+      cli, 'align', PROJECT_ID, '--script-file', script, '--stt-asset', ASSET_ID, '--json', ...args,
+    ], { env: { ...process.env, OPENCLAUDE_V3_MASTER_BASE_URL: new URL(srv.baseUrl).origin, OPENCLAUDE_V3_CONTAINER_TOKEN: VALID_TOKEN } })
+    try {
+      const preview = JSON.parse((await align()).stdout)
+      assert.equal(preview.applied, false)
+      assert.deepEqual(preview.captionTrack.cues, [
+        { text: '爸？', speaker: '女儿', startSec: 0.2, endSec: 0.6 },
+        { text: '哎！', speaker: '父亲', startSec: 1.2, endSec: 1.8 },
+      ])
+      await assert.rejects(align('--apply', preview.previewId), /STUDIO_MANUAL_CAPTIONS/)
+      await assert.rejects(align('--apply', preview.previewId, '--offset-sec', '2', '--replace-manual'), /STUDIO_REVISION_CHANGED/)
+      assert.equal(patches.length, 0)
+      const saved = JSON.parse((await align('--apply', preview.previewId, '--replace-manual')).stdout)
+      assert.equal(saved.revisionId, NODE_ID)
+      assert.deepEqual(patches, [{
+        expectedRevisionId: TAKE_ID,
+        timeline: { ...timeline, captionTrack: { ...timeline.captionTrack, cues: preview.captionTrack.cues } },
+      }])
+      meta.sourceBlobSha = 'b'.repeat(64)
+      await assert.rejects(align(), /STUDIO_SOURCE_CHANGED/)
+      assert.equal(patches.length, 1)
+    } finally {
+      await srv.close()
+    }
   })
 
   test('rejects invalid token with 401 and disabled studio with 200/403', async () => {

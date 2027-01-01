@@ -100,6 +100,26 @@ const change = (name: string, value: string) =>
   fireEvent.change(screen.getByLabelText(name), { target: { value } })
 
 describe('时间轴字幕精修', () => {
+  test('显示对齐轨的说话人，修改对白后保留标签且不把角色名写进字幕正文', async () => {
+    const props = scene()
+    props.timeline.captionTrack = {
+      cues: [
+        { ...first, speaker: '女儿' },
+        { ...second, speaker: '父亲' },
+      ],
+    }
+    render(<StudioTimelineEditor {...props} />)
+    expect(screen.getByRole('option', { name: /女儿：第一句/ })).toBeInTheDocument()
+    change('字幕文字', '爸？')
+    fireEvent.click(btn('保存剪辑'))
+    await screen.findByText('已保存')
+    expect(props.onSaveTimeline.mock.calls[0]![0].captionTrack?.cues[0]).toEqual({
+      ...first,
+      speaker: '女儿',
+      text: '爸？',
+    })
+  })
+
   test('复制本版的成片秒数，修改文字、样式，存后重开及不带字幕导出仍保留手工轨', async () => {
     const props = scene()
     const ui = render(<StudioTimelineEditor {...props} />)

@@ -239,6 +239,8 @@ async function handleProject(
   if (method === 'PATCH') {
     const body = bodyRecord(await readJsonBody(req))
     const { expectedRev, ...fields } = body
+    if (fields.cast !== undefined && !Number.isInteger(expectedRev))
+      throw new HttpError(400, 'BAD_REQUEST', 'cast requires expectedRev')
     sendJson(res, 200, {
       project: await studio.store.updateProject(
         uid,

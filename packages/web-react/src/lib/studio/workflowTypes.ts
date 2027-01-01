@@ -301,12 +301,20 @@ export interface TimelineAudioTrack {
   outSec?: number;
   gain: number;
   ducking?: boolean;
+  gainKeyframes?: Array<{ atSec: number; gainDb: number }>;
+  effects?: Array<
+    | { type: "highpass" | "lowpass"; hz: number }
+    | { type: "compressor"; thresholdDb: number; ratio: number }
+  >;
+  duckDb?: number;
+  duck?: { attackMs?: number; releaseMs?: number };
   muted?: boolean;
   fadeInSec?: number;
   fadeOutSec?: number;
 }
 
 export interface TimelineCaptionCue {
+  speaker?: string;
   startSec: number;
   endSec: number;
   text: string;

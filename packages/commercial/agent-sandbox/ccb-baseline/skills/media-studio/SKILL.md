@@ -16,6 +16,8 @@ MiniMax H3 收费视频操作前必读 `skill_view("minimax-media")`；改价或
 - 先核原始资料、数字和单位，区分实拍、模拟和估算。逐镜明确承接什么、发生什么、给下镜留下什么；核出场/排除名单、动作方向和因果，不拿转场代替叙事。按实测配音定镜长，扣微裁和转场重叠，守片尾锁。静音≠无旁白；禁项优先于配方。
 - `workflow patch` 不接受 `replace`。脚本为每个新节点一次生成小写 UUID；`id`、边的 `sourceNodeId`/`targetNodeId`、排序与时间轴同一映射，不传短名。读回核对，上传≠源节点已运行。首次编排见 `references/workflows-and-director.md` §1.3。
 - `dirty` 会级联。局改用 `oc-studio workflow run <pid> --mode dirty --nodes <授权范围全部UUID逗号分隔> --restrict-to-node-ids --operation-id <本次UUID> --json`；运行时 `--expected-revision` 只配 `--mode single --node <合成UUID>`，不能搭配 dirty。不同操作换 UUID，超时保持原请求加 `--receipt-only` 查回执，不盲重交。
+- 短剧在开拍前建角色档案，按分镜年代和角色选用定妆图与声线；保留不同角色的单句版本、环境音和剪辑清单，先听后换。已有定稿或人工锁不得自动覆盖。复杂后期在外部完成时，通过 `master` 回写可继续编辑的分支并关联原片/预览；未回写、仅上传预览或缺少变速/效果时如实说明。动态包装保持自由编排，不自动套版。
+- 图像、视频等生成快捷命令带 `--wait` 或 `--download` 时，瞬时读失败会有限接续。中断先读项目；给原 image/video/tts/dialogue/music/ambient/sfx 快捷命令加 `--resume-only`，无记录时安全退出。有待接续记录时，同一工作目录、相同项目和未变的输入只查原操作回执或接续已收妥的素材 ID（`resumed: true`），不重发生成。未获回执先核对原项目；不要为绕过等待改参数、删记录或重交。成功或明确失败后再次发起是新操作；已知节点可用 `wait <pid> --node <nid> --run-id <rid> --download` 只读收取。
 - 长任务按实际进度报已完成、在做和可看预览；草稿、占位、估算明标。导出核 `oc-studio timeline get <pid> --json` 的 `cutHistory`、分支与 `timeline.revisionId`：`oc-studio export <pid> --compose-node <合成UUID> --revision <当前版本UUID> --resolution vertical --subtitles srt --wait --download --json`。无版本不猜 ID。审片、局改后复核本版，见 `media-studio-editing`。
 
 ## 一、渐进式参考手册导航（按需加载）
@@ -27,6 +29,9 @@ MiniMax H3 收费视频操作前必读 `skill_view("minimax-media")`；改价或
 | `references/models-image.md` | 商业海报、精准中文排版、角色锚定、局部改图 | `gpt-image-2` vs `nano3`、`t2i`/`i2i`/`edit` 连线与六段式简报 |
 | `references/models-video.md` | 多镜视频、首尾帧过渡、尾帧接力、运镜与音画 | `omni-1.2-flash`/`veo-lite`/`muse-video` 边界、双锁两步法与运镜词表 |
 | `references/models-audio-music.md` | 选声线、口播时长对齐、双人对话、原创配乐/音效 | 5 通道 TTS 与音色表、`<#x#>` 停顿、`A:`/`B:` 对话、中频避让与 `ambient` |
+| `references/cast.md` | 角色、分龄造型与声线、对白试听和单句替换 | `update --cast-file`、`--cast`、`timeline dub` |
+| `references/align.md` | 按剧本、原声和识别结果重对齐分角色字幕 | `align` 先预览复核、再按版本写回 |
+| `references/master.md` | 外部精剪回写、128 MiB 项目视频上传及母版管理 | `master` 新分支与可选预览，定稿另核旧版 |
 | `references/workflows-and-director.md` | 多节点 DAG 编排、精剪参数、局部返修、UI 卡片 | 14 类节点端口禁连、6 大蓝图、`compose_cut` 参数与 6+1 卡片选型 |
 
 ---

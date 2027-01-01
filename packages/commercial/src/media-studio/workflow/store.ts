@@ -5,9 +5,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../../http/util.js'
+import { readAudioMix } from '../compose/audioMix.js'
 import { appendStudioEvent } from '../store.js'
 import { readCaptionTrack } from './captionTrack.js'
 import { readCut, readCutHistory, saveCut, validateCutShape, verifyHead } from './cutRevisions.js'
+import { type MasterImport, planMaster, saveMaster, validateMasterPatch } from './externalMaster.js'
 import { type DeliveryRequest, type FinalDelivery, pinDelivery } from './finalDelivery.js'
 import { nodeFeature, requireFilmFeature, studioFilmFeatures } from './filmFeatures.js'
 import { builtinTemplatesFor } from './templates.js'
@@ -41,6 +43,7 @@ const ALLOWED_PATCH_KEYS = new Set([
   'autoStale',
   'expectedNodeIds',
   'finalDelivery',
+  'importMaster',
   'expectedRevisionId',
   'restoreRevisionId',
 ])
@@ -53,6 +56,7 @@ export function validateWorkflowPatchKeys(raw: unknown): WorkflowGraphPatch {
   if (unknown.length > 0) {
     throw new HttpError(400, 'INVALID_PATCH', `包含未知的 workflow patch 字段: ${unknown.join(', ')}`)
   }
+  validateMasterPatch(raw as WorkflowGraphPatch)
   const pin = (raw as WorkflowGraphPatch).finalDelivery
   if (pin !== undefined && (
     !pin || typeof pin !== 'object' || Object.keys(raw).length !== 1 ||
@@ -219,7 +223,7 @@ export function normalizeTimeline(raw: unknown): WorkflowTimeline {
         .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
         .slice(0, 60)
         .map((a, idx) => {
-          const durationSec = Math.max(0.5, Number(a.durationSec) || 5)
+          const durationSec = Math.max(0.1, Number(a.durationSec) || 5)
           const rawIn = typeof a.inSec === 'number' && Number.isFinite(a.inSec) && a.inSec >= 0 ? Math.round(a.inSec * 100) / 100 : undefined
           const rawOut =
             typeof a.outSec === 'number' && Number.isFinite(a.outSec) && a.outSec > (rawIn ?? 0)
@@ -238,6 +242,7 @@ export function normalizeTimeline(raw: unknown): WorkflowTimeline {
             ...(rawIn !== undefined ? { inSec: rawIn } : {}),
             ...(rawOut !== undefined ? { outSec: rawOut } : {}),
             gain: typeof a.gain === 'number' && Number.isFinite(a.gain) ? Math.max(0, Math.min(2, a.gain)) : 1,
+            ...readAudioMix(a),
             ducking: Boolean(a.ducking),
             muted: Boolean(a.muted),
             fadeInSec: Math.max(0, Math.min(10, Number(a.fadeInSec) || 0)),
@@ -297,6 +302,7 @@ export interface WorkflowEdgeUpsert {
 }
 
 export interface WorkflowGraphPatch {
+  importMaster?: MasterImport
   finalDelivery?: DeliveryRequest
   upsertNodes?: WorkflowNodeUpsert[]
   deleteNodeIds?: string[]
@@ -747,7 +753,12 @@ export class StudioWorkflowStore {
       const previous = normalizeTimeline(project.settings.workflowTimeline)
       verifyHead(previous, patch.expectedRevisionId !== undefined ? patch.expectedRevisionId : patch.timeline?.revisionId)
       if (patch.timeline) validateCutShape(patch.timeline)
-      if (patch.expectedNodeIds?.length || patch.timeline?.composeNodeId || patch.deleteNodeIds?.length ||
+      if (patch.importMaster) {
+        requireFilmFeature(features, 'revisions')
+        if (project.status !== 'draft' && project.status !== 'done')
+          throw new HttpError(409, 'STUDIO_WORKFLOW_ACTIVE', '请在项目空闲且未取消时导入母版。')
+        await this.materializeLegacyIfNeeded(c, projectId, project)
+      } else if (patch.expectedNodeIds?.length || patch.timeline?.composeNodeId || patch.deleteNodeIds?.length ||
           patch.deleteEdgeIds?.length || patch.upsertEdges?.length || patch.upsertNodes?.length) {
         const ids = new Set((patch.upsertNodes ?? []).map(n => n.id))
         const fromExisting = patch.expectedNodeIds?.length || patch.deleteNodeIds?.length ||
@@ -773,6 +784,10 @@ export class StudioWorkflowStore {
         patch.expectedNodeIds.some(id => !nodeMap.has(id)))) {
         throw new HttpError(409, 'STUDIO_GRAPH_CHANGED', '画布已变化，请核对最新节点后再操作，没有重复添加')
       }
+      const master = patch.importMaster && patch.timeline
+        ? await planMaster(c, projectId, userId, nodeMap, patch.timeline, patch.importMaster)
+        : undefined
+      if (master) patch = { ...patch, ...master.patch }
       const dirtySeeds = new Set<string>()
       const changedInputs = new Set<string>()
 
@@ -1063,7 +1078,7 @@ export class StudioWorkflowStore {
           }
         }
         timeline = await saveCut(c, projectId, previous, timeline, nodeMap, patch.restoreRevisionId)
-        if (timeline.revisionId !== previous.revisionId && timeline.composeNodeId) {
+        if (!master && timeline.revisionId !== previous.revisionId && timeline.composeNodeId) {
           await c.query(
             `UPDATE studio_workflow_nodes SET stale = TRUE, updated_at = NOW()
               WHERE project_id = $1 AND id = ANY($2::uuid[]) AND status = 'succeeded'`,
@@ -1079,7 +1094,9 @@ export class StudioWorkflowStore {
         )
       }
 
+      const imported = master && await saveMaster(c, projectId, userId, timeline, master.source)
       await appendStudioEvent(c, projectId, 'workflow.graph_updated', {
+        ...(imported ? { importedTakeId: imported.takeId } : {}),
         nodeCount: nodeMap.size,
         edgeCount: edgeMap.size,
         staleNodeIds,
@@ -1089,7 +1106,14 @@ export class StudioWorkflowStore {
         ...project.settings,
         workflowTimeline: timeline,
       })
+      const previousTakeId = patch.importMaster?.pinPreviousTakeId
+      const finalDelivery = imported && previousTakeId !== undefined
+        ? await pinDelivery(c, projectId, userId, { ...project.settings, workflowTimeline: timeline }, fresh.nodes, {
+            composeNodeId: imported.composeNodeId, revisionId: imported.revisionId, takeId: imported.takeId, previousTakeId,
+          })
+        : undefined
       return {
+        ...(finalDelivery ? { finalDelivery } : {}),
         nodes: fresh.nodes,
         edges: fresh.edges,
         timeline: fresh.timeline,
@@ -1114,6 +1138,7 @@ export class StudioWorkflowStore {
                    THEN (t.meta->>'durationMs')::float8 END AS "durationMs",
               CASE WHEN t.owner_kind = 'final' THEN jsonb_build_object(
                 'variant', t.meta->'variant', 'variantKey', t.meta->'variantKey',
+                'masterAssetId', t.meta->'masterAssetId', 'previewAssetId', t.meta->'previewAssetId', 'previewSha', t.meta->'previewSha',
                 'srtSha', t.meta->'srtSha', 'credits', t.meta->'credits', 'revisionId', t.meta->'revisionId',
                 'detached', t.meta->'detached', 'qa', t.meta->'qa') END AS final
          FROM studio_workflow_nodes n
@@ -1212,7 +1237,7 @@ export class StudioWorkflowStore {
       if (existingNode.active_take_id !== take.id) {
         nextOutputData.deliveryReceipt = undefined
         // Never display a later cut's review or time map on an older version.
-        for (const key of ['clipMap', 'finalAvReview', 'editorReport', 'qa', 'srtSha', 'revisionId', 'resolution', 'subtitles', 'inputsKey', 'hasAudio', 'cues']) {
+        for (const key of ['masterAssetId', 'previewAssetId', 'previewSha', 'clipMap', 'finalAvReview', 'editorReport', 'qa', 'srtSha', 'revisionId', 'resolution', 'subtitles', 'inputsKey', 'hasAudio', 'cues']) {
           delete nextOutputData[key]
           if (take.meta?.[key] !== undefined) nextOutputData[key] = take.meta[key]
         }

@@ -9,6 +9,8 @@
 import { STUDIO_CAPTION_LIMITS } from '@openclaude/protocol/mediaGeneration'
 
 export interface SubtitleCue {
+  /** Script label retained for editing; never burned into dialogue automatically. */
+  speaker?: string
   startSec: number
   endSec: number
   text: string

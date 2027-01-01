@@ -20,6 +20,7 @@ function deliveryRecord(value: unknown): StudioFinalDelivery | undefined {
     !valid(item.takeId) ||
     !valid(item.revisionId) ||
     !valid(item.blobSha) ||
+    (item.previewSha != null && !valid(item.previewSha)) ||
     (item.srtSha != null && !valid(item.srtSha)) ||
     !Number.isSafeInteger(item.version) ||
     !(Number(item.version) > 0)
@@ -45,6 +46,7 @@ function DeliveryLinks({
   // Never resolve these links through the current cut or its current format.
   const film = useBlobUrl(auth, delivery.blobSha)
   const srt = useBlobUrl(auth, delivery.srtSha)
+  const preview = useBlobUrl(auth, delivery.previewSha)
   const stem = `${title || '作品'}-定稿-v${delivery.version}`.replace(/[\\/:*?"<>|]/g, '_')
   const link =
     'inline-flex min-h-11 items-center text-accent hover:underline @[640px]/preview:min-h-8'
@@ -60,6 +62,11 @@ function DeliveryLinks({
         </a>
       ) : (
         <span className="text-muted">正在获取定稿链接…</span>
+      )}
+      {preview && (
+        <a href={preview} download={`${stem}-预览.mp4`} className={link}>
+          下载定稿预览版
+        </a>
       )}
       {srt && (
         <a href={srt} download={`${stem}.srt`} className={link}>
@@ -131,6 +138,7 @@ function PinFilm({
         saved.revisionId !== revisionId ||
         saved.blobSha !== target.blobSha ||
         saved.version !== target.version ||
+        (saved.previewSha ?? null) !== (target.previewSha ?? null) ||
         (saved.srtSha ?? null) !== (target.srtSha ?? null)
       ) {
         throw new Error('missing delivery receipt')
@@ -210,6 +218,7 @@ export function useFinalDelivery(
     cut.outputData?.takeId !== film.id ||
     cut.outputData.revisionId !== revisionId ||
     cut.outputData.blobSha !== film.blobSha ||
+    (cut.outputData.previewSha ?? null) !== (film.final?.previewSha ?? null) ||
     (cut.outputData.srtSha ?? null) !== (film.final?.srtSha ?? null) ||
     film.status !== 'succeeded' ||
     film.ownerKind !== 'final' ||
@@ -228,6 +237,7 @@ export function useFinalDelivery(
     revisionId,
     version: film.version,
     blobSha: film.blobSha,
+    previewSha: film.final.previewSha ?? undefined,
     srtSha: film.final.srtSha ?? undefined,
   }
   return {

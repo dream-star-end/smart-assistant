@@ -25,6 +25,7 @@ export const UPLOAD_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 /** Voice clone samples (the server sniffs the bytes; mp3 or wav, 10 s – 5 min). */
 export const UPLOAD_AUDIO_TYPES = ['audio/mpeg', 'audio/wav']
 export const UPLOAD_MAX_BYTES = 25 * 1024 * 1024
+const VIDEO_UPLOAD_MAX_BYTES = 128 * 1024 * 1024
 
 export class StudioApiError extends Error {
   constructor(
@@ -228,7 +229,7 @@ export const studioApi = {
     call<StudioProjectView>(auth, `/projects/${encodeURIComponent(id)}/approve`, {
       method: 'POST',
     }),
-  /** Upload (images by default, or audio for a clone sample; ≤ 25 MB); the server checks the bytes. */
+  /** Upload (project video ≤ 128 MB, all other files ≤ 25 MB); the server checks the bytes. */
   uploadAsset: async (
     auth: AuthSession,
     projectId: string,
@@ -239,8 +240,9 @@ export const studioApi = {
     if (!allowed.includes(file.type)) {
       throw new StudioApiError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'unsupported upload type')
     }
-    if (file.size > UPLOAD_MAX_BYTES) {
-      throw new StudioApiError(413, 'STUDIO_UPLOAD_TOO_LARGE', 'upload exceeds 25 MB')
+    const maxBytes = file.type === 'video/mp4' || file.type === 'video/webm' ? VIDEO_UPLOAD_MAX_BYTES : UPLOAD_MAX_BYTES
+    if (file.size > maxBytes) {
+      throw new StudioApiError(413, 'STUDIO_UPLOAD_TOO_LARGE', `upload exceeds ${maxBytes / 1024 / 1024} MB`)
     }
     return (
       await call<{ asset: StudioAsset }>(
@@ -469,7 +471,7 @@ export function studioErrorText(err: unknown): string {
       case 'STUDIO_UNSUPPORTED_MEDIA':
         return '文件格式不支持（图片用 PNG、JPEG、WebP；声音样本用 MP3、WAV）'
       case 'STUDIO_UPLOAD_TOO_LARGE':
-        return '文件不能超过 25 MB'
+        return err.message.includes('128 MB') ? '项目视频不能超过 128 MB' : '文件不能超过 25 MB'
       case 'STUDIO_BUDGET_TOO_LOW':
         return '积分不足：新建一个音色需要 990 积分'
       case 'STUDIO_VOICE_UNAVAILABLE':

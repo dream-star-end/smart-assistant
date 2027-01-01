@@ -1,3 +1,4 @@
+import type { AudioMix } from '../compose/audioMix.js'
 // OCV5-1378 Media Studio DAG workflow types, port definitions, and graph validation helpers.
 
 export type WorkflowPortType = 'text' | 'image' | 'video' | 'audio' | 'cues' | 'any'
@@ -267,7 +268,7 @@ export interface TimelineClip {
   volume?: number
 }
 
-export interface TimelineAudioTrack {
+export interface TimelineAudioTrack extends AudioMix {
   clipId?: string
   clipOffsetSec?: number
   id: string

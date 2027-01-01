@@ -1007,6 +1007,44 @@ describe('P0 Studio Editor Agent wiring', () => {
     }
   })
 
+  it('binds cross-shot notes to the exact rendered take without an extra invocation, trim or re-roll', async () => {
+    const h = await createWiringHarness({ cutConfig: { editMode: 'ai_first_cut' } })
+    try {
+      h.nodes.get(VID2_ID)!.config = { durationSec: 6, castRefs: ['dad:older'], castSummary: '父亲，58岁，白发' }
+      const prompts: string[] = []
+      const grok: GrokRunner = async req => {
+        prompts.push(req.prompt)
+        return {
+          text: JSON.stringify(prompts.length === 1 ? {
+            clips: [{ nodeId: VID1_ID, inSec: 0, outSec: 2 }, { nodeId: VID2_ID, inSec: 1, outSec: 4 }],
+          } : {
+            verdict: 'fail', summary: '二十年后鬓角未变',
+            continuity: [{ category: 'age', atSec: 3.5, compareSec: 0.5, evidence: '鬓角仍为黑色', suggestion: '只复查第二镜' }],
+            suggestedClipTrims: [{ clipIndex: 0, issueAtSec: 0.1, inSec: 0.3 }],
+          }), model: req.model!, requestId: req.requestId, usage: TEST_USAGE,
+        }
+      }
+      await executeWorkflowNodeTask(
+        { pool: h.pool, blobs: h.blobs, providers: h.providers, compose: h.compose, grok, systemVoices: async () => [] },
+        h.task, new AbortController().signal,
+      )
+      assert.equal(prompts.length, 2)
+      assert.match(prompts[1]!, /父亲，58岁，白发/)
+      assert.equal(h.composeSpecs.length, 1)
+      const out = h.nodes.get(CUT_ID)!.output_data!
+      const review = out.finalAvReview as Record<string, unknown>
+      assert.equal(review.autoPolished, false)
+      assert.equal(review.blobSha, out.blobSha)
+      assert.equal(review.takeId, out.takeId)
+      assert.deepEqual(h.takes.get(String(out.takeId))?.meta.finalAvReview, review)
+      const [finding] = review.continuity as { number: number; compare: { number: number } }[]
+      assert.equal(finding!.number, 2)
+      assert.equal(finding!.compare.number, 1)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
   it('compose_cut runs post-render AV review with at most 1 auto-polish rerun and supports two-pass loudnorm', async () => {
     const h = await createWiringHarness({
       cutConfig: { editMode: 'ai_first_cut', loudnormTwoPass: true },
