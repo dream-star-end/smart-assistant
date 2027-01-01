@@ -25,13 +25,83 @@ jobs:
         run: |
           set -euo pipefail
           peers="$RUNNER_TEMP/impact-peers.json"
-          if ! gh pr list -R "$GITHUB_REPOSITORY" --base feat/v5-aurora-rewrite --state open --limit 40 \
-            --json number,files,changedFiles | jq --arg cur "$CURRENT" '
-            {complete: ((length < 40) and all(.[]; (.files | length) == .changedFiles)),
-             peers: [.[] | select((.number | tostring) != $cur) | {name: ("PR-" + (.number | tostring)), files: [.files[].path]}]}
-            ' > "$peers"; then
-            echo '{"complete":false,"peers":[]}' > "$peers"
-          fi
+          python3 -I - > "$peers" <<'PY'
+          import json, os, subprocess, time
+
+          # Keep the token here, never run a checked-out helper. Only numeric PR IDs
+          # enter API paths. No filenames or API responses become commands or logs.
+          owner, repo = os.environ['GITHUB_REPOSITORY'].split('/')
+          deadline = time.monotonic() + 60
+          def api(*args):
+              remaining = deadline - time.monotonic()
+              if remaining <= 0:
+                  raise TimeoutError()
+              return json.loads(subprocess.check_output(
+                  ['gh', 'api', '--paginate', '--slurp', *args],
+                  stderr=subprocess.DEVNULL, timeout=remaining))
+
+          def snapshot(full):
+              query = """
+              query($owner:String!, $repo:String!, $endCursor:String) {
+                repository(owner:$owner, name:$repo) {
+                  pullRequests(first:50, after:$endCursor, states:OPEN, baseRefName:"feat/v5-aurora-rewrite") {
+                    totalCount pageInfo { hasNextPage endCursor }
+                    nodes { number headRefOid baseRefOid changedFiles %s }
+                  }
+                }
+              }""" % ('files(first:100) { nodes { path changeType } }' if full else '')
+              pages = api('graphql', '-f', 'owner='+owner, '-f', 'repo='+repo, '-f', 'query='+query)
+              groups = [p['data']['repository']['pullRequests'] for p in pages]
+              rows = [pr for g in groups for pr in g['nodes']]
+              by_id = {int(r['number']): r for r in rows}
+              ok = (len(rows) == len(by_id) and not groups[-1]['pageInfo']['hasNextPage']
+                    and all(g['totalCount'] == len(rows) for g in groups))
+              by_id.pop(int(os.environ['CURRENT']), None)
+              return by_id, ok
+
+          def expand(n, pr, paths):
+              files = (pr.get('files') or {}).get('nodes') or []
+              paths.update(f['path'] for f in files)
+              count = pr['changedFiles']
+              if len(paths) == len(files) == count and all(f['changeType'] in ('ADDED', 'DELETED', 'MODIFIED') for f in files):
+                  return True
+              pages = api(f'repos/{owner}/{repo}/pulls/{n}/files?per_page=100')
+              rows = [f for page in pages for f in page]
+              names = {f['filename'] for f in rows}
+              ok = len(names) == len(rows) == count and paths <= names
+              paths.update(names)
+              renames = {f['path'] for f in files if f['changeType'] == 'RENAMED'}
+              for f in rows:
+                  if f.get('previous_filename'):
+                      paths.add(f['previous_filename'])
+                      renames.discard(f['filename'])
+                  elif f['status'] not in ('added', 'removed', 'modified', 'changed'):
+                      ok = False
+              return ok and not renames
+
+          peers = []
+          complete = False
+          errors = (OSError, subprocess.SubprocessError, LookupError, TypeError, ValueError)
+          try:
+              before, first_ok = snapshot(True)
+              for n, pr in before.items():
+                  paths = set()
+                  try:
+                      ok = expand(n, pr, paths)
+                  except errors:
+                      ok = False
+                  peers.append(dict(name=f'PR-{n}', files=sorted(paths), complete=ok))
+              # A push can replace every path without changing the file count.
+              after, last_ok = snapshot(False)
+              for peer, (n, pr) in zip(peers, before.items()):
+                  peer['complete'] &= n in after and all(
+                      pr[k] and pr[k] == after[n][k] for k in ('headRefOid', 'baseRefOid', 'changedFiles'))
+              complete = first_ok and last_ok and before.keys() == after.keys() and all(p['complete'] for p in peers)
+          except errors:
+              for peer in peers:
+                  peer['complete'] = False
+          print(json.dumps(dict(complete=complete, peers=peers)))
+          PY
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0

@@ -137,12 +137,17 @@ async function main() {
     read('e2e/session-display/incidents.json'),
   )
   const input = o.peers ? read(o.peers) : { peers: [], complete: false }
-  const peers = input.peers.map((p) => ({ name: p.name, ...compare(plan, analyze(map, p.files)) }))
+  const peers = input.peers.map((p) => {
+    const result = compare(plan, analyze(map, p.files, { previous }))
+    const complete = (p.complete ?? input.complete) === true
+    if (!complete && result.action === 'independent') result.action = 'unknown'
+    return { name: p.name, ...result, complete }
+  })
   for (const name of o.peer ?? []) {
     const end = revision(name)
     const start = git('merge-base', base ?? 'HEAD', end).trim()
     const changes = nul(git('diff', '--no-renames', '--name-only', '-z', start, end, '--'))
-    peers.push({ name, ...compare(plan, analyze(map, changes)) })
+    peers.push({ name, ...compare(plan, analyze(map, changes, { previous })) })
   }
   const restricted = ['index-unavailable', 'broad-diff-use-domain-tests', 'deferred'].includes(
     imports.coverage,
@@ -180,7 +185,7 @@ async function main() {
     ...linked,
     imports,
     peers,
-    peersComplete: input.complete === true,
+    peersComplete: input.complete === true && peers.every(p => p.complete !== false),
     acceptance,
   }
   console.log(o.json ? JSON.stringify(report, null, 2) : render(report))
