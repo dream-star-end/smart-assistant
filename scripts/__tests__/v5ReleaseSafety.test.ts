@@ -8222,14 +8222,21 @@ describe('v5 selfheal batch1b lock/lease hardening (F6/F7)', () => {
         'test blocker never acquired the mutation flock',
       )
       child = spawn('bash', [fx.wrapper, fx.command], { env: fx.env, stdio: 'ignore' })
+      // The fake ssh records $! before the holder checks its parent. Disconnecting
+      // there can make it exit before it even attempts flock. Observe the real
+      // waiter on this fixture's lock while the blocker still owns it.
       assert.equal(
-        await waitUntilManualLease(
-          () =>
-            readFile(fx.remotePids, 'utf8')
-              .then((raw) => raw.trim().length > 0)
-              .catch(() => false),
-          5_000,
-        ),
+        await waitUntilManualLease(async () => {
+          const pid = (await readFile(fx.remotePids, 'utf8').catch(() => '')).trim()
+          if (!/^\d+$/.test(pid)) return false
+          const children = await readFile(`/proc/${pid}/task/${pid}/children`, 'utf8').catch(() => '')
+          for (const waiter of children.match(/\d+/g) ?? []) {
+            const comm = await readFile(`/proc/${waiter}/comm`, 'utf8').catch(() => '')
+            if (comm.trim() !== 'flock') continue
+            if ((await readlink(`/proc/${waiter}/fd/9`).catch(() => '')) === fx.lock) return true
+          }
+          return false
+        }, 5_000),
         true,
         'remote holder never started waiting for flock',
       )
@@ -8257,13 +8264,20 @@ describe('v5 selfheal batch1b lock/lease hardening (F6/F7)', () => {
         'test blocker did not release flock',
       )
       assert.equal(
-        await waitUntilManualLease(
-          () => spawnSync('flock', ['-n', fx.lock, 'true']).status === 0,
-          3_000,
-        ),
+        await waitUntilManualLease(async () => {
+          // A fresh probe must not win a race with the original waiter.
+          const status = await readFile(`/proc/${remotePid}/status`, 'utf8').catch((err) => {
+            if (err.code === 'ENOENT') return ''
+            throw err
+          })
+          if (status && !/^State:\s+Z/m.test(status)) return false
+          return spawnSync('flock', ['-n', fx.lock, 'true']).status === 0
+        }, 3_000),
         true,
         'reparented pre-LEASED holder leaked flock after the blocker released it',
       )
+      await assert.rejects(readFile(fx.commandStarted), { code: 'ENOENT' })
+      await assert.rejects(readFile(`${fx.lock}.manual-holder`), { code: 'ENOENT' })
     } finally {
       await writeFile(fx.blockerRelease, '').catch(() => undefined)
       blocker.kill('SIGKILL')
