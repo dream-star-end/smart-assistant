@@ -20,6 +20,7 @@ import {
   creativePlan,
   providerFor,
   creativeRequest,
+  creativeInputHint,
   googleJob,
   isSoundJob,
   jobTitle,
@@ -335,7 +336,7 @@ export async function queueCreative(
   body: unknown,
 ) {
   const parsed = creativeRequest.safeParse(body)
-  if (!parsed.success) throw invalid()
+  if (!parsed.success) throw new HttpError(400, 'STUDIO_TOOL_INPUT', creativeInputHint(body, parsed.error.issues[0]))
   const { job, requestId } = parsed.data
   const runner = requireRunner(deps?.creative, uid, job)
   const p = await lock(c, uid, project, job.shotId)
@@ -466,6 +467,7 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
     if (!current.rowCount) throw gone()
     const info = JSON.stringify({
       mime: out.mime, durationMs: out.durationMs, cues: checked?.cues ?? out.cues,
+      ...(job.kind === 'captions' && src ? { sourceBlobSha: src.sha } : {}),
       ...(checked ? { captionProof: checked.captionProof } : {}),
     })
     const updatedTake = await c.query<{ id: string }>(

@@ -108,6 +108,9 @@ export interface StudioTake {
     finalAvReview?: Record<string, unknown> | null
     qa?: Record<string, unknown> | null
     finish?: { intro: boolean; score: boolean; adjusted: number } | null
+    masterAssetId?: string | null
+    previewAssetId?: string | null
+    previewSha?: string | null
     variant: ExportVariant | null
     variantKey: string | null
     credits: FilmCredit[] | null

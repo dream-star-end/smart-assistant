@@ -177,6 +177,9 @@ export function videoRequest({ node, inputs, projectAspect }: VisualInputs, sele
   if (inputs.firstFrame && inputs.refImages.length && studioFlowChannel(picked.provider.adapter)?.kind === 'video') {
     throw new MediaProviderError('INVALID_INPUT', false, 'Flow 的首尾帧与参考图不能混接，请只保留首尾帧或只使用参考图。')
   }
+  if (Array.isArray(node.config.castRefs) && inputs.refImages.length > maxSources) {
+    throw new MediaProviderError('INVALID_INPUT', false, `角色和场景参考图共 ${inputs.refImages.length} 张，模型上限 ${maxSources}，请减少参考图或先合成多人定妆图。`)
+  }
   const mediaInputs = videoSources(inputs, op, maxSources)
   const durationSec = clipDuration(node.config.durationSec, modelSpec, !!inputs.lastFrame)
 

@@ -30,6 +30,9 @@ class FramePreflightTest(unittest.TestCase):
         ready = dict(code="READY", project="project_test", quote=45)
         sealed = dict(project="project_test", empty_seal="a" * 64)
         cases = [
+            ([], {"stage": "aspect"}, None, "CHECK_ASPECT"),
+            ([], {"stage": "frame_binding"}, None, "CHECK_FRAME_BINDING"),
+            ([], {"stage": "aspect private"}, None, None),
             ([], {}, "QUOTE_UNREADABLE", "QUOTE_UNREADABLE"),
             ([], sealed, "QUOTE_OVER_CAP", "QUOTE_OVER_CAP"),
             ([ready], sealed, "QUOTE_CHANGED", "QUOTE_CHANGED"),
@@ -144,8 +147,14 @@ class FramePreflightTest(unittest.TestCase):
                 "message": "https://example.org/private-prompt",
             })
             with tempfile.TemporaryDirectory() as tmp, self.assertLogs(bridge.LOG, "WARNING") as captured:
-                with self.assertRaisesRegex(bridge.Failure, "^FLOW_STUDIO_BROWSER_SETUP$"):
-                    task.generate("legacy", "default", Path(tmp))
+                if slot:
+                    self.assertEqual(task.generate("legacy", "default", Path(tmp)), {
+                        "ok": False, "error_code": "FLOW_STUDIO_BROWSER_SETUP",
+                        "upstream_error_code": "CHECK_ATTACH",
+                    })
+                else:
+                    with self.assertRaisesRegex(bridge.Failure, "^FLOW_STUDIO_BROWSER_SETUP$"):
+                        task.generate("legacy", "default", Path(tmp))
             task.studio_action.assert_called_once()
             request = task.studio_action.call_args.args[0]
             self.assertEqual([item["role"] for item in request["inputs"]], ["initial_frame", "end_frame"])
@@ -154,6 +163,7 @@ class FramePreflightTest(unittest.TestCase):
             self.assertNotIn("private", json.dumps(request))
             self.assertEqual([r.getMessage() for r in captured.records], [
                 "testjob: studio_preflight phase=end_attach stage=attach editor=returned"
+                + (" reason=CHECK_ATTACH" if slot else "")
             ])
             client.call.assert_not_called()
 

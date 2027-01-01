@@ -12,6 +12,7 @@ export type DeliveryRequest = {
 export type FinalDelivery = Omit<DeliveryRequest, 'previousTakeId'> & {
   version: number
   blobSha: string
+  previewSha?: string
   srtSha?: string
 }
 
@@ -48,14 +49,17 @@ export async function pinDelivery(
     throw conflict()
 
   // Read links from the immutable take and its owned references, never the client.
-  const result = await db.query<{ version: number; blob_sha: string; srt_sha: string | null }>(
-    `SELECT t.version, t.blob_sha, t.meta->>'srtSha' AS srt_sha
+  const result = await db.query<{ version: number; blob_sha: string; srt_sha: string | null; preview_sha: string | null }>(
+    `SELECT t.version, t.blob_sha, t.meta->>'srtSha' AS srt_sha, t.meta->>'previewSha' AS preview_sha
      FROM studio_takes t
      WHERE t.project_id=$1 AND t.id=$2 AND t.owner_kind='final' AND t.owner_id=$3
        AND t.status='succeeded' AND t.meta->>'revisionId'=$4
        AND t.meta->>'detached' IS DISTINCT FROM 'true'
        AND EXISTS (SELECT 1 FROM studio_blob_refs b WHERE b.user_id=$5 AND b.ref_kind='final'
                    AND b.ref_id=t.id AND b.sha256=t.blob_sha)
+       AND (t.meta->>'previewSha' IS NULL OR EXISTS (
+         SELECT 1 FROM studio_blob_refs b WHERE b.user_id=$5 AND b.ref_kind='final'
+           AND b.ref_id=t.id AND b.sha256=t.meta->>'previewSha'))
        AND (t.meta->>'srtSha' IS NULL OR EXISTS (
          SELECT 1 FROM studio_blob_refs b WHERE b.user_id=$5 AND b.ref_kind='final'
            AND b.ref_id=t.id AND b.sha256=t.meta->>'srtSha'))`,
@@ -65,6 +69,7 @@ export async function pinDelivery(
   if (
     !take ||
     take.blob_sha !== node.outputData.blobSha ||
+    (take.preview_sha ?? null) !== (node.outputData.previewSha ?? null) ||
     (take.srt_sha ?? null) !== (node.outputData.srtSha ?? null)
   )
     throw conflict()
@@ -74,6 +79,7 @@ export async function pinDelivery(
     revisionId,
     version: take.version,
     blobSha: take.blob_sha,
+    ...(take.preview_sha ? { previewSha: take.preview_sha } : {}),
     ...(take.srt_sha ? { srtSha: take.srt_sha } : {}),
   }
   if (prior?.takeId !== takeId) {

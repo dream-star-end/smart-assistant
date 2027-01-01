@@ -32,6 +32,7 @@ import type {
 import type { WorkflowNode, WorkflowTimeline } from '../../../lib/studio/workflowTypes'
 import type { AuthSession } from '../../../lib/types'
 import { useToast } from '../../ui'
+import { ContinuityNotes } from '../ContinuityNotes'
 import { MediaThumb } from '../MediaThumb'
 
 const KIND_LABEL: Record<StudioTake['ownerKind'], string> = {
@@ -221,6 +222,9 @@ function ReviewCoverage({ review, qa, onSeek, onAsk }: {
           <p>{String(review.summary)}</p>
           {issues.map((issue, i) => <p key={i}>{issue}</p>)}
         </details>
+      )}
+      {reviewed && (
+        <ContinuityNotes notes={review.continuity} duration={coverage?.durationSec} onSeek={onSeek} onAsk={onAsk} />
       )}
       {(onSeek || onAsk) && (
         <div className="flex flex-wrap gap-1">

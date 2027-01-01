@@ -13,6 +13,7 @@ import argparse
 import fcntl
 import hashlib
 import html
+from http.client import IncompleteRead
 import json
 import os
 import re
@@ -24,7 +25,7 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib import error, parse, request
 
@@ -43,6 +44,7 @@ DEFAULT_OUT_DIR = Path("/home/agent/.openclaude/generated")
 INTERNAL_PREFIX = "/internal/v3/studio"
 
 UPLOAD_CEILING_BYTES = 25 * 1024 * 1024
+VIDEO_UPLOAD_CEILING_BYTES = 128 * 1024 * 1024
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._@+=,-]+")
 
@@ -133,14 +135,14 @@ def call(
     path: str,
     payload: dict | None = None,
     *,
-    raw_body: bytes | None = None,
+    raw_body: bytes | _UploadStream | None = None,
     headers: dict[str, str] | None = None,
     timeout: int = 60,
     raw_response: bool = False,
 ):
     base, token = auth()
     req_headers: dict[str, str] = {"Authorization": f"Bearer {token}"}
-    data: bytes | None = None
+    data: bytes | _UploadStream | None = None
     if raw_body is not None:
         data = raw_body
         req_headers["Content-Length"] = str(len(raw_body))
@@ -178,7 +180,9 @@ def call(
             retryable = bool(detail["retryable"])
         else:
             retryable = exc.code in (502, 503, 504) and str(code) not in NON_RETRYABLE_503_CODES
-        raise StudioFailure(str(code), str(msg), retryable) from None
+        failure = StudioFailure(str(code), str(msg), retryable)
+        failure.http_status = exc.code
+        raise failure from None
     except (error.URLError, TimeoutError, ConnectionError) as exc:
         reason = getattr(exc, "reason", exc)
         raise StudioFailure(
@@ -217,26 +221,54 @@ def detect_upload_mime(path: Path, head: bytes) -> str:
     )
 
 
+class _UploadStream:
+    """Send a fixed-length snapshot of the open descriptor, hashing the actual bytes."""
+
+    def __init__(self, file, size: int):
+        self.file = file
+        self.size = size
+        self.digest = hashlib.sha256()
+
+    def __len__(self):
+        return self.size
+
+    def __iter__(self):
+        remaining = self.size
+        while remaining:
+            part = self.file.read(min(remaining, 256 * 1024))
+            if not part:
+                raise StudioFailure("STUDIO_INVALID_INPUT", "file truncated during upload")
+            remaining -= len(part)
+            self.digest.update(part)
+            yield part
+
+
 def upload_file(project_id: str, file_path: str, name: str | None = None) -> dict:
     p = Path(file_path).expanduser()
     if not p.is_file():
         raise StudioFailure("STUDIO_INVALID_INPUT", f"file not found: {p}")
-    size = p.stat().st_size
-    if size <= 0:
-        raise StudioFailure("STUDIO_INVALID_INPUT", f"file is empty: {p}")
-    if size > UPLOAD_CEILING_BYTES:
-        raise StudioFailure("STUDIO_UPLOAD_TOO_LARGE", f"file exceeds 25 MB: {p}")
-    data = p.read_bytes()
-    mime = detect_upload_mime(p, data[:128])
-    fname = parse.quote((name or p.name)[:200], safe="")
-    res = call(
-        "POST",
-        f"/projects/{project_id}/uploads",
-        raw_body=data,
-        headers={"Content-Type": mime, "X-Filename": fname},
-        timeout=180,
-    )
-    return res["asset"]
+    with p.open("rb") as file:
+        size = os.fstat(file.fileno()).st_size
+        if size <= 0:
+            raise StudioFailure("STUDIO_INVALID_INPUT", f"file is empty: {p}")
+        head = file.read(128)
+        mime = detect_upload_mime(p, head)
+        limit = VIDEO_UPLOAD_CEILING_BYTES if mime.startswith("video/") else UPLOAD_CEILING_BYTES
+        if size > limit:
+            raise StudioFailure("STUDIO_UPLOAD_TOO_LARGE", f"file exceeds {limit // 1024 // 1024} MB: {p}")
+        if size > UPLOAD_CEILING_BYTES and detect_upload_mime(Path("video"), head) != mime:
+            raise StudioFailure("STUDIO_UNSUPPORTED_MEDIA", "large video header does not match its type")
+        file.seek(0)
+        stream = _UploadStream(file, size)
+        res = call(
+            "POST", f"/projects/{project_id}/uploads", raw_body=stream,
+            headers={"Content-Type": mime, "X-Filename": parse.quote((name or p.name)[:200], safe="")},
+            timeout=180,
+        )
+    asset = res["asset"]
+    if asset.get("blobSha") != stream.digest.hexdigest():
+        raise StudioFailure("STUDIO_CHECKSUM_MISMATCH", "uploaded bytes do not match project receipt; inspect before retrying")
+    return asset
 
 
 def resolve_out_dir(override: str | None = None) -> Path:
@@ -438,10 +470,23 @@ def wait_project(
     deadline = time.monotonic() + max(0, timeout_sec)
     targets = [node_id] if node_id else node_ids
     run_id = run.get("runId") if run else None
+    failures = 0
     while True:
         remaining = deadline - time.monotonic()
         poll = 0 if targets == [] or remaining <= 0 else min(25, max(1, int(remaining)))
-        view = call("GET", f"/projects/{project_id}?wait={poll}", timeout=poll + 30)
+        try:
+            view = call("GET", f"/projects/{project_id}?wait={poll}", timeout=poll + 30)
+            failures = 0
+        except (StudioFailure, TimeoutError, IncompleteRead, ConnectionError) as exc:
+            # Only the read may be retried, never the generating POST or a wrong receipt.
+            if isinstance(exc, StudioFailure) and not exc.payload["retryable"]:
+                raise
+            failures += 1
+            if failures > 3 or time.monotonic() >= deadline:
+                raise StudioFailure("STUDIO_WAIT_INTERRUPTED", "等待中断，进度已保留，请接续原任务，不要重新生成。",
+                                    True, projectId=project_id, nodeId=node_id, runId=run_id, assetId=asset_id) from None
+            time.sleep(min(0.5 * 2 ** (failures - 1), max(0, deadline - time.monotonic())))
+            continue
         if targets is not None:
             by_id = {n["id"]: n for n in (view.get("workflow") or {}).get("nodes", [])
                      if isinstance(n, dict) and n.get("id")}
@@ -565,20 +610,7 @@ def emit(data: dict, summary: str, as_json: bool, *, final_sha: str | None = Non
         print(summary)
 
 
-def _run_node_shortcut(
-    *,
-    project_id: str | None,
-    auto_title: str,
-    aspect: str,
-    node_kind: str,
-    node_label: str,
-    node_config: dict,
-    input_files: list[tuple[str, str]] | None = None,
-    wait: bool = False,
-    download: bool = False,
-    timeout_sec: int = 300,
-    out_dir: str | None = None,
-) -> dict:
+def _prepare_shortcut(project_id, auto_title, aspect, node_kind, node_label, node_config, input_files):
     pid, created = ensure_project(project_id, auto_title, aspect=aspect)
     node_id = str(uuid.uuid4())
     upsert_nodes: list[dict] = []
@@ -586,8 +618,10 @@ def _run_node_shortcut(
     run_node_ids: list[str] = []
 
     y_cursor = 120
-    for port, fpath in input_files or []:
-        asset = upload_file(pid, fpath)
+    for port, source in input_files or []:
+        # A cast source is already an owned, project-scoped upload. Never upload it again.
+        asset = source if isinstance(source, dict) else upload_file(pid, source)
+        asset_name = asset.get("name") or (Path(source).name if isinstance(source, str) else "角色参考图")
         src_id = str(uuid.uuid4())
         mime = str((asset.get("meta") or {}).get("mime") or "")
         media_kind = "audio" if mime.startswith("audio/") else ("video" if mime.startswith("video/") else "image")
@@ -595,13 +629,13 @@ def _run_node_shortcut(
             {
                 "id": src_id,
                 "kind": "source_asset",
-                "label": str(asset.get("name") or Path(fpath).name)[:60],
+                "label": str(asset_name)[:60],
                 "position": {"x": 80, "y": y_cursor},
                 "config": {
                     "assetId": asset["id"],
                     "blobSha": asset.get("blobSha") or "",
                     "mediaKind": media_kind,
-                    "name": asset.get("name") or Path(fpath).name,
+                    "name": asset_name,
                 },
             }
         )
@@ -628,32 +662,143 @@ def _run_node_shortcut(
     run_node_ids.append(node_id)
 
     call("PATCH", f"/projects/{pid}/workflow", {"upsertNodes": upsert_nodes, "upsertEdges": upsert_edges})
-    run_res = call(
-        "POST",
-        f"/projects/{pid}/workflow/run",
-        {"mode": "single" if not input_files else "downstream", "nodeId": run_node_ids[0], "nodeIds": run_node_ids},
-    )
-
-    result: dict = {
-        "projectId": pid,
-        "projectCreated": created,
-        "nodeId": node_id,
-        "kind": node_kind,
-        "run": run_res,
+    return pid, created, node_id, {
+        "mode": "downstream" if input_files else "single",
+        "nodeId": run_node_ids[0], "nodeIds": run_node_ids, "operationId": str(uuid.uuid4()),
     }
+
+
+def _source_key(source: str | dict) -> str:
+    if isinstance(source, dict):
+        return f"{source['id']}:{source.get('blobSha')}"
+    path = Path(source).expanduser()
+    if not path.is_file():
+        raise StudioFailure("STUDIO_INVALID_INPUT", f"file not found: {path}")
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        if os.fstat(f.fileno()).st_size > VIDEO_UPLOAD_CEILING_BYTES:
+            raise StudioFailure("STUDIO_UPLOAD_TOO_LARGE", "素材超过单文件上限")
+        for data in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(data)
+    return digest.hexdigest()
+
+
+@contextmanager
+def _continuation(project_id, identity, resume_only):
+    # One work directory and master, not a global result cache. Persist only
+    # opaque IDs, never the prompt, input paths, assets or credentials.
+    base, _ = auth()
+    key = hashlib.sha256(json.dumps([base, str(Path.cwd()), project_id, identity],
+                                    sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    root = Path.home() / ".openclaude" / "studio-pending"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.is_symlink():
+        raise StudioFailure("STUDIO_INVALID_INPUT", "待接续目录不可为软链接")
+    path = root / (key + ".json")
+    lease = _motion_lock(path.with_suffix(".lock"))
+    if not lease:
+        raise StudioFailure("STUDIO_WAIT_ACTIVE", "同一请求仍在等待，未重复提交。")
+    with lease:
+        saved = None
+        if os.path.lexists(path):
+            try:
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+                    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                        raise ValueError()
+                    saved = json.loads(f.read(8192))
+                pid = saved["projectId"]
+                if identity[0] == "creative":
+                    if not isinstance(saved["assetId"], str) or not saved["assetId"]:
+                        raise ValueError()
+                else:
+                    req = saved["request"]
+                    if (not isinstance(req, dict) or not isinstance(req["nodeIds"], list)
+                            or not req["nodeIds"] or req["nodeIds"][-1] != saved["nodeId"]
+                            or str(uuid.UUID(str(req["operationId"]))) != req["operationId"]):
+                        raise ValueError()
+                if (not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", pid)
+                        or (project_id and pid != project_id) or saved["key"] != key):
+                    raise ValueError()
+            except (ValueError, KeyError, OSError, TypeError):
+                raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "待接续记录不完整，未重新提交，请核对项目。") from None
+        if resume_only and saved is None:
+            raise StudioFailure("STUDIO_RECEIPT_MISSING", "未找到匹配的待接续记录；请检查项目、目录和输入，未提交新任务。")
+        try:
+            yield path, key, saved
+        except StudioFailure as exc:
+            if exc.code in ("STUDIO_NODE_FAILED", "STUDIO_CREATIVE_FAILED"):
+                path.unlink(missing_ok=True)
+            elif path.exists():
+                exc.payload["continuation"] = ("按原素材 ID 使用 wait --asset 接续，不重交。"
+                                              if identity[0] == "creative" and identity[1].get("kind") != "dialogue"
+                                              else "保留原项目、目录和输入，在相同命令后加 --resume-only 接续，不重交。")
+            raise
+        else:
+            path.unlink(missing_ok=True)
+
+
+def _run_node_shortcut(
+    *,
+    project_id: str | None,
+    auto_title: str,
+    aspect: str,
+    node_kind: str,
+    node_label: str,
+    node_config: dict,
+    input_files: list[tuple[str, str | dict]] | None = None,
+    wait: bool = False,
+    download: bool = False,
+    timeout_sec: int = 300,
+    out_dir: str | None = None,
+    resume_only: bool = False,
+) -> dict:
+    pending = nullcontext((None, None, None))
+    wait = wait or resume_only
     if wait or download:
-        view = wait_project(pid, node_id=node_id, run=run_res, fresh_node=True, timeout_sec=timeout_sec)
-        node = find_node(view, node_id) or {}
-        result["status"] = node.get("status")
-        result["activeTakeId"] = node.get("activeTakeId")
-        result["output"] = node.get("outputData")
-        if node.get("lastError"):
-            result["error"] = node.get("lastError")
-        if download:
-            shas = collect_download_shas(view, node_id=node_id)
-            target_dir = resolve_out_dir(out_dir)
-            result["downloads"] = [download_blob(s, target_dir) for s in shas]
-    return result
+        refs = [(port, _source_key(src)) for port, src in input_files or []]
+        pending = _continuation(project_id, [node_kind, aspect, node_config, refs], resume_only)
+    with pending as (path, key, saved):
+        resumed = saved is not None
+        if resumed:
+            pid, created = saved["projectId"], False
+            node_id, body = saved["nodeId"], saved["request"]
+            # A missing/late ACK is never a license to send another generation.
+            run_res = call("POST", f"/projects/{pid}/workflow/receipt", body)
+            if node_id not in workflow_targets(run_res):
+                raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "原回执未包含此目标，未重交。")
+        else:
+            pid, created, node_id, body = _prepare_shortcut(
+                project_id, auto_title, aspect, node_kind, node_label, node_config, input_files)
+            if path:
+                _save_pending(path, {"key": key, "projectId": pid, "nodeId": node_id, "request": body})
+            try:
+                run_res = call("POST", f"/projects/{pid}/workflow/run", body)
+            except StudioFailure as exc:
+                if path and getattr(exc, "http_status", None) in (400, 403, 404, 409, 422):
+                    path.unlink(missing_ok=True)  # rejected before admission
+                raise
+
+        result: dict = {
+            "projectId": pid,
+            "projectCreated": created,
+            "nodeId": node_id,
+            "kind": node_kind,
+            "run": run_res,
+            **({"resumed": True} if resumed else {}),
+        }
+        if wait or download:
+            view = wait_project(pid, node_id=node_id, run=run_res, fresh_node=not resumed, timeout_sec=timeout_sec)
+            node = find_node(view, node_id) or {}
+            result["status"] = node.get("status")
+            result["activeTakeId"] = node.get("activeTakeId")
+            result["output"] = node.get("outputData")
+            if node.get("lastError"):
+                result["error"] = node.get("lastError")
+            if download:
+                shas = collect_download_shas(view, node_id=node_id)
+                target_dir = resolve_out_dir(out_dir)
+                result["downloads"] = [download_blob(s, target_dir) for s in shas]
+        return result
 
 
 def _format_shortcut_summary(res: dict) -> str:
@@ -680,42 +825,54 @@ def _run_creative_shortcut(
     download: bool = False,
     timeout_sec: int = 300,
     out_dir: str | None = None,
+    resume_only: bool = False,
 ) -> dict:
-    pid, created = ensure_project(project_id, auto_title)
-    body: dict = {"job": job, "confirmed": True}
-    if shared_audio:
-        body["sharedAudio"] = True
-    submitted = call("POST", f"/projects/{pid}/creative", body)
-    asset_id = str(submitted.get("assetId") or "")
-    result: dict = {
-        "projectId": pid,
-        "projectCreated": created,
-        "assetId": asset_id,
-        "kind": job.get("kind"),
-    }
-    if wait or download:
-        view = wait_project(pid, asset_id=asset_id, timeout_sec=timeout_sec)
-        asset = find_asset(view, asset_id) or {}
-        meta = asset.get("meta") if isinstance(asset.get("meta"), dict) else {}
-        result["status"] = meta.get("status") or ("succeeded" if asset.get("blobSha") or meta.get("cues") else "running")
-        result["blobSha"] = asset.get("blobSha")
-        if meta.get("cues"):
-            result["cues"] = meta["cues"]
-            if isinstance(meta.get("captionProof"), dict):
-                result["captionProof"] = meta["captionProof"]
-        if meta.get("error"):
-            result["error"] = meta["error"]
-        if result["status"] == "failed":
-            raise StudioFailure(
-                "STUDIO_CREATIVE_FAILED",
-                str(meta.get("error") or "creative job failed"),
-                projectId=pid,
-                assetId=asset_id,
-            )
-        if download and asset.get("blobSha"):
-            target_dir = resolve_out_dir(out_dir)
-            result["downloads"] = [download_blob(str(asset["blobSha"]), target_dir)]
-    return result
+    wait = wait or resume_only
+    pending = _continuation(project_id, ["creative", job, shared_audio], resume_only) if wait or download else nullcontext((None, None, None))
+    with pending as (path, key, saved):
+        if saved:
+            pid, asset_id, created = saved["projectId"], saved["assetId"], False
+        else:
+            pid, created = ensure_project(project_id, auto_title)
+            body: dict = {"job": job, "confirmed": True}
+            if shared_audio:
+                body["sharedAudio"] = True
+            submitted = call("POST", f"/projects/{pid}/creative", body)
+            asset_id = str(submitted.get("assetId") or "")
+            if not asset_id:
+                raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "未收到素材编号，请核对项目。")
+            if path:
+                _save_pending(path, {"key": key, "projectId": pid, "assetId": asset_id})
+        result: dict = {
+            "projectId": pid,
+            "projectCreated": created,
+            "assetId": asset_id,
+            "kind": job.get("kind"),
+            **({"resumed": True} if saved else {}),
+        }
+        if wait or download:
+            view = wait_project(pid, asset_id=asset_id, timeout_sec=timeout_sec)
+            asset = find_asset(view, asset_id) or {}
+            meta = asset.get("meta") if isinstance(asset.get("meta"), dict) else {}
+            result["status"] = meta.get("status") or ("succeeded" if asset.get("blobSha") or meta.get("cues") else "running")
+            result["blobSha"] = asset.get("blobSha")
+            if meta.get("cues"):
+                result["cues"] = meta["cues"]
+                if isinstance(meta.get("captionProof"), dict):
+                    result["captionProof"] = meta["captionProof"]
+            if meta.get("error"):
+                result["error"] = meta["error"]
+            if result["status"] == "failed":
+                raise StudioFailure(
+                    "STUDIO_CREATIVE_FAILED",
+                    str(meta.get("error") or "creative job failed"),
+                    projectId=pid,
+                    assetId=asset_id,
+                )
+            if download and asset.get("blobSha"):
+                target_dir = resolve_out_dir(out_dir)
+                result["downloads"] = [download_blob(str(asset["blobSha"]), target_dir)]
+        return result
 
 
 def cmd_status(ns: argparse.Namespace) -> None:
@@ -808,8 +965,19 @@ def cmd_update(ns: argparse.Namespace) -> None:
         body["autonomy"] = ns.autonomy
     if ns.director_model is not None:
         body["directorModel"] = ns.director_model
+    if ns.cast_file:
+        if ns.expected_rev is None:
+            raise StudioFailure("STUDIO_INVALID_INPUT", "--cast-file requires --expected-rev from inspect")
+        try:
+            body["cast"] = json.loads(Path(ns.cast_file).expanduser().read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise StudioFailure("STUDIO_INVALID_INPUT", f"cannot read --cast-file: {exc}") from exc
+        if not isinstance(body["cast"], list):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "--cast-file must contain a JSON array")
     data = call("PATCH", f"/projects/{ns.project_id}", body)
     p = data.get("project") or {}
+    if ns.cast_file and not isinstance((p.get("settings") or {}).get("cast"), list):
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "cast not saved; inspect the project before retrying")
     emit(data, f"已更新项目 {p.get('id')} rev={p.get('rev')}", ns.json)
 
 
@@ -936,9 +1104,61 @@ def cmd_workflow(ns: argparse.Namespace) -> None:
         emit(out, "\n".join(lines), ns.json, final_sha=receipt)
 
 
+def _cast_rows(ns: argparse.Namespace) -> tuple[dict, list[dict]]:
+    if not ns.project:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--cast requires --project")
+    view = call("GET", f"/projects/{ns.project}")
+    project = view.get("project") or {}
+    if project.get("id") != ns.project:
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "请核实角色所属项目")
+    cast = (project.get("settings") or {}).get("cast") or []
+    rows = []
+    for ref in ns.cast:
+        key, sep, stage = ref.partition(":")
+        role = next((r for r in cast if r["id"] == key), None)
+        if not role:
+            raise StudioFailure("STUDIO_INVALID_INPUT", f"未知角色 {key}，请核对 project.settings.cast")
+        stages = role.get("stages", [])
+        if not sep and len(stages) > 1:
+            raise StudioFailure("STUDIO_INVALID_INPUT", f"{key} 有多个阶段，请指定 --cast {key}:阶段ID")
+        variant = next((s for s in stages if s["id"] == stage), None) if sep else next(iter(stages), None)
+        if sep and not variant:
+            raise StudioFailure("STUDIO_INVALID_INPUT", f"未知角色阶段 {ref}")
+        full = f"{key}:{variant['id']}" if variant else key
+        if any(r["ref"] == full for r in rows):
+            raise StudioFailure("STUDIO_INVALID_INPUT", f"重复的角色 {full}")
+        rows.append({**role, **(variant or {}), "ref": full})
+    return view, rows
+
+
+def _cast_visual(ns: argparse.Namespace, cfg: dict, inputs: list, port: str) -> None:
+    if not ns.cast:
+        return
+    view, roles = _cast_rows(ns)
+    notes = []
+    for role in roles:
+        fields = [role["name"], f'{role["age"]}岁' if "age" in role else None,
+                  role.get("identity"), role.get("hair"), role.get("costume")]
+        notes.append("，".join(f for f in fields if f))
+        if not role.get("assetId"):
+            continue
+        if port == "image_ref" and (ns.image or ns.end_frame):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "定妆图不能混接首尾帧；请先用 image --cast 合成年代对应的首帧")
+        asset = _review_row(view.get("assets"), role["assetId"], ns.project)
+        if (asset.get("kind") != "upload" or not SHA_RE.fullmatch(asset.get("blobSha") or "")
+                or (asset.get("meta") or {}).get("mime") not in ("image/png", "image/webp", "image/jpeg")):
+            raise StudioFailure("STUDIO_INVALID_INPUT", f'{role["name"]} 的定妆图不可用，请重新绑定本项目图片')
+        inputs.append((port, asset))
+    cfg["castRefs"] = [r["ref"] for r in roles]
+    cfg["castSummary"] = "；".join(notes)
+    cfg["prompt"] += "\n本镜人物设定（保持身份特征，年龄和造型以本镜为准）：" + cfg["castSummary"]
+
+
 def cmd_image(ns: argparse.Namespace) -> None:
     refs = [("image", p) for p in (ns.ref or [])]
-    cfg: dict = {"prompt": ns.prompt, "aspect": ns.aspect, "mode": "i2i" if refs else "t2i"}
+    cfg: dict = {"prompt": ns.prompt, "aspect": ns.aspect}
+    _cast_visual(ns, cfg, refs, "image")
+    cfg["mode"] = "i2i" if refs else "t2i"
     if ns.model:
         cfg["model"] = ns.model
     if ns.provider:
@@ -952,6 +1172,7 @@ def cmd_image(ns: argparse.Namespace) -> None:
         node_config=cfg,
         input_files=refs,
         wait=ns.wait,
+        resume_only=ns.resume_only,
         download=ns.download,
         timeout_sec=ns.timeout,
         out_dir=ns.out_dir,
@@ -993,23 +1214,20 @@ def check_explicit_duration(ns: argparse.Namespace, op: str) -> None:
 
 
 def cmd_video(ns: argparse.Namespace) -> None:
-    inputs: list[tuple[str, str]] = []
+    inputs: list[tuple[str, str | dict]] = []
     if ns.image:
         inputs.append(("image", ns.image))
     if ns.end_frame:
         inputs.append(("image_end", ns.end_frame))
     for p in ns.ref or []:
         inputs.append(("image_ref", p))
+    cfg: dict = {"prompt": ns.prompt, "aspect": ns.aspect, "durationSec": ns.duration}
+    _cast_visual(ns, cfg, inputs, "image_ref")
     mode = "i2v" if inputs else "t2v"
     check_explicit_duration(ns, "video.from_image" if inputs else "video.from_text")
     # JSON null overrides the canvas template's fixed duration. clipDuration()
     # resolves the default only after the actual model and end-frame mode are known.
-    cfg: dict = {
-        "prompt": ns.prompt,
-        "aspect": ns.aspect,
-        "durationSec": ns.duration,
-        "mode": mode,
-    }
+    cfg["mode"] = mode
     if ns.model:
         cfg["model"] = ns.model
     if ns.provider:
@@ -1023,6 +1241,7 @@ def cmd_video(ns: argparse.Namespace) -> None:
         node_config=cfg,
         input_files=inputs,
         wait=ns.wait,
+        resume_only=ns.resume_only,
         download=ns.download,
         timeout_sec=ns.timeout,
         out_dir=ns.out_dir,
@@ -1084,7 +1303,25 @@ def cmd_voices(ns: argparse.Namespace) -> None:
 
 
 def cmd_tts(ns: argparse.Namespace) -> None:
-    cfg: dict = {"text": ns.text, "channel": ns.channel}
+    cfg: dict = {"text": ns.text}
+    if ns.cast:
+        if len(ns.cast) != 1 or ns.channel or ns.voice:
+            raise StudioFailure("STUDIO_INVALID_INPUT", "逐句配音请选择一个 --cast，不要覆盖 --channel 或 --voice")
+        _, roles = _cast_rows(ns)
+        role = roles[0]
+        voice = role.get("voice")
+        if not voice:
+            raise StudioFailure("STUDIO_INVALID_INPUT", f'{role["name"]} 尚未绑定声线')
+        ns.channel, ns.voice = voice["channel"], voice["id"]
+        ns.style = ns.style if ns.style is not None else voice.get("style")
+        ns.speed = ns.speed if ns.speed is not None else voice.get("speed")
+        if ns.speed is not None and (ns.channel != "minimax" or not 0.5 <= ns.speed <= 2):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "--speed 只适用于 MiniMax（0.5–2），Gemini/OpenAI 请在 --style 描述节奏")
+        if ns.style and (ns.channel == "edge" or len(ns.style.encode("utf-16-le")) > 240):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "--style 最长 120 字，Edge 不支持情绪控制")
+        cfg["castRefs"] = [role["ref"]]
+    ns.channel = ns.channel or "gemini"
+    cfg["channel"] = ns.channel
     _sound_duration(ns, cfg)
     if ns.channel == "sound":
         if ns.voice not in (None, "auto", "female", "male") or ns.speed is not None:
@@ -1103,9 +1340,10 @@ def cmd_tts(ns: argparse.Namespace) -> None:
         auto_title=f"配音 · {ns.text[:28]}",
         aspect="16:9",
         node_kind="gen_tts",
-        node_label=f"配音 ({ns.channel})",
+        node_label=f'{role["name"]} · {ns.text[:32]}' if ns.cast else f"配音 ({ns.channel})",
         node_config=cfg,
         wait=ns.wait,
+        resume_only=ns.resume_only,
         download=ns.download,
         timeout_sec=ns.timeout,
         out_dir=ns.out_dir,
@@ -1114,11 +1352,25 @@ def cmd_tts(ns: argparse.Namespace) -> None:
 
 
 def cmd_dialogue(ns: argparse.Namespace) -> None:
+    if ns.cast:
+        if len(ns.cast) != 2 or ns.voice or ns.voice2:
+            raise StudioFailure("STUDIO_INVALID_INPUT", "按 A/B 顺序指定两次 --cast，不要覆盖 --voice/--voice2")
+        _, roles = _cast_rows(ns)
+        if any(r.get("voice", {}).get("channel") != "gemini" for r in roles):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "双人对白需要两个 Gemini 声线，其他通道请使用 tts 分句生成")
+        ns.voice, ns.voice2 = (r["voice"]["id"] for r in roles)
+        if ns.style is None:
+            ns.style = "；".join(f'{part}: {r["voice"]["style"]}' for part, r in zip("AB", roles) if r["voice"].get("style"))
+    style_len = len((ns.style or "").strip().encode("utf-16-le")) // 2
+    if style_len > 120:
+        raise StudioFailure("STUDIO_INVALID_INPUT",
+                            f"--style 长度为 {style_len}，上限 120，请缩短表演说明。未提交生成，未扣费。",
+                            field="style", actual=style_len, limit=120)
     job: dict = {
         "kind": "dialogue",
         "prompt": ns.script,
-        "voice": ns.voice,
-        "voice2": ns.voice2,
+        "voice": ns.voice or "Kore",
+        "voice2": ns.voice2 or "Puck",
     }
     if ns.style:
         job["style"] = ns.style
@@ -1139,6 +1391,7 @@ def cmd_dialogue(ns: argparse.Namespace) -> None:
         job=job,
         shared_audio=use_shared_audio,
         wait=ns.wait,
+        resume_only=ns.resume_only,
         download=ns.download,
         timeout_sec=ns.timeout,
         out_dir=ns.out_dir,
@@ -1173,6 +1426,7 @@ def cmd_music(ns: argparse.Namespace) -> None:
         node_label=ns.prompt[:36] or "AI 原创配乐",
         node_config=cfg,
         wait=ns.wait,
+        resume_only=ns.resume_only,
         download=ns.download,
         timeout_sec=ns.timeout,
         out_dir=ns.out_dir,
@@ -1224,6 +1478,7 @@ def cmd_sfx(ns: argparse.Namespace) -> None:
         node_label=ns.prompt[:36] or "AI 音效",
         node_config=cfg,
         wait=ns.wait,
+        resume_only=ns.resume_only,
         download=ns.download,
         timeout_sec=ns.timeout,
         out_dir=ns.out_dir,
@@ -1242,6 +1497,7 @@ def cmd_ambient(ns: argparse.Namespace) -> None:
         node_label=f"环境音 · {ns.sound}",
         node_config=cfg,
         wait=ns.wait,
+        resume_only=ns.resume_only,
         download=ns.download,
         timeout_sec=ns.timeout,
         out_dir=ns.out_dir,
@@ -1480,6 +1736,51 @@ def cmd_place(ns: argparse.Namespace) -> None:
         body["remove"] = True
     data = call("POST", f"/projects/{ns.project_id}/creative-place", body)
     emit(data, f"项目 {ns.project_id} 音轨已更新 assetId={ns.asset_id}", ns.json)
+
+
+def cmd_master(ns: argparse.Namespace) -> None:
+    pid = _studio_uuid(ns.project_id, "project_id")
+    source = {"masterAssetId": _studio_uuid(ns.master_asset, "--master-asset")}
+    if ns.preview_asset:
+        source["previewAssetId"] = _studio_uuid(ns.preview_asset, "--preview-asset")
+    if ns.previous_take and not ns.pin:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--previous-take requires --pin")
+    if ns.pin:
+        source["pinPreviousTakeId"] = _studio_uuid(ns.previous_take, "--previous-take") if ns.previous_take else None
+    try:
+        doc = json.loads(Path(ns.timeline_file).expanduser().read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise StudioFailure("STUDIO_INVALID_INPUT", f"cannot read --timeline-file: {exc}") from None
+    if not isinstance(doc, dict) or not doc.get("clips") or not isinstance(doc.get("audioTracks"), list):
+        raise StudioFailure("STUDIO_INVALID_INPUT", "provide a timeline object with non-empty clips and audioTracks")
+    revision = ns.expected_revision or doc.get("revisionId")
+    if revision is not None:
+        revision = _studio_uuid(revision, "--expected-revision")
+    if doc.get("revisionId") and doc["revisionId"] != revision:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "timeline.revisionId conflicts with --expected-revision")
+    result = call("PATCH", f"/projects/{pid}/workflow",
+                  {"importMaster": source, "timeline": doc, "expectedRevisionId": revision})
+    timeline = result.get("timeline") or {}
+    node_id = timeline.get("composeNodeId")
+    node = next((n for n in result.get("nodes", []) if n.get("id") == node_id), {})
+    output = node.get("outputData") or {}
+    receipt = result.get("finalDelivery") or {}
+    if (not node_id or not timeline.get("revisionId") or node.get("kind") != "compose_cut"
+            or node.get("status") != "succeeded" or not node.get("activeTakeId")
+            or output.get("takeId") != node["activeTakeId"] or not SHA_RE.fullmatch(str(output.get("blobSha")))
+            or output.get("revisionId") != timeline["revisionId"]
+            or output.get("masterAssetId") != source["masterAssetId"]
+            or output.get("previewAssetId") != source.get("previewAssetId")
+            or (ns.preview_asset and not SHA_RE.fullmatch(str(output.get("previewSha"))))
+            or (ns.pin and any(receipt.get(k) != v for k, v in {
+                "composeNodeId": node_id, "takeId": output.get("takeId"), "revisionId": timeline["revisionId"],
+                "blobSha": output.get("blobSha"), "previewSha": output.get("previewSha"),
+            }.items()))):
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "master import not confirmed; inspect before retrying")
+    out = {"projectId": pid, "composeNodeId": node_id, "timeline": timeline, "master": output}
+    if ns.pin:
+        out["finalDelivery"] = receipt
+    emit(out, f"已导入{'并锁定' if ns.pin else ''}母版，合成节点 {node_id} · 剪辑 {timeline['revisionId']}", ns.json)
 
 
 def cmd_upload(ns: argparse.Namespace) -> None:
@@ -1723,6 +2024,63 @@ def cmd_review_copy(ns: argparse.Namespace) -> None:
             target.unlink(missing_ok=True)
 
 
+def cmd_align(ns: argparse.Namespace) -> None:
+    pid = _studio_uuid(ns.project_id, "project_id")
+    aid = _studio_uuid(ns.stt_asset, "--stt-asset")
+    if not (0 <= ns.offset_sec < 600) or (ns.replace_manual and not ns.apply):
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--offset-sec 须在 [0,600)；--replace-manual 只用于 --apply")
+    try:
+        with Path(ns.script_file).expanduser().open(encoding="utf-8-sig") as file:
+            script = file.read(32001)
+    except (OSError, UnicodeError) as exc:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--script-file 须为可读的 UTF-8 文本") from exc
+    if len(script) > 32000 or not script.strip():
+        raise StudioFailure("STUDIO_INVALID_INPUT", "剧本须为 1–32000 字符的文本文件")
+    view = call("GET", f"/projects/{pid}")
+    meta = (find_asset(view, aid) or {}).get("meta") or {}
+    job = meta.get("job") or {}
+    if job.get("kind") != "captions" or not job.get("sourceId") or not meta.get("cues"):
+        raise StudioFailure("STUDIO_INVALID_INPUT", "请指定本项目已完成的 stt 识别字幕 assetId")
+    source_id = job["sourceId"]
+    sources = [a for a in (view.get("assets") or []) if a.get("id") == source_id]
+    sources.extend(t for t in (view.get("takes") or []) if t.get("id") == source_id and t.get("status") == "succeeded")
+    sha = sources[0].get("blobSha") if len(sources) == 1 else None
+    if not isinstance(sha, str) or not SHA_RE.fullmatch(sha) or meta.get("sourceBlobSha", sha) != sha:
+        raise StudioFailure("STUDIO_SOURCE_CHANGED", "识别原声缺失、已变更或不唯一，请核对识别版本")
+    alignment = {"script": script, "cues": meta["cues"], "offsetSec": ns.offset_sec}
+    data = call("POST", f"/projects/{pid}/analyze", {"blobSha": sha, "captionAlignment": alignment})
+    proposal = data.get("captionAlignment") or {}
+    cues = (proposal.get("captionTrack") or {}).get("cues")
+    if data.get("blobSha") != sha or not cues:
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "未取得原声对应的建议字幕轨，未写入")
+    timeline = (view.get("workflow") or {}).get("timeline")
+    if not isinstance(timeline, dict) or not all(isinstance(timeline.get(k), list) for k in ("clips", "audioTracks")):
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "时间线不完整，无法核对剪辑版本")
+    manual = timeline.get("captionTrack")
+    result = {"projectId": pid, "sttAsset": aid, "blobSha": sha, "revisionId": timeline.get("revisionId"),
+              "hasManualTrack": manual is not None, **proposal}
+    # Bind the entire cut (also legacy timelines without revisions) to the exact reviewed text and waveform.
+    digest = hashlib.sha256(json.dumps([result, timeline], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    result.update(previewId=digest, applied=False)
+    if ns.apply is not None:
+        if ns.apply != digest:
+            raise StudioFailure("STUDIO_REVISION_CHANGED", "预览或剪辑已变化，未写入。请重新预览。")
+        if manual is not None and not ns.replace_manual:
+            raise StudioFailure("STUDIO_MANUAL_CAPTIONS", "已有手工字幕，未覆盖。仅在明确获准时加 --replace-manual。")
+        track = {**(manual or {}), "cues": cues}
+        patch = {"timeline": {**timeline, "captionTrack": track}, "expectedRevisionId": timeline.get("revisionId")}
+        saved = call("PATCH", f"/projects/{pid}/workflow", patch).get("timeline") or {}
+        if not saved.get("revisionId") or saved.get("captionTrack") != track:
+            raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "未确认保存，请先核对 timeline get，勿重复提交。")
+        result.update(applied=True, revisionId=saved["revisionId"])
+    rows = [f"{c['startSec']:.3f}–{c['endSec']:.3f} {c['speaker']}：{c['text']}" for c in cues]
+    for note in proposal.get("review", []):
+        rows[note["index"]] += " ⚠ " + "、".join(note["reasons"])
+    rows.append(f"已保存 revisionId={result['revisionId']}" if result["applied"] else
+                f"仅预览（已有手工字幕：{'是' if manual else '否'}），审听确认后再 --apply {digest}")
+    emit(result, "\n".join(rows), ns.json)
+
+
 def cmd_analyze(ns: argparse.Namespace) -> None:
     if bool(ns.node) == bool(ns.blob_sha):
         raise StudioFailure("STUDIO_INVALID_INPUT", "provide either --node or --blob-sha")
@@ -1750,6 +2108,72 @@ def cmd_analyze(ns: argparse.Namespace) -> None:
         peaks_ts = ", ".join(f"{t}s" for t in (audio.get("peakTimestampsSec") or [])[:8]) or "无"
         lines.append(f"- 首尾静音: 首 {audio.get('leadingSilenceSec', 0)}s / 尾 {audio.get('trailingSilenceSec', 0)}s | 能量峰值: {peaks_ts}")
     emit(data, "\n".join(lines), ns.json)
+
+
+def cmd_dub(ns: argparse.Namespace) -> None:
+    """Adopt an auditioned line, not the latest output of a possibly rerun node."""
+    pid = ns.project_id
+    expected = _studio_uuid(ns.expected_revision, "--expected-revision")
+    node_id = _studio_uuid(ns.node, "--node")
+    take_id = _studio_uuid(ns.take, "--take")
+    view = call("GET", f"/projects/{pid}")
+    workflow = view.get("workflow") or {}
+    tl = workflow.get("timeline") or {}
+    if tl.get("revisionId") != expected:
+        raise StudioFailure("STUDIO_REVISION_CHANGED", "剪辑版本已改变，请核对时间线后重新选择台词")
+    node = _review_row(workflow.get("nodes"), node_id, pid)
+    if node.get("kind") != "gen_tts" or node.get("activeTakeId") != take_id:
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "请指定已试听的配音节点及其当前 take")
+    sha, _ = _review_source(view, pid, node_id, None)
+    take = _review_row(view.get("takes"), take_id, pid)
+    ms = take.get("durationMs") or (node.get("outputData") or {}).get("durationMs")
+    if not isinstance(ms, (float, int)) or not 100 <= ms <= 600000:
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "配音缺少有效时长，请先分析音频")
+    if not ns.track.strip() or len(ns.track) > 64:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--track 需要 1–64 字符的单句音轨 ID")
+    tracks = tl["audioTracks"]
+    previous = next((t for t in tracks if t["id"] == ns.track), None)
+    if previous:
+        if previous.get("kind") != "voice" or ns.start_sec is not None:
+            raise StudioFailure("STUDIO_INVALID_INPUT", "仅可原位替换 voice 轨，请勿同时指定 --start-sec")
+        line = {**previous}
+        for key in ("inSec", "outSec", "blobSha"):
+            line.pop(key, None)
+    else:
+        if ns.start_sec is None or not 0 <= ns.start_sec < 600:
+            raise StudioFailure("STUDIO_INVALID_INPUT", "新台词需要 --start-sec 0..600；替换请核对 --track")
+        if not tracks and tl.get("audioMode") != "manual" and any(
+                e.get("targetPort") == "audio" and e.get("targetNodeId") == tl.get("composeNodeId")
+                for e in workflow.get("edges", [])):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "合成仍引用自动音轨，先用 timeline set 保留这些音轨，避免换音时丢失")
+        line = {"id": ns.track, "kind": "voice", "startSec": ns.start_sec, "gain": 1}
+    line.update(nodeId=node_id, takeId=take_id, durationSec=ms / 1000, label=node.get("label") or "对白")
+    overlaps = []
+    for track in tracks:
+        if track is previous or track.get("kind") != "voice" or track.get("muted") or track.get("gain", 1) <= 0:
+            continue
+        # An extracted single line can point into a full-length dialogue recording.
+        span = (track.get("outSec") or track["durationSec"]) - (track.get("inSec") or 0)
+        if max(line["startSec"], track["startSec"]) + 0.0005 < min(
+                line["startSec"] + line["durationSec"], track["startSec"] + span):
+            overlaps.append(track["id"])
+    result = {"projectId": pid, "previous": previous, "line": line, "blobSha": sha, "overlaps": overlaps}
+    if ns.preview:
+        emit(result, f"未写入。{line['label']} 从 {line['startSec']}s 起，长 {line['durationSec']}s；重叠对白：{overlaps}", ns.json)
+        return
+    if overlaps and not ns.allow_overlap:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "换音将与其他对白重叠，试听确认后可用 --allow-overlap", overlaps=overlaps)
+    if previous:
+        tracks[tracks.index(previous)] = line
+    else:
+        tracks.append(line)
+    tl.update(audioMode="manual", editSummary="逐句配音 · " + line["label"])
+    data = call("PATCH", f"/projects/{pid}/workflow", {"timeline": tl, "expectedRevisionId": expected})
+    saved = data.get("timeline") or {}
+    if not saved.get("revisionId") or not any(t.get("id") == ns.track and t.get("takeId") == take_id
+                                             for t in saved.get("audioTracks", [])):
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "换音写入未确认，请核对时间线，不要重拍")
+    emit({**result, "timeline": saved}, f"已保存对白：{line['label']}，剪辑版本：{saved['revisionId']}", ns.json)
 
 
 def cmd_timeline(ns: argparse.Namespace) -> None:
@@ -2063,6 +2487,10 @@ def _motion_digest(video: Path, fmt: str) -> str:
 
 def _motion_save(path: Path, job: dict, status: str, **updates) -> None:
     job.update(status=status, updatedAt=int(time.time()), **updates)
+    _save_pending(path, job)
+
+
+def _save_pending(path: Path, job: dict) -> None:
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as fh:
         json.dump(job, fh)
         fh.flush()
@@ -2379,6 +2807,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--budget", type=int)
     p.add_argument("--autonomy", choices=("max", "confirm"))
     p.add_argument("--director-model")
+    p.add_argument("--cast-file", help="Replace project cast from a JSON array (requires --expected-rev)")
     p.add_argument("--expected-rev", type=int)
     p.set_defaults(func=cmd_update)
 
@@ -2444,6 +2873,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--provider")
     p.add_argument("--aspect", default="16:9", choices=("16:9", "9:16", "1:1", "4:3", "3:4"))
     p.add_argument("--ref", action="append", help="Reference image path (repeatable)")
+    p.add_argument("--cast", action="append", help="Project character ID[:stage] to bind (repeatable)")
+    p.add_argument("--resume-only", action="store_true", help="Wait on an interrupted identical shortcut, never submit")
     p.set_defaults(func=cmd_image)
 
     p = subparsers.add_parser("video", parents=[common, wait_opts], help="Generate a video (t2v/i2v/first+end/ref) via Studio DAG")
@@ -2456,6 +2887,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--image", help="First frame image path")
     p.add_argument("--end-frame", help="End frame image path")
     p.add_argument("--ref", action="append", help="Reference image path (repeatable)")
+    p.add_argument("--cast", action="append", help="Project character ID[:stage] to bind (repeatable)")
+    p.add_argument("--resume-only", action="store_true", help="Wait on an interrupted identical shortcut, never submit")
     p.set_defaults(func=cmd_video)
 
     p = subparsers.add_parser(
@@ -2487,7 +2920,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument(
         "--channel",
-        default="gemini",
         choices=("gemini", "openai", "edge", "minimax", "sound"),
         help="Voice channel: minimax | gemini | openai | edge | sound",
     )
@@ -2495,16 +2927,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--voice", help="Voice ID / name (run 'oc-studio voices --query ...' to browse or search)")
     p.add_argument("--style")
     p.add_argument("--speed", type=float)
+    p.add_argument("--cast", action="append", help="Speak this line in the project's ID[:stage] voice; --download to audition")
+    p.add_argument("--resume-only", action="store_true", help="Wait on an interrupted identical shortcut, never submit")
     p.set_defaults(func=cmd_tts)
 
     p = subparsers.add_parser("dialogue", parents=[common, wait_opts], help="Generate Gemini A:/B: dual-speaker dialogue")
     p.add_argument("script", help="Dialogue script with A: and B: lines")
     p.add_argument("--project")
-    p.add_argument("--voice", default="Kore")
-    p.add_argument("--voice2", default="Puck")
+    p.add_argument("--voice")
+    p.add_argument("--voice2")
+    p.add_argument("--cast", action="append", help="Bind two Gemini ID[:stage] voices in A/B order (repeat twice)")
     p.add_argument("--style")
     p.add_argument("--shot")
     p.add_argument("--shared-audio", action="store_true")
+    p.add_argument("--resume-only", action="store_true", help="Wait on an interrupted identical shortcut, never submit")
     p.set_defaults(func=cmd_dialogue)
 
     p = subparsers.add_parser("music", parents=[common, wait_opts], help="Generate AI original music (Flow Music / Lyria)")
@@ -2516,6 +2952,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bpm", type=int)
     p.add_argument("--lyrics")
     p.add_argument("--vocal", action="store_true")
+    p.add_argument("--resume-only", action="store_true", help="Wait on an interrupted identical shortcut, never submit")
     p.set_defaults(func=cmd_music)
 
     p = subparsers.add_parser("music-search", parents=[common], help="Search platform or personal music library")
@@ -2543,6 +2980,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--seconds", type=int, default=5)
     p.add_argument("--channel", choices=("sound",), help="Use OpenAI Sound instead of the default provider")
+    p.add_argument("--resume-only", action="store_true", help="Wait on an interrupted identical shortcut, never submit")
     p.set_defaults(func=cmd_sfx)
 
     p = subparsers.add_parser("ambient", parents=[common, wait_opts], help="Ambient audio (local by default; --channel sound uses a subscription)")
@@ -2550,6 +2988,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--seconds", type=int, default=5)
     p.add_argument("--channel", choices=("sound",), help="Use OpenAI Sound instead of the default provider")
+    p.add_argument("--resume-only", action="store_true", help="Wait on an interrupted identical shortcut, never submit")
     p.set_defaults(func=cmd_ambient)
 
     p = subparsers.add_parser("voice-create", parents=[common], help="Design or clone a MiniMax custom voice")
@@ -2604,6 +3043,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name")
     p.set_defaults(func=cmd_upload)
 
+    p = subparsers.add_parser("master", parents=[common], help="Import an editable cut and its uploaded MP4 master atomically")
+    p.add_argument("project_id")
+    p.add_argument("--timeline-file", required=True, help="Timeline JSON (clips/audioTracks: nodeId + optional takeId, or assetId)")
+    p.add_argument("--master-asset", required=True, help="Project upload UUID of the MP4 master")
+    p.add_argument("--preview-asset", help="Project upload UUID of the MP4 preview")
+    p.add_argument("--expected-revision", help="Current timeline revision UUID (required after the first edit)")
+    p.add_argument("--pin", action="store_true", help="Also set this master as final delivery")
+    p.add_argument("--previous-take", help="Existing pinned take UUID when explicitly replacing it with --pin")
+    p.set_defaults(func=cmd_master)
+
     p = subparsers.add_parser("review-input", parents=[common], help="Prepare one verified project file for review (no inference)")
     p.add_argument("project_id")
     selection = p.add_mutually_exclusive_group(required=True)
@@ -2614,6 +3063,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = subparsers.add_parser("review-copy", parents=[common], help="Prepare a byte-bounded local review video (no provider calls)")
     p.add_argument("file", help="MP4, MOV or WebM source; keep the original for delivery")
     p.set_defaults(func=cmd_review_copy)
+
+    p = subparsers.add_parser("align", parents=[common], help="预览剧本、人声和 STT 对齐结果；仅显式 --apply 才保存")
+    p.add_argument("project_id")
+    p.add_argument("--script-file", required=True, help="UTF-8，每行 角色：台词")
+    p.add_argument("--stt-asset", required=True, help="本项目 stt 的识别字幕 assetId")
+    p.add_argument("--offset-sec", type=float, default=0, help="原声在成片时间轴的开始秒数，仅适用于连续不变速的原声")
+    p.add_argument("--apply", metavar="PREVIEW_ID", help="复核整轨后，使用预览返回的 previewId 保存")
+    p.add_argument("--replace-manual", action="store_true", help="明确允许替换本版手工字幕文字和时间；保留样式")
+    p.set_defaults(func=cmd_align)
 
     p = subparsers.add_parser("analyze", parents=[common], help="Analyze media probe info & audio envelope trim points (0 credits)")
     p.add_argument("project_id")
@@ -2638,6 +3096,16 @@ def build_parser() -> argparse.ArgumentParser:
     ptl.add_argument("--revision", required=True, help="Revision UUID to restore")
     ptl.add_argument("--expected-revision", required=True, help="Current revision UUID from timeline get")
     ptl.set_defaults(func=cmd_timeline)
+    ptl = tl_sub.add_parser("dub", parents=[common], help="Adopt an auditioned TTS line without regenerating the video")
+    ptl.add_argument("project_id")
+    ptl.add_argument("--track", required=True, help="ID of the existing single-line voice track, or a new ID")
+    ptl.add_argument("--node", required=True, help="Auditioned gen_tts node UUID")
+    ptl.add_argument("--take", required=True, help="Take UUID actually auditioned")
+    ptl.add_argument("--expected-revision", required=True, help="Current revision UUID from timeline get")
+    ptl.add_argument("--start-sec", type=float, help="Required for new lines only")
+    ptl.add_argument("--preview", action="store_true", help="Show old/new placement and overlaps without saving")
+    ptl.add_argument("--allow-overlap", action="store_true", help="Allow intentional overlaps with voice tracks")
+    ptl.set_defaults(func=cmd_dub)
 
     p_mo = subparsers.add_parser("motion", parents=[common], help="Apache-2.0 HyperFrames motion graphics workflow (preflight/scaffold/check/render/status/resume)")
     mo_sub = p_mo.add_subparsers(dest="motion_action", required=True)

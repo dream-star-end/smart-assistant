@@ -5,6 +5,7 @@
  * so there is zero runtime circular dependency.
  */
 
+import { readAudioMix } from './audioMix.js'
 import type { TimelineAudioTrack, TimelineClip, WorkflowTimeline } from '../workflow/types.js'
 
 export interface OtioRationalTime {
@@ -233,6 +234,7 @@ function buildAudioTracks(
             ...(item.nodeId ? { nodeId: item.nodeId } : {}),
             ...(item.takeId ? { takeId: item.takeId } : {}),
             gain: item.gain,
+            ...readAudioMix(item),
             ...(item.ducking !== undefined ? { ducking: item.ducking } : {}),
             ...(item.muted !== undefined ? { muted: item.muted } : {}),
             ...(item.fadeInSec !== undefined ? { fadeInSec: item.fadeInSec } : {}),

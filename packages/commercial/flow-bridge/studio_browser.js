@@ -266,11 +266,19 @@ async function studioBrowser(page, j) {
       check(await radio(aspect).isChecked({ timeout: 2500 }))
     } else {
       const ratio = button(/^(宽高比|Aspect ratio)/i)
-      if (!verify && !(await ratio.innerText({ timeout: 2500 })).includes(aspect)) {
+      // Flow uses a radio menu in the new image editor. The legacy menu
+      // remains available in some workspaces. Never accept 21:10 for 1:1.
+      check(['16:9', '9:16', '1:1', '4:3', '3:4'].includes(aspect))
+      const target = new RegExp('(?:^|[^0-9:])' + aspect + '(?![0-9:])')
+      const matches = async () => target.test(await ratio.innerText({ timeout: 2500 }))
+      if (!verify && !await matches()) {
         await click(ratio)
-        await click(page.getByRole('menuitem', { name: new RegExp(aspect) }))
+        const item = page.getByRole('menuitemradio', { name: target })
+          .or(page.getByRole('menuitem', { name: target }))
+        await click(item) // strict: no guessing when multiple options match
+        await ratio.filter({ hasText: target }).waitFor({ state: 'visible', timeout: 2500 })
       }
-      check((await ratio.innerText({ timeout: 2500 })).includes(aspect))
+      check(await matches())
     }
     stage = 'quantity'
     if (!verify) await choose(quantity)

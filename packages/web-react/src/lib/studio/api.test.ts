@@ -72,6 +72,19 @@ describe('studioApi.uploadAsset (OCV5-593 FE-2c)', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
+  test('project MP4 uploads allow a 42 MiB master but not 129 MiB', async () => {
+    const fetchSpy = vi.fn(async () => new Response('{"asset":{"id":"film"}}', { status: 201 }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const upload = (megabytes: number) => {
+      const f = new File(['v'], 'film.mp4', { type: 'video/mp4' })
+      Object.defineProperty(f, 'size', { value: megabytes * 1024 * 1024 })
+      return studioApi.uploadAsset(auth, 'p', f, ['video/mp4'])
+    }
+    await expect(upload(42)).resolves.toEqual({ id: 'film' })
+    await expect(upload(129)).rejects.toMatchObject({ code: 'STUDIO_UPLOAD_TOO_LARGE' })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
   test('sends the bytes with their own content type and an encoded file name', async () => {
     const fetchSpy = vi.fn(
       async () => new Response(JSON.stringify({ asset: { id: 'u1' } }), { status: 201 }),

@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../http/util.js'
+import { checkCastAssets, parseCast, type StudioCast } from './cast.js'
 import { FINAL_TAKE_CHECK, filmCandidate, postFilmNotice } from './filmNotice.js'
 import { MEDIA_SELECTION_KEYS } from './providers/types.js'
 import { cancelQueuedStudioTasks } from './queue.js'
@@ -150,6 +151,7 @@ const SETTING_KEYS = ['directorModel', 'directorSessionId', ...MEDIA_SELECTION_K
 type MediaSelectionPatch = Partial<Record<(typeof MEDIA_SELECTION_KEYS)[number], string | null>>
 
 export interface ProjectPatch extends MediaSelectionPatch {
+  cast?: StudioCast
   finishMode?: 'auto' | 'titles' | 'plain'
   title?: string
   brief?: string
@@ -166,6 +168,7 @@ export interface ProjectPatch extends MediaSelectionPatch {
 function validatePatch(input: Record<string, unknown>): ProjectPatch {
   const out: ProjectPatch = {}
   const bad = (field: string) => new HttpError(400, 'BAD_REQUEST', `invalid ${field}`)
+  if (input.cast !== undefined) out.cast = parseCast(input.cast)
   if (input.finishMode !== undefined) {
     const mode = input.finishMode
     if (mode !== 'auto' && mode !== 'titles' && mode !== 'plain') throw bad('finishMode')
@@ -224,6 +227,7 @@ function settingsToSet(patch: ProjectPatch) {
   return JSON.stringify({
     ...Object.fromEntries(keys.map((key) => [key, patch[key]])),
     finishMode: patch.finishMode,
+    cast: patch.cast,
   })
 }
 
@@ -317,6 +321,7 @@ export class StudioStore {
       if (Number(live.rows[0]!.n) >= STUDIO_MAX_LIVE_PROJECTS)
         throw new HttpError(409, 'STUDIO_PROJECT_LIMIT', 'too many studio projects')
       const id = randomUUID()
+      if (patch.cast) await checkCastAssets(client, id, userId, patch.cast)
       const row = await client.query<ProjectRow>(
         PROJECT_SQL.create,
         [
@@ -404,6 +409,8 @@ export class StudioStore {
                 CASE WHEN owner_kind = 'final'
                      THEN jsonb_build_object('variant', COALESCE(meta->'variant', inputs->'variant'),
                                              'variantKey', meta->'variantKey',
+                                             'masterAssetId', meta->'masterAssetId', 'previewAssetId', meta->'previewAssetId',
+                                             'previewSha', meta->'previewSha',
                                              'exportId',inputs->'exportId',
                                              'finish',meta->'finish','credits', meta->'credits', 'srtSha', meta->'srtSha',
                                              'finalAvReview', meta->'finalAvReview', 'qa', meta->'qa',
@@ -469,6 +476,7 @@ export class StudioStore {
       if (!row) throw notFound()
       if (row.rev !== expectedRev)
         throw new HttpError(409, 'STUDIO_REV_CONFLICT', 'project changed')
+      if (patch.cast) await checkCastAssets(client, id, userId, patch.cast)
       const shaping =
         patch.finishMode !== undefined ||
         patch.brief !== undefined ||

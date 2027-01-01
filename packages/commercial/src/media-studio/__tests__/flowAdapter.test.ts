@@ -1066,6 +1066,9 @@ it('OCV5-1681: pooled preflight exposes only known quote reasons, without retrie
     ['QUOTE_OVER_CAP', 'FLOW_POOL_QUOTE_OVER_CAP', '超过'],
     ['QUOTE_CHANGED', 'FLOW_POOL_QUOTE_CHANGED', '发生变化'],
     ['RESUME_TIMEOUT', 'FLOW_POOL_RESUME_TIMEOUT', '启动或恢复超时'],
+    ['CHECK_ASPECT', 'FLOW_POOL_CHECK_ASPECT', '核对画幅'],
+    ['CHECK_FRAME_BINDING', 'FLOW_POOL_CHECK_FRAME_BINDING', '首尾帧绑定'],
+    ['CHECK_ASPECT: private', 'FLOW_POOL_PREFLIGHT', '提交前检查'],
     ['QUOTE_CHANGED: private', 'FLOW_POOL_PREFLIGHT', '提交前检查'],
   ] as const) {
     const ctx = { ...context, execRequestId: randomUUID(), maxCostCredits: 600n }

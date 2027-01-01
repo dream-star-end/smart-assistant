@@ -1,4 +1,4 @@
-/** Bounded browser uploads: common byte and blob policy, distinct metadata and ownership checks. */
+/** Bounded browser and container uploads: common byte and blob policy, distinct metadata and ownership checks. */
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { sendJson } from '../http/primitives.js'
@@ -8,7 +8,7 @@ import { type StudioRequest, isHttpDisconnected, notFound } from './httpContext.
 import { audioDurationMs } from './music/audioLength.js'
 import { STUDIO_UPLOAD_MAX_BYTES } from './studioCapabilities.js'
 
-const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
+export const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
   'video/mp4': (b) =>
     b.length >= 16 &&
     b.toString('ascii', 4, 8) === 'ftyp' &&
@@ -27,23 +27,60 @@ const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
 }
 const MUSIC_AUDIO_TYPES = new Set(['audio/mpeg', 'audio/wav'])
 
-async function readUpload(req: IncomingMessage): Promise<Buffer> {
+const VIDEO_UPLOAD_MAX_BYTES = 128 * 1024 * 1024
+
+function declaredSize(req: IncomingMessage, limit: number) {
   const declared = Number(req.headers['content-length'])
   if (!Number.isSafeInteger(declared) || declared <= 0)
     throw new HttpError(411, 'LENGTH_REQUIRED', 'Content-Length is required')
-  if (declared > STUDIO_UPLOAD_MAX_BYTES)
-    throw new HttpError(413, 'STUDIO_UPLOAD_TOO_LARGE', 'upload exceeds 25 MB')
-  const chunks: Buffer[] = []
+  if (declared > limit)
+    throw new HttpError(413, 'STUDIO_UPLOAD_TOO_LARGE', `upload exceeds ${limit / 1024 / 1024} MB`)
+  return declared
+}
+
+async function* exactBody(req: IncomingMessage, declared: number) {
   let total = 0
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     total += buf.length
     if (total > declared) throw new HttpError(400, 'BAD_REQUEST', 'body longer than Content-Length')
-    chunks.push(buf)
+    yield buf
   }
   if (total !== declared)
     throw new HttpError(400, 'BAD_REQUEST', 'body shorter than Content-Length')
+}
+
+async function readUpload(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  for await (const buf of exactBody(req, declaredSize(req, STUDIO_UPLOAD_MAX_BYTES))) chunks.push(buf)
   return Buffer.concat(chunks)
+}
+
+// The blob store reserves the exact Content-Length before consuming the first
+// chunk. Never materialize a video in the gateway, even if its header is split.
+export function projectVideo(req: IncomingMessage, mime: string) {
+  if (mime !== 'video/mp4' && mime !== 'video/webm') return
+  const maxBytes = declaredSize(req, VIDEO_UPLOAD_MAX_BYTES)
+  async function* checked() {
+    const head = Buffer.alloc(Math.min(128, maxBytes))
+    let offset = 0
+    let valid = false
+    for await (const buf of exactBody(req, maxBytes)) {
+      if (offset === head.length) {
+        if (valid) yield buf
+        continue
+      }
+      const copied = buf.copy(head, offset)
+      offset += copied
+      if (offset === head.length && UPLOAD_TYPES[mime]!(head)) {
+        valid = true
+        yield head
+        if (buf.length > copied) yield buf.subarray(copied)
+      }
+    }
+    if (!valid) throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'content does not match its type')
+  }
+  return { maxBytes, source: checked() }
 }
 
 function mapStoreError(err: unknown): never {
@@ -86,8 +123,12 @@ function putUpload({ studio, user }: StudioRequest, mime: string, source: Buffer
     .catch(mapStoreError)
 }
 
+type UploadRequest = Pick<StudioRequest, 'req' | 'res' | 'studio' | 'tracker'> & {
+  user: Pick<StudioRequest['user'], 'id'>
+}
+
 async function discardUpload(
-  { studio, user }: StudioRequest,
+  { studio, user }: UploadRequest,
   id: string,
   err: unknown,
 ): Promise<never> {
@@ -152,7 +193,7 @@ export async function uploadMusic(ctx: StudioRequest): Promise<void> {
   }
 }
 
-export async function uploadProjectAsset(ctx: StudioRequest, projectId: string): Promise<void> {
+export async function uploadProjectAsset(ctx: UploadRequest, projectId: string): Promise<void> {
   const {
     req,
     res,
@@ -160,19 +201,23 @@ export async function uploadProjectAsset(ctx: StudioRequest, projectId: string):
     tracker,
     user: { id: uid },
   } = ctx
-  const mime = uploadMime(req)
-  const sniff = UPLOAD_TYPES[mime]
-  if (!sniff) throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'unsupported upload type')
   if (!(await studio.store.projectOwned(uid, projectId))) throw notFound()
+  const mime = uploadMime(req)
+  const sniff = Object.hasOwn(UPLOAD_TYPES, mime) && UPLOAD_TYPES[mime]
+  if (!sniff) throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'unsupported upload type')
   if (isHttpDisconnected(req, res)) return
   const release = tracker.begin('studio', res)
   try {
-    const data = await readUpload(req)
-    if (!sniff(data))
+    const video = projectVideo(req, mime)
+    const source = video?.source ?? (await readUpload(req))
+    if (Buffer.isBuffer(source) && !sniff(source))
       throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'content does not match its type')
     const name = uploadName(req)
     const assetId = randomUUID()
-    const stored = await putUpload(ctx, mime, data, assetId)
+    const stored = await studio.blobs.put({
+      userId: BigInt(uid), mime, source, maxBytes: Number(req.headers['content-length']),
+      ref: { kind: 'upload', id: assetId },
+    }).catch(mapStoreError)
     try {
       const asset = await studio.store.addUploadAsset(uid, projectId, {
         assetId,

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
+import { MAX_MIX_POINTS, readAudioMix } from '../compose/audioMix.js'
 import { HttpError } from '../../http/util.js'
 import type { WorkflowGraphView, WorkflowNode, WorkflowTimeline } from './types.js'
 
@@ -41,6 +42,16 @@ export function validateCutShape(timeline: WorkflowTimeline) {
       if (item.id) ids.add(item.id)
     }
   }
+  let count = 0
+  for (const [i, track] of timeline.audioTracks.entries()) {
+    try {
+      count += readAudioMix(track).gainKeyframes?.length ?? 0
+    } catch (err) {
+      throw new HttpError(400, 'INVALID_PATCH', `第 ${i + 1} 条音轨：${err instanceof Error ? err.message : '混音参数无效'}`)
+    }
+  }
+  if (count > MAX_MIX_POINTS)
+    throw new HttpError(400, 'STUDIO_CUT_CAPACITY', `音量关键帧总数不能超过 ${MAX_MIX_POINTS} 个`)
 }
 
 export async function readCutHistory(

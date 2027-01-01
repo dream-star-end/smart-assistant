@@ -24,6 +24,7 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 
 | 专题手册 | 何时必读 | 核心内容 |
 |---|---|---|
+| `references/audio-mix.md` | 单独取视频原声、跨镜环境音、对白闪避和关键帧 | 限定参数音效链与自动化混音 |
 | `references/editing-craft.md` | 去首尾废帧、混排硬切/溶叠、调 J/L-cut、卡音乐鼓点、混入原片环境音 | 开源审片剪辑方法论、4 类废帧裁剪值、J/L-cut 参数、0.04s–0.08s 防爆音微淡入淡出、`keepVideoAudio` 混音金字塔 |
 | `references/hyperframes-motion.md` | 制作片头章节卡、科普术语批注卡、高亮金句字幕卡、核心指标数据卡 | 自定义工程、预览、排队恢复与入轨 |
 | `references/timeline-and-qa.md` | 编写 `timeline set` JSON、解读 `analyze` 输出、执行交付前多点抽帧质检 | `WorkflowTimeline` 完整字段契约、`oc-studio` 精剪命令模板、5 采样点抽帧视觉 QA 验收清单 |
@@ -76,6 +77,8 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 2. `oc-studio workflow run <pid> --mode single --node <合成UUID> --expected-revision <刚保存的版本UUID> --operation-id <本次UUID> --wait --download --json`。无版本才省略版本参数，勿与 `dirty` 混用。超时保留原参数加 `--receipt-only`，不重交。
 
 ### Step 5：原生视听验收与抽帧精查交付
+
+短剧按 `references/timeline-and-qa.md` §4.4 核对跨镜人物、年龄、场景、轴线、台词、情绪和口型。仅记实看/实听证据，按本版时间定位、对照并局部返修。角色声线、剧本字幕对齐、外部成片回写见 `media-studio` 的 `references/cast.md`、`references/align.md`、`references/master.md`。
 
 成片落盘后、回复用户前，针对**实际交付版本**再按 Step 1 进行波形与音画复审，不能复用粗剪的结果。按时间码标明问题、证据和最小修复范围，获准后只修涉及的轨道/镜头，再核接缝及未改区域。复审受限时保留成片，说明实际检查的时段、依据和未查项，不得冒称通过或重做已成功的生成：
 - **画面连续性与包装安全区**：片头起幅/标题卡无黑帧与中文乱码、硬切/溶叠接缝无重复帧顿挫、跨镜 `grade` 影调统一、动态包装卡与烧录短句字幕无叠字遮挡、片尾收束无尾帧畸变；

@@ -310,7 +310,7 @@ function createMemoryWorkflowDb(initial?: {
       if (t?.blob_sha && blobs.has(t.blob_sha) && t.project_id === pid && project.user_id === uid &&
         t.owner_id === cut && t.owner_kind === 'final' && t.status === 'succeeded' &&
         t.meta.revisionId === revision && !t.meta.detached) {
-        return { rows: [{ version: t.version, blob_sha: t.blob_sha, srt_sha: t.meta.srtSha }], rowCount: 1 }
+        return { rows: [{ version: t.version, blob_sha: t.blob_sha, preview_sha: t.meta.previewSha, srt_sha: t.meta.srtSha }], rowCount: 1 }
       }
       return { rows: [], rowCount: 0 }
     }
@@ -5342,6 +5342,76 @@ describe('Studio film editing and execution boundaries', () => {
     }, undefined, 'agent')
     assert.deepEqual(restored.timeline.captionTrack, captionTrack)
     assert.equal(restored.timeline.editedBy, 'agent')
+  })
+
+  it('imports a master and preview on a new editable branch with project-owned sources, once per revision', async () => {
+    const db = createMemoryWorkflowDb()
+    db.project.brief = ''
+    const master = { id: P1_ID, blob_sha: 'a'.repeat(64), mime: 'video/mp4', name: 'master' }
+    const preview = { id: IMGA_ID, blob_sha: 'b'.repeat(64), mime: 'video/mp4', name: 'preview' }
+    const video = { id: VID1_ID, blob_sha: 'c'.repeat(64), mime: 'video/mp4', name: 'shot' }
+    const audio = { id: IMGB_ID, blob_sha: 'd'.repeat(64), mime: 'audio/wav', name: 'mix' }
+    const owned = [master, preview, video, audio]
+    const client = await db.pool.connect()
+    const query = async (sql: string, params: unknown[] = []) => {
+      if (sql.startsWith('SELECT a.id, a.name,')) {
+        assert.deepEqual(params.slice(0, 2), [PROJECT_ID, USER_ID])
+        assert.match(sql, /a.project_id=\$1 AND a.user_id=\$2/)
+        assert.match(sql, /ref_kind='upload'/)
+        return { rows: owned.filter(a => (params[2] as string[]).includes(a.id)) }
+      }
+      if (sql.startsWith('INSERT INTO studio_takes(')) {
+        const [id, pid, owner, blob, meta] = params.map(String)
+        db.takes.set(id!, { id: id!, project_id: pid!, owner_id: owner!, owner_kind: 'final',
+          version: 1, provider: 'upload', model: 'external-master', op: 'import.master', status: 'succeeded',
+          blob_sha: blob!, cost_credits: '0', provider_ref: null, qa: null, meta: JSON.parse(meta!),
+          error_code: null, created_at: new Date() })
+        return { rowCount: 1 }
+      }
+      if (sql.startsWith('INSERT INTO studio_blob_refs')) {
+        assert.deepEqual(params[2], [master.blob_sha, preview.blob_sha])
+        assert.equal(params[0], USER_ID)
+        for (const sha of params[2] as string[]) db.blobs.set(sha, { sha, bytes: Buffer.from('x'), mime: 'video/mp4' })
+        return { rowCount: 2 }
+      }
+      if (sql.includes("progress_label='已导入母版'")) {
+        const row = db.nodes.get(String(params[0]))!
+        assert.equal(row.status, 'idle')
+        assert.equal(row.kind, 'compose_cut')
+        row.status = 'succeeded'
+        row.active_take_id = String(params[2])
+        row.output_data = JSON.parse(String(params[3]))
+        return { rowCount: 1 }
+      }
+      return client.query(sql, params)
+    }
+    const pool = { connect: async () => ({ query, release() {} }) } as unknown as Pool
+    const store = new StudioWorkflowStore(pool)
+    const clip = { assetId: video.id, id: 'a', inSec: 0, outSec: 2, durationSec: 4, label: 'shot' }
+    const track = { assetId: audio.id, id: 'm', kind: 'voice' as const, startSec: 0, durationSec: 4, gain: 1, label: 'mix' }
+    const captionTrack = { cues: [{ startSec: 1, endSec: 3, text: '回来啦。' }] }
+    const input = { importMaster: { masterAssetId: master.id, previewAssetId: preview.id, pinPreviousTakeId: null },
+      expectedRevisionId: null, timeline: { clips: [clip, { ...clip, id: 'b', inSec: 2, outSec: 4 }],
+      audioTracks: [track], captionTrack, subtitles: 'burn' as const, resolution: 'vertical' as const } }
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, { ...input, expectedRevisionId: undefined }), { code: 'INVALID_PATCH' })
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, { ...input, importMaster: { masterAssetId: CMP_ID } }), { code: 'INVALID_PATCH' })
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, { ...input, importMaster: { masterAssetId: audio.id } }), { code: 'INVALID_PATCH' })
+    assert.equal(db.takes.size, 0)
+    const saved = await store.patchGraph(USER_ID, PROJECT_ID, input, undefined, 'agent')
+    assert.equal(saved.nodes.length, 3)
+    assert.equal(saved.edges.length, 2)
+    assert.equal(saved.timeline.clips[0]?.nodeId, saved.timeline.clips[1]?.nodeId)
+    assert.equal(saved.timeline.clips[1]?.inSec, 2)
+    assert.equal(saved.timeline.audioTracks.length, 1)
+    assert.deepEqual(saved.timeline.captionTrack, captionTrack)
+    assert.equal(saved.finalDelivery?.previewSha, preview.blob_sha)
+    assert.equal(saved.finalDelivery?.blobSha, master.blob_sha)
+    assert.equal(saved.finalDelivery?.revisionId, saved.timeline.revisionId)
+    assert.equal(saved.finalDelivery?.composeNodeId, saved.timeline.composeNodeId)
+    assert.equal(db.project.status, 'done')
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, input), { code: 'STUDIO_REVISION_CHANGED' })
+    assert.equal(db.takes.size, 1)
+    assert.equal(db.tasks.size, 0)
   })
 
   it('pins a verified final take independently of future edits, not a stale, detached or unrelated file', async () => {

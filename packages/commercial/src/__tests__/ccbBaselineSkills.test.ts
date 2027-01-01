@@ -490,7 +490,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
     assert.match(dockerfile, /pytest==9\.2\.0/)
   })
 
-  it('locks OCV5-1597/OCV5-1601/OCV5-1604 media-studio SKILL.md progressive navigation, size budget, quality-first Omni-primary & audio/compose guidance, and 4 reference handbooks', () => {
+  it('locks OCV5-1597/OCV5-1601/OCV5-1604 media-studio SKILL.md progressive navigation, size budget, quality-first Omni-primary & audio/compose guidance, and reference handbooks', () => {
     assert.ok(
       (V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('media-studio'),
       'V3_CCB_BASELINE_SKILL_NAMES must include media-studio',
@@ -521,6 +521,9 @@ describe('ccb-baseline skills ↔ manifest', () => {
       'models-video.md',
       'models-audio-music.md',
       'workflows-and-director.md',
+      'align.md',
+      'cast.md',
+      'master.md',
     ] as const
     for (const refName of refFiles) {
       assert.ok(
@@ -610,7 +613,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
     }
   })
 
-  it('locks OCV5-1606 media-studio-editing SKILL.md size, 3 craft/motion/timeline references, Apache 2.0 HyperFrames boundary, and zero scanner flags', () => {
+  it('locks OCV5-1606 media-studio-editing SKILL.md size, craft/motion/timeline and audio references, Apache 2.0 HyperFrames boundary, and zero scanner flags', () => {
     assert.ok(
       (V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('media-studio-editing'),
       'V3_CCB_BASELINE_SKILL_NAMES must include media-studio-editing',
@@ -665,6 +668,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
 
     const refFiles = [
       'editing-craft.md',
+      'audio-mix.md',
       'hyperframes-motion.md',
       'timeline-and-qa.md',
     ] as const

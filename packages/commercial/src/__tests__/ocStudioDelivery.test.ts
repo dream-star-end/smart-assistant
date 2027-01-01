@@ -46,7 +46,8 @@ async function harness(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'oc-studio-delivery-'))
   const state = {
     views: [] as unknown[], run: run as unknown, exportReply: {} as unknown, downloads: [] as string[], writes: [] as string[],
-    configs: [] as Record<string, unknown>[], polls: 0,
+    configs: [] as Record<string, unknown>[], polls: 0, shortcutId: '', submitted: '', transient: 0,
+    lostAck: false, missing: false,
   }
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -64,15 +65,29 @@ async function harness(t: TestContext) {
     if (path === '/projects/p/export') {
       const input = JSON.parse(Buffer.concat(chunks).toString())
       body = input.deliveryReceiptVersion === 1 ? state.exportReply : { queued: true }
-    } else if (path === '/projects/p/workflow/run') body = state.run
+    } else if (path === '/projects/p/creative') {
+      body = { assetId: 'a' }
+    } else if (path === '/projects/p/workflow/receipt' || path === '/projects/p/workflow/run') {
+      if (path.endsWith('receipt')) {
+        assert.equal(Buffer.concat(chunks).toString(), state.submitted)
+        if (state.missing) { res.writeHead(404).end(); return }
+      } else {
+        state.submitted = Buffer.concat(chunks).toString()
+        if (state.lostAck) { res.destroy(); return }
+      }
+      body = state.shortcutId ? { ...run, orderedNodeIds: [state.shortcutId], queuedNodeIds: [state.shortcutId] } : state.run
+    }
     else if (path === '/projects/p') {
       ++state.polls
+      if (state.transient > 0) { --state.transient; res.writeHead(503).end(); return }
       body = state.views.length > 1 ? state.views.shift() : state.views[0]
+      if (state.shortcutId && body) body = JSON.parse(JSON.stringify(body).replaceAll('"B"', JSON.stringify(state.shortcutId)))
     } else if (path === '/status') {
       body = { enabled: true, providers: { kinds: [{ kind: 'video', providers: [{ id: 'flow-video', state: 'ready', models }] }] } }
     } else if (path === '/projects/p/workflow' && req.method === 'PATCH') {
       const patch = JSON.parse(Buffer.concat(chunks).toString())
       state.configs.push(patch.upsertNodes.at(-1).config)
+      state.shortcutId = patch.upsertNodes.at(-1).id
       body = {}
     }
     res.writeHead(body ? 200 : 404, { 'Content-Type': 'application/json' }).end(JSON.stringify(body ?? {}))
@@ -283,4 +298,54 @@ test('delivery: exact cached export keeps the requested revision and compose ide
   const done = await request()
   assert.equal(done.code, 0, JSON.stringify(done.json))
   assert.deepEqual(state.downloads, [sha('current')])
+})
+
+test('shortcut: crash-safe recovery reattaches to the original operation after timeout or lost acknowledgement', async t => {
+  for (const lost of [false, true]) {
+    const {state, invoke, dir} = await harness(t)
+    const args = ['image', 'private description', '--project', 'p', '--download']
+    state.lostAck = lost
+    state.views = [view('running')]
+    const first = await invoke(...args, '--timeout', '0')
+    assert.equal(first.json.code, lost ? 'STUDIO_MASTER_UNAVAILABLE' : 'STUDIO_WAIT_TIMEOUT')
+    assert.ok(first.json.continuation)
+    const root = join(dir, '.openclaude', 'studio-pending')
+    const file = (await readdir(root)).find(f => f.endsWith('.json'))!
+    const intent = await readFile(join(root, file), 'utf8')
+    assert.doesNotMatch(intent, /private description|Bearer/)
+    assert.ok(JSON.parse(intent).request.operationId)
+    state.missing = true
+    assert.equal((await invoke(...args)).code, 1)
+    state.missing = false
+    state.views = [view('succeeded', 'old', 'other-task')]
+    assert.equal((await invoke(...args)).json.code, 'STUDIO_RESULT_UNCONFIRMED')
+    state.views = [view('succeeded')]
+    state.transient = 1
+    const recovered = await invoke(...args, '--resume-only')
+    assert.equal(recovered.code, 0, JSON.stringify(recovered.json))
+    assert.equal(recovered.json.resumed, true)
+    assert.deepEqual(state.downloads, [sha('current')])
+    assert.equal(state.configs.length, 1)
+    assert.equal(state.writes.filter(p => p.endsWith('/run')).length, 1)
+    assert.ok(!(await readdir(root)).some(f => f.endsWith('.json')))
+    assert.equal((await invoke(...args, '--resume-only')).json.code, 'STUDIO_RECEIPT_MISSING')
+    assert.equal(state.writes.filter(p => p.endsWith('/run')).length, 1)
+  }
+})
+
+test('dialogue: excessive style fails before writes and an interrupted wait reuses the same asset', async t => {
+  const {state, invoke} = await harness(t)
+  const args = ['dialogue', 'A: 开门\nB: 来啦', '--project', 'p', '--wait', '--shared-audio']
+  const invalid = await invoke(...args, '--style', 'x'.repeat(121))
+  assert.equal(invalid.json.field, 'style')
+  assert.equal(invalid.json.limit, 120)
+  assert.equal(invalid.json.actual, 121)
+  assert.deepEqual(state.writes, [])
+  state.views = [{ assets: [{id:'a',meta:{status:'running'}}] }]
+  assert.equal((await invoke(...args, '--timeout', '0')).json.code, 'STUDIO_WAIT_TIMEOUT')
+  state.views = [{ assets: [{id:'a',meta:{status:'succeeded'}, blobSha:sha('current')}] }]
+  const result = await invoke(...args)
+  assert.equal(result.json.resumed, true)
+  assert.equal(result.json.blobSha, sha('current'))
+  assert.deepEqual(state.writes, ['/projects/p/creative'])
 })

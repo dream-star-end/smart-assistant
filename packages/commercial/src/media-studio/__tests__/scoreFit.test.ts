@@ -149,3 +149,52 @@ test('FFmpeg: decoded short source loops through the cut, fades, ducks and recov
   assert.ok(magnitude(manual, 1.14) < magnitude(manual, 0.6) / 5)
   assert.equal(magnitude(manual, 4), 0)
 })
+
+test('FFmpeg: source trim precedes gain automation; only dialogue ducks both ambience and score', () => {
+  const [program, ...prefix] = mixRenderer()
+  const spec: ComposeSpec = {
+    ...cut,
+    voice: [
+      { file: 'v.wav', startSec: 2, effects: [
+        { type: 'highpass', hz: 160 }, { type: 'lowpass', hz: 3600 },
+        { type: 'compressor', thresholdDb: -14, ratio: 2 },
+      ] },
+      { file: 'rain.wav', bed: true, inSec: 1, outSec: 6.5, startSec: 0.5, duckDb: 15,
+        duck: { attackMs: 8, releaseMs: 120 }, gainKeyframes: [
+          { atSec: 0, gainDb: -20 }, { atSec: 0.6, gainDb: -20 },
+          { atSec: 1, gainDb: 0 }, { atSec: 4, gainDb: 0 },
+        ] },
+    ],
+    music: { file: 'score.wav', duckDb: 12, fadeInSec: 0, fadeOutSec: 0 },
+  }
+  const { argv } = buildCommand({ op: 'compose', spec })
+  const inputs = [
+    'color=blue:size=128x72:rate=24:duration=3.25',
+    'color=black:size=128x72:rate=24:duration=3.25',
+    'sine=frequency=960:duration=1:sample_rate=32000,volume=3',
+    'sine=frequency=600:duration=7:sample_rate=44100',
+    'sine=frequency=400:duration=7:sample_rate=48000',
+  ]
+  const result = spawnSync(program, [
+    ...prefix, '-nostdin', '-loglevel', 'error', '-filter_complex_threads', '2',
+    ...inputs.flatMap(source => ['-f', 'lavfi', '-i', source]),
+    '-filter_complex', argv[argv.indexOf('-filter_complex') + 1]!,
+    '-map', '[vcat]', '-f', 'null', '-', '-map', '[aout]', '-ac', '1', '-ar', '8000', '-f', 's16le', '-',
+  ], { timeout: 15000 })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr.toString())
+  const pcm = result.stdout
+  assert.equal(pcm.length, 6 * 8000 * 2)
+  const bed = magnitude(pcm, 1.7, 600)
+  assert.ok(bed > 100)
+  assert.ok(magnitude(pcm, 0.2, 600) < bed * 0.01)
+  assert.ok(magnitude(pcm, 0.8, 600) < bed * 0.16)
+  assert.ok(magnitude(pcm, 1.3, 600) > bed * 0.18 && magnitude(pcm, 1.3, 600) < bed * 0.55)
+  assert.ok(magnitude(pcm, 2.5, 960) > 100)
+  for (const hz of [400, 600]) {
+    const pre = magnitude(pcm, 1.7, hz)
+    assert.ok(magnitude(pcm, 2.5, hz) < pre * 0.45)
+    assert.ok(magnitude(pcm, 4.4, hz) > pre * 0.72)
+  }
+  assert.ok(magnitude(pcm, 1.7) > magnitude(pcm, 0.2) * 0.8, 'ambience cannot key music')
+})

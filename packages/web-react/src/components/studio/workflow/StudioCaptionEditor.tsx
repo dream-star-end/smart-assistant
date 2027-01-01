@@ -277,7 +277,8 @@ export const StudioCaptionEditor = memo(function StudioCaptionEditor({
                     {cues.map((c, i) => (
                       // biome-ignore lint/suspicious/noArrayIndexKey: stateless option for the Nth position, not an editable row
                       <option key={i} value={i}>
-                        {i + 1} · {c.text.slice(0, 30) || '待填写'}
+                        {i + 1} · {c.speaker && `${c.speaker}：`}
+                        {c.text.slice(0, 30) || '待填写'}
                       </option>
                     ))}
                   </select>

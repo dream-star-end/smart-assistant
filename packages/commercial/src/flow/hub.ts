@@ -227,6 +227,16 @@ function poolPreflightCode(hint: unknown): string {
     case 'QUOTE_OVER_CAP': return 'FLOW_POOL_QUOTE_OVER_CAP'
     case 'QUOTE_CHANGED': return 'FLOW_POOL_QUOTE_CHANGED'
     case 'RESUME_TIMEOUT': return 'FLOW_POOL_RESUME_TIMEOUT'
+    case 'CHECK_ASPECT': return 'FLOW_POOL_CHECK_ASPECT'
+    case 'CHECK_DURATION': return 'FLOW_POOL_CHECK_DURATION'
+    case 'CHECK_MODEL': return 'FLOW_POOL_CHECK_MODEL'
+    case 'CHECK_MODE': return 'FLOW_POOL_CHECK_MODE'
+    case 'CHECK_QUANTITY': return 'FLOW_POOL_CHECK_QUANTITY'
+    case 'CHECK_PICKER': return 'FLOW_POOL_CHECK_PICKER'
+    case 'CHECK_ATTACH': return 'FLOW_POOL_CHECK_ATTACH'
+    case 'CHECK_FRAME_BINDING': return 'FLOW_POOL_CHECK_FRAME_BINDING'
+    case 'CHECK_PROMPT': return 'FLOW_POOL_CHECK_PROMPT'
+    case 'CHECK_SETTINGS': return 'FLOW_POOL_CHECK_SETTINGS'
     default: return 'FLOW_POOL_PREFLIGHT'
   }
 }

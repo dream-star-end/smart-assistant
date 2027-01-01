@@ -216,6 +216,16 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
         return
       }
       if (method === 'PATCH' && url === `/internal/v3/studio/projects/${PROJECT_ID}/workflow`) {
+        const incoming = parsed as { importMaster?: Record<string, string>; timeline?: object }
+        if (incoming.importMaster) {
+          const outputData = { masterAssetId: REVIEW_ASSET, previewAssetId: REVIEW_PROJECT,
+            takeId: REVIEW_TAKE, revisionId: PROJECT_ID, blobSha: REAL_MP4_SHA, previewSha: MP4_SHA }
+          send(200, { nodes: [{ id: REVIEW_NODE, kind: 'compose_cut', status: 'succeeded',
+            activeTakeId: REVIEW_TAKE, outputData }], timeline: { ...incoming.timeline,
+            composeNodeId: REVIEW_NODE, revisionId: PROJECT_ID },
+            finalDelivery: { composeNodeId: REVIEW_NODE, ...outputData } })
+          return
+        }
         const patchObj = (parsed ?? {}) as {
           upsertNodes?: Array<{ id: string; kind: string }>
           upsertEdges?: unknown[]
@@ -567,6 +577,31 @@ if [ "$TOO_LARGE" = yes ]; then cp "$SOURCE" "$path"; else printf 'preview' > "$
         .upsertNodes
       assert.equal(nodes.find((n) => n.kind === 'gen_image')?.config.aspect, ratio)
     }
+  })
+
+  test('uploads a large video by raw bytes then imports the master, EDL and pin in one PATCH, never rerunning', async () => {
+    const env = { OPENCLAUDE_V3_MASTER_BASE_URL: baseUrl, OPENCLAUDE_V3_CONTAINER_TOKEN: 'test-token' }
+    const path = join(tmpDir, 'master.mp4')
+    await writeFile(path, REAL_MP4_BYTES)
+    const { truncate } = await import('node:fs/promises')
+    await truncate(path, 26 * 1024 * 1024)
+    const up = await runCli(['upload', PROJECT_ID, path, '--json'], env)
+    assert.equal(up.code, 0, up.stderr)
+    assert.equal(JSON.parse(up.stdout).asset.meta.bytes, 26 * 1024 * 1024)
+    const timeline = { clips: [{ nodeId: REVIEW_NODE, durationSec: 3 }], audioTracks: [] }
+    const file = join(tmpDir, 'master.json')
+    await writeFile(file, JSON.stringify(timeline))
+    const args = ['master', PROJECT_ID, '--timeline-file', file, '--master-asset', REVIEW_ASSET,
+      '--preview-asset', REVIEW_PROJECT, '--json']
+    recorded.length = 0
+    assert.equal((await runCli([...args, '--previous-take', REVIEW_TAKE], env)).code, 1)
+    const io = await runCli([...args, '--pin'], env)
+    assert.equal(io.code, 0, io.stderr)
+    assert.equal(JSON.parse(io.stdout).finalDelivery.blobSha, REAL_MP4_SHA)
+    assert.equal(recorded.length, 1)
+    assert.equal(recorded[0]?.method, 'PATCH')
+    assert.deepEqual(recorded[0]?.body, { timeline, expectedRevisionId: null, importMaster: {
+      masterAssetId: REVIEW_ASSET, previewAssetId: REVIEW_PROJECT, pinPreviousTakeId: null } })
   })
 
   test('OCV5-1606: upload .mp4, analyze (--node / --blob-sha), timeline get/set & motion preflight/scaffold/render', async () => {

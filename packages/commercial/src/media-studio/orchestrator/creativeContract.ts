@@ -136,6 +136,22 @@ export const creativeRequest = z
     confirmed: z.literal(true),
   })
   .strict()
+// Report schema-owned field names and lengths, never prompts, voices, keys or upstream text.
+export function creativeInputHint(input: unknown, issue?: z.ZodIssue): string {
+  const suffix = '未提交生成，未扣费。'
+  const request = input as { job?: Record<string, unknown> } | null
+  const field = issue?.path[1]
+  if (typeof field === 'string' && ['style', 'prompt', 'lyrics', 'voice', 'voice2', 'seconds', 'bpm', 'channel', 'sourceId'].includes(field)) {
+    const value = request?.job?.[field]
+    if (issue?.code === 'too_big' && typeof value === 'string') {
+      return `job.${field} 长度为 ${value.trim().length}，上限 ${issue.maximum}。请缩短后再试。${suffix}`
+    }
+    return `请核对 job.${field} 的格式和范围。${suffix}`
+  }
+  if (request?.job?.kind === 'dialogue') return `对白须用 A: 和 B: 分行，选择两个不同的声线，且每句非空。${suffix}`
+  return `创作参数无效，请核对工具和模型所需字段。${suffix}`
+}
+
 export const placeRequest = z
   .object({
     assetId: id,

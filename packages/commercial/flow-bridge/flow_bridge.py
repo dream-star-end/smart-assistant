@@ -619,6 +619,9 @@ class Assignment:
                 elif (phase == "prepare" and (step == "resume" or category == "resume") and
                         category in ("resume", "editor") and reason == "RESUME_TIMEOUT"):
                     details["upstream_error_code"] = reason
+                elif reason is None and category in ("aspect", "duration", "model", "mode", "quantity",
+                                                       "picker", "attach", "frame_binding", "prompt", "settings"):
+                    details["upstream_error_code"] = "CHECK_" + category.upper()
                 # Only a confirmed, untouched, pre-submit project is eligible.
                 if phase == "prepare" and not inputs and result.get("empty_seal"):
                     details.update(flow_project_id=result["project"], empty_seal=result["empty_seal"])

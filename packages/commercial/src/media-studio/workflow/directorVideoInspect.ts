@@ -3,6 +3,10 @@ import type { Pool } from 'pg'
 
 import type { GrokRunner } from '../../grok/visionProxy.js'
 import type { StudioBlobStore } from '../blobs.js'
+import type { SubtitleCue } from '../compose/ass.js'
+import {
+  type ContinuityFinding, type ReviewedClip, continuityPrompt, parseContinuity, reviewCoverage,
+} from './continuityReview.js'
 import type { ComposeRunnerLike } from '../orchestrator/compose.js'
 import { grokCharged } from '../providers/charges.js'
 import type { StudioWorkflowStore } from './store.js'
@@ -46,13 +50,17 @@ interface ResolvedVideoTarget {
   blobSha: string
   label: string
   durationSec: number | null
+  clipMap?: ReviewedClip[]
+  cues?: SubtitleCue[]
   nodeId?: string
   takeId?: string
   assetId?: string
 }
 
 interface ParsedVideoInspect {
-  verdict: 'pass' | 'needs_trim' | 'needs_redo'
+  verdict: 'pass' | 'needs_trim' | 'needs_redo' | 'needs_review'
+  continuity?: ContinuityFinding[]
+  audioInspected: boolean
   score: number
   summary: string
   visualIssues: string[]
@@ -98,9 +106,11 @@ async function resolveTargetByTake(
     duration_ms: number | null
     version: number
     owner_kind: string
+    clip_map: ReviewedClip[] | null
+    cues: SubtitleCue[] | null
   }>(
     `SELECT t.id::text AS id, t.blob_sha, (t.meta->>'durationMs')::float8 AS duration_ms,
-            t.version, t.owner_kind
+            t.version, t.owner_kind, t.meta->'clipMap' AS clip_map, t.meta->'cues' AS cues
        FROM studio_takes t
        JOIN studio_projects p ON p.id = t.project_id
       WHERE t.id = $1 AND t.project_id = $2 AND p.user_id = $3 AND p.deleted_at IS NULL`,
@@ -114,6 +124,9 @@ async function resolveTargetByTake(
     label: `候选版本 v${row.version} (${row.id.slice(0, 8)})`,
     durationSec: row.duration_ms && row.duration_ms > 0 ? row.duration_ms / 1000 : null,
     takeId: row.id,
+    // Never use a newer branch timeline to interpret an archived film.
+    ...(row.owner_kind === 'final' && Array.isArray(row.clip_map) ? { clipMap: row.clip_map } : {}),
+    ...(row.owner_kind === 'final' && Array.isArray(row.cues) ? { cues: row.cues } : {}),
   }
 }
 
@@ -215,7 +228,9 @@ function parseSuggestedTrim(raw: unknown): { inSec?: number; outSec?: number } |
   return trim.inSec !== undefined || trim.outSec !== undefined ? trim : undefined
 }
 
-function parseVideoInspectJson(raw: string, hasAudio: boolean): ParsedVideoInspect | null {
+function parseVideoInspectJson(
+  raw: string, prepared: PreparedVideoReviewMedia, durationSec: number, clips?: ReviewedClip[],
+): ParsedVideoInspect | null {
   let obj: Record<string, unknown>
   try {
     obj = JSON.parse(raw)
@@ -223,36 +238,43 @@ function parseVideoInspectJson(raw: string, hasAudio: boolean): ParsedVideoInspe
     return null
   }
   const verdict = obj?.verdict
-  if (verdict !== 'pass' && verdict !== 'needs_trim' && verdict !== 'needs_redo') return null
+  if (verdict !== 'pass' && verdict !== 'needs_trim' && verdict !== 'needs_redo' && verdict !== 'needs_review') return null
   const score = obj.score
   const summary = typeof obj.summary === 'string' ? obj.summary.trim().slice(0, 240) : ''
   if (!summary || typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100) return null
-  const suggestedTrim = verdict === 'needs_trim' ? parseSuggestedTrim(obj.suggestedTrim) : undefined
+  const audioIssues = prepared.hasAudio && obj.audioInspected !== false ? stringList(obj.audioIssues) : []
+  const audioInspected = prepared.hasAudio && (obj.audioInspected === true ||
+    (obj.audioInspected === undefined && audioIssues.length > 0))
+  const continuity = parseContinuity(obj.continuity, clips, reviewCoverage(prepared, durationSec, audioInspected))
+  const suggestedTrim = verdict === 'needs_trim' && !continuity.length ? parseSuggestedTrim(obj.suggestedTrim) : undefined
   return {
-    verdict,
+    verdict: continuity.length ? 'needs_review' : verdict,
     score: round2(score > 1 ? score / 100 : score),
-    summary,
+    summary: continuity.length && verdict === 'pass' ? '发现连续性疑点，请按时间码复核。' : summary,
+    ...(continuity.length ? { continuity } : {}),
+    audioInspected,
     visualIssues: stringList(obj.visualIssues),
     headTailIssues: stringList(obj.headTailIssues),
-    audioIssues: hasAudio ? stringList(obj.audioIssues) : [],
+    audioIssues,
     ...(suggestedTrim ? { suggestedTrim } : {}),
     fixPlan: stringList(obj.fixPlan),
   }
 }
 
 function buildDirectorInspectPrompt(
-  label: string,
+  target: ResolvedVideoTarget,
   prepared: PreparedVideoReviewMedia,
   durationSec: number,
   focus?: string,
 ): string {
   return [
-    `你是专业影视审片导演，正在审看视频「${label}」（约 ${round2(durationSec)} 秒）。`,
+    `你是专业影视审片导演，正在审看视频「${target.label}」（约 ${round2(durationSec)} 秒）。`,
     buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, 0, prepared),
-    '仅在可核实的片段给出剪辑建议，并在总结中说明抽样或截断的范围；无可靠声音依据时 audioIssues 置空。',
+    continuityPrompt(target.clipMap, reviewCoverage(prepared, durationSec, false), target.cues),
+    '仅在可核实的片段给出剪辑建议，并在总结中说明抽样或截断的范围；仅在实听时 audioInspected 为 true，无可靠声音依据时 audioIssues 置空。',
     focus ? `本次重点审片关注点：${focus}` : '',
     '请给出客观、可执行的审片结论，并只输出一个 JSON 对象（不要附加 Markdown 代码块或多余说明）：',
-    '{"verdict":"pass|needs_trim|needs_redo","score":0.85,"summary":"一句中文总评","visualIssues":[],"headTailIssues":[],"audioIssues":[],"suggestedTrim":{"inSec":0,"outSec":5},"fixPlan":[]}',
+    '{"verdict":"pass|needs_trim|needs_redo|needs_review","continuity":[],"audioInspected":false,"score":0.85,"summary":"一句中文总评","visualIssues":[],"headTailIssues":[],"audioIssues":[],"suggestedTrim":{"inSec":0,"outSec":5},"fixPlan":[]}',
   ]
     .filter(Boolean)
     .join('\n')
@@ -314,7 +336,7 @@ export async function runDirectorVideoInspect(
     signal: args.signal,
   })
   const prompt = buildDirectorInspectPrompt(
-    resolved.label,
+    resolved,
     prepared,
     durationSec,
     args.focus,
@@ -336,7 +358,7 @@ export async function runDirectorVideoInspect(
   })
   const costCredits = await grokCharged(args.pool, uidBig, res.requestId).catch(() => 0n)
   args.signal?.throwIfAborted()
-  const parsed = parseVideoInspectJson(res.text, prepared.hasAudio)
+  const parsed = parseVideoInspectJson(res.text, prepared, durationSec, resolved.clipMap)
   const data: Record<string, unknown> = {
     targetLabel: resolved.label,
     ...(resolved.nodeId ? { nodeId: resolved.nodeId } : {}),
@@ -344,18 +366,17 @@ export async function runDirectorVideoInspect(
     ...(resolved.assetId ? { assetId: resolved.assetId } : {}),
     durationSec: round2(durationSec),
     reviewMode: prepared.mode,
-    audioInspected: Boolean(parsed && prepared.hasAudio),
-    ...(prepared.audioDurationSec ? { audioDurationSec: prepared.audioDurationSec } : {}),
+    ...(parsed?.audioInspected && prepared.audioDurationSec ? { audioDurationSec: prepared.audioDurationSec } : {}),
     ...(prepared.videoDurationSec ? { videoDurationSec: prepared.videoDurationSec } : {}),
     sampledPoints: prepared.sampledPoints,
     model: res.model,
     costCredits: costCredits.toString(),
-    ...(parsed ?? { verdict: 'unverified' }),
+    ...(parsed ?? { verdict: 'unverified', audioInspected: false }),
   }
   return {
     ok: Boolean(parsed),
     summary: parsed
-      ? `已审片「${resolved.label}」（${reviewModeLabel(prepared.mode, prepared.hasAudio)}，评分 ${parsed.score}）：${parsed.summary}`
+      ? `已审片「${resolved.label}」（${reviewModeLabel(prepared.mode, parsed.audioInspected)}，评分 ${parsed.score}）：${parsed.summary}`
       : '未收到有效审片结论，尚无法确认视频质量。',
     detail: JSON.stringify(data),
     ...(resolved.nodeId ? { targetNodeIds: [resolved.nodeId] } : {}),
