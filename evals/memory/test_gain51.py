@@ -33,7 +33,8 @@ class GainTest(unittest.TestCase):
             reviews = list(read_lines(judge))
             for row in reviews:
                 self.assertEqual(set(row), {"review", "query", "criteria", "firstAnswer"})
-            decisions = [dict(review=r["review"], success=True, application=application) for r in reviews]
+            decisions = [dict(review=r["review"], success=True, application=application)
+                         for r in reviews if r["firstAnswer"].strip()]
             return score("personal", source, decisions, pack)["gain51"]
 
     def test_rehearsal_and_frozen_digest(self):
@@ -63,6 +64,32 @@ class GainTest(unittest.TestCase):
         self.assertEqual(no_use["arms"]["new"]["pairedMean"], 0)
         self.assertEqual(no_use["arms"]["off"]["pairedMean"], 0)
         self.assertEqual(no_use["vs"]["old"]["deltaPP"], -100)
+
+    def test_empty_reply_keeps_known_failures_and_burden_without_a_verdict(self):
+        result = self.trial(change=dict(firstAnswer=" \n", retrieved=False, relevantRecall=None,
+                                        delivered=False, used=False, repeat=True, reworks=2))
+        for field in ("correctRecall", "effectiveUse"):
+            metric = result["required"][field]
+            self.assertEqual((metric["n"], metric["unpaired"]), (1, 0))
+            self.assertEqual(metric["vs"]["old"]["deltaPP"], -100)
+        for field, total in (("firstUsable", 0), ("repeat", 1), ("reworks", 2)):
+            metric = result["overall"][field]
+            self.assertEqual(metric["arms"]["new"]["pairedTotal"], total)
+            self.assertEqual(metric["arms"]["new"]["allTotal"], total)
+
+    def test_empty_reply_is_not_a_missing_receipt_or_a_recall_miss(self):
+        result = self.trial(change=dict(firstAnswer="", used=False, repeat=None, reworks=None))
+        self.assertEqual(result["required"]["correctRecall"]["arms"]["new"]["pairedMean"], 1)
+        self.assertEqual(result["required"]["effectiveUse"]["arms"]["new"]["pairedMean"], 0)
+        for field in ("repeat", "reworks"):
+            self.assertIsNone(result["overall"][field]["arms"]["new"]["allTotal"])
+        unknown = self.trial(change=dict(firstAnswer="", retrieved=None, relevantRecall=None,
+                                         delivered=None, used=None))
+        self.assertEqual(unknown["required"]["correctRecall"]["n"], 0)
+        self.assertEqual(unknown["required"]["effectiveUse"]["n"], 1)
+        missing = self.trial(omit="new")
+        self.assertEqual(missing["required"]["effectiveUse"]["n"], 0)
+        self.assertEqual(missing["overall"]["firstUsable"]["n"], 0)
 
     def test_unpaired_harm_is_visible_and_bad_evidence_rejected(self):
         misuse = self.trial(change={"misuse": True}, omit="off")["overall"]["misuse"]

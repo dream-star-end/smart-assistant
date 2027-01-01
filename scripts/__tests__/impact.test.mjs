@@ -25,6 +25,18 @@ test('registered checks and artifact targets exist; no unresolved consumers or d
   assert.throws(() => validate({ ...map, flows: [...map.flows, map.flows[0]] }))
   assert.throws(() => validate({ ...map, flows: map.flows.slice(1) }))
 })
+test('first-delivery scoring selects the offline trial, not a production memory write', () => {
+  for (const leaf of ['gain51.py', 'trial.py', 'delivery.py', 'gain51_cases.jsonl', 'test_gain51.py']) {
+    const result = plan(`evals/memory/${leaf}`)
+    assert.deepEqual(result.unknown, [], leaf)
+    assert.deepEqual(result.required.map(x => x.key), ['J35:matched-trial'])
+    assert.deepEqual(result.writes, [])
+    assert.ok(result.flows[0].tests.includes('evals/memory/test_gain51.py'))
+  }
+  const unrelated = 'evals/memory/unregistered-runner.py'
+  assert.deepEqual(plan(unrelated).unknown, [unrelated])
+})
+
 test('moved runtime leaves still select their business regressions, not every journey', () => {
   const cases = [
     ['packages/protocol/src/serviceTiers.ts', ['J03', 'J04', 'J07']],
