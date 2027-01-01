@@ -789,6 +789,8 @@ export type {
   ClusterNode,
   ClusterNodeApproval,
   ClusterNodeIcon,
+  ClusterReportMode,
+  ClusterWorkEntry,
   ClusterNodeLogEntry,
   ClusterNodeRunDetail,
   ClusterNodeRunDetailResponse,

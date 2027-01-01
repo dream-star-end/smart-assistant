@@ -19,6 +19,7 @@ import { emitAssistantInflightPush } from "../../lib/assistantPush";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { ChatMessage } from "../../lib/chat/model";
 import type { PublicModel } from "../../lib/types";
+import { ClusterDirectNotice } from "../chat/ClusterDirectNotice";
 import { AssistantClusterWorkspace } from "./AssistantClusterWorkspace";
 import {
   NODE_CARD_HEIGHT,
@@ -399,6 +400,72 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it("招募值守时只在请求协调时接力，普通模板直报，无额外唤醒", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-recruit");
+    const snapshot = makeHubOnlySnapshot();
+    vi.spyOn(clusterApi,"fetchClusterSnapshot").mockResolvedValue(snapshot);
+    const create = vi.spyOn(clusterApi,"createClusterNode").mockResolvedValue({ok:true,snapshot});
+    const wake = vi.spyOn(clusterApi,"wakeClusterNode");
+    render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByRole("button",{name:"添加首个岗位"}));
+    fireEvent.click(await screen.findByRole("button",{name:/平台告警值守/}));
+    await waitFor(()=>expect(create).toHaveBeenCalledWith(auth,expect.objectContaining({
+      reportMode:"escalate",scheduleMode:"manual",connectToNodeId:"hub",templateKey:"alert-watch",
+    })));
+    await waitFor(()=>expect(screen.queryByTestId("cluster-create-modal")).toBeNull());
+    fireEvent.click(screen.getByTestId("cluster-create-node-btn"));
+    fireEvent.click(await screen.findByRole("button",{name:/论文雷达/}));
+    await waitFor(()=>expect(create).toHaveBeenCalledTimes(2));
+    expect(create.mock.calls[1]?.[1].reportMode).toBe("direct");
+    expect(create.mock.calls[1]?.[1].connectToNodeId).toBeUndefined();
+    expect(wake).not.toHaveBeenCalled();
+  });
+
+  it("岗位直聊只唤醒目标；模式切换不删除连线，台账可查直报和读状态", async () => {
+    const auth=createMemoryAuthSession(()=>{},"tok-worker");
+    const sample=makePopulatedSnapshot();
+    const s:AssistantClusterSnapshot={...sample,
+      nodes:sample.nodes.map(n=>n.id==="n-radar"?{...n,status:"sleep",reportMode:"escalate",liveBubble:null}:n),
+      reports:[{id:10,nodeId:"n-radar",runId:"r1",kind:"alert",topic:"api-1",text:"演示异常",route:"inbox",at:123456}],
+      receipts:[{id:11,nodeId:"n-radar",createdAt:123456,state:"pending",readAt:null,deliveredAt:null,
+        directJobId:"cluster-notify-n-radar-direct_01",quiet:true}]};
+    vi.spyOn(clusterApi,"fetchClusterSnapshot").mockResolvedValue(s);
+    const mark=vi.spyOn(assistantMode,"markAssistantInboxRead").mockResolvedValue({ok:true,markedCount:1});
+    const wake=vi.spyOn(clusterApi,"wakeClusterNode").mockResolvedValue({ok:true,snapshot:s});
+    const patch=vi.spyOn(clusterApi,"patchClusterNode").mockResolvedValue({ok:true,snapshot:s});
+    const unlink=vi.spyOn(clusterApi,"deleteClusterEdge");
+    render(<AssistantClusterWorkspace auth={auth}/>);
+    fireEvent.click(await screen.findByTestId("cluster-view-journal"));
+    expect(screen.getByText("演示异常")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"标为已读"}));
+    await waitFor(()=>expect(mark).toHaveBeenCalledWith(auth,{jobId:"cluster-notify-n-radar-direct_01"}));
+    fireEvent.click(screen.getByText("演示异常"));
+    const side=within(await screen.findByTestId("cluster-inspector"));
+    expect(side.getByRole("button",{name:"异常升级"})).toHaveAttribute("aria-pressed","true");
+    fireEvent.click(side.getByRole("button",{name:"抄送知会"}));
+    await waitFor(()=>expect(patch).toHaveBeenCalledWith(auth,"n-radar",{reportMode:"copy"}));
+    expect(unlink).not.toHaveBeenCalled();
+    fireEvent.click(side.getByText(/直接对话与台账/));
+    fireEvent.change(side.getByLabelText("直接向岗位提问"),{target:{value:"上次结果？"}});
+    fireEvent.click(side.getByRole("button",{name:"发送给岗位"}));
+    await waitFor(()=>expect(wake).toHaveBeenCalledWith(auth,"n-radar",{prompt:"上次结果？",reason:"岗位直接对话",conversation:true}));
+    expect(wake).toHaveBeenCalledTimes(1);
+  });
+
+  it("只有站内直报推送才触发提醒，收起或查看不会自动批准或标读", () => {
+    const onOpen=vi.fn();
+    const mark=vi.spyOn(assistantMode,"markAssistantInboxRead");
+    render(<ClusterDirectNotice onOpen={onOpen}/>);
+    const push=(jobId:string)=>act(()=>emitAssistantInflightPush({type:"sys.assistant_inflight",updatedAt:123,reason:"cluster",jobId}));
+    push("job-123");
+    expect(screen.queryByRole("status")).toBeNull();
+    push("cluster-notify-node-a-direct_0102");
+    expect(screen.getByRole("status")).not.toHaveTextContent("node-a");
+    fireEvent.click(screen.getByText("查看集群"));
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(mark).not.toHaveBeenCalled();
   });
 
   it("概览默认展示限额与受阻交接，重试失败保留旧数据并明确提示", async () => {

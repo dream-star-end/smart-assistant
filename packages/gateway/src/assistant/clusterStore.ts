@@ -1,3 +1,4 @@
+import { ClusterJournal, reportMode } from './clusterJournal.js'
 import { resolveDutyPatch } from './clusterDuty.js'
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
@@ -70,6 +71,7 @@ export type AppendClusterLiveEventInput = Omit<ClusterLiveEvent, 'id' | 'at'> & 
 }
 
 export class AssistantClusterStore {
+  readonly journal: ClusterJournal
   private readonly now: () => number
 
   constructor(
@@ -85,6 +87,7 @@ export class AssistantClusterStore {
       if (!colNames.has(col)) this.db.exec(sql)
     }
     this.db.exec(CLUSTER_WEBHOOK_INDEX_SQL)
+    this.journal = new ClusterJournal(db)
   }
 
   private getUserTimezoneOffset(userId: string): number {
@@ -336,6 +339,8 @@ export class AssistantClusterStore {
       revision: meta.revision,
       nodes,
       archivedNodes,
+      reports: this.journal.reports(userId),
+      tracking: this.journal.tracking(userId),
       edges: this.listEdges(userId).filter(e => !hidden.has(e.fromNodeId) && !hidden.has(e.toNodeId)),
       recentEvents: eventRows.map(decodeEvent),
       templates: CLUSTER_DEFAULT_TEMPLATES,
@@ -383,7 +388,11 @@ export class AssistantClusterStore {
       connectToNodeId: input.connectToNodeId,
       connectFromNodeId: input.connectFromNodeId,
     })
-    const vals = resolveCreateNodeValues(input, defaultCoords)
+    if (!input.templateKey && typeof input.name === 'string' && input.name.trim() === '平台告警值守') input = {...input,templateKey:'alert-watch'}
+    const mode = input.reportMode === undefined && input.templateKey === 'alert-watch'
+      ? 'escalate' : reportMode(input.reportMode)
+    const vals = resolveCreateNodeValues(input.templateKey === 'alert-watch' && mode === 'escalate' && input.connectToNodeId === undefined
+      ? { ...input, connectToNodeId: CLUSTER_HUB_NODE_ID } : input, defaultCoords)
     const nowMs = this.now()
     const today = this.userDayKey(userId, nowMs)
     const nodeId = `node-${randomUUID().slice(0, 8)}`
@@ -397,6 +406,8 @@ export class AssistantClusterStore {
           vals.model, vals.duty, vals.x, vals.y, vals.scheduleMode, vals.intervalHours, nextRunAt,
           today, vals.maxWakesPerDay, nowMs, nowMs,
         )
+      this.db.prepare('UPDATE assistant_cluster_nodes SET report_mode=? WHERE user_id=? AND id=?')
+        .run(mode, userId, nodeId)
       const edgeMeta = this.attachInitialEdges(userId, nodeId, vals)
       this.bumpRevision(userId, nowMs)
       return { node: this.getNode(userId, nodeId)!, ...edgeMeta }
@@ -435,19 +446,22 @@ export class AssistantClusterStore {
     const existing = this.getNode(userId, nodeId)
     if (!existing) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
     const nowMs = this.now()
+    if (patch.reportMode !== undefined && existing.isHub) throw new AssistantError(400, 'CLUSTER_HUB_IMMUTABLE')
+    if (patch.reportMode !== undefined && existing.activeJobId) throw new AssistantError(409, 'CLUSTER_NODE_BUSY')
+    const mode = reportMode(patch.reportMode === undefined ? existing.reportMode : patch.reportMode)
     const next = resolveDutyPatch(existing, patch, nowMs, groupPause)
     this.db
       .prepare(
         `UPDATE assistant_cluster_nodes
          SET name=?, role=?, icon=?, target_agent_id=?, model_tier=?, model=?, duty=?, memory=?,
              x=?, y=?, status=?, schedule_mode=?, interval_hours=?, next_run_at=?,
-             max_wakes_per_day=?, pause_source=?, schedule_anchor=?, updated_at=?
+             max_wakes_per_day=?, pause_source=?, schedule_anchor=?, report_mode=?, updated_at=?
          WHERE user_id=? AND id=?`,
       )
       .run(
         next.name, next.role, next.icon, next.targetAgentId, next.modelTier, next.model, next.duty,
         next.memory, next.x, next.y, next.status, next.scheduleMode, next.intervalHours, next.nextRunAt,
-        next.maxWakesPerDay, next.pauseSource, next.scheduleAnchor, nowMs, userId, nodeId,
+        next.maxWakesPerDay, next.pauseSource, next.scheduleAnchor, mode, nowMs, userId, nodeId,
       )
     this.bumpRevision(userId, nowMs)
     return this.getNode(userId, nodeId)!
@@ -463,6 +477,7 @@ export class AssistantClusterStore {
     const nowMs = this.now()
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM assistant_cluster_edges WHERE user_id=? AND (from_node_id=? OR to_node_id=?)').run(userId, nodeId, nodeId)
+      this.journal.purge(userId, nodeId)
       deleteNodeRunRows(this.db, userId, nodeId)
       this.db.prepare('DELETE FROM assistant_cluster_nodes WHERE user_id=? AND id=?').run(userId, nodeId)
       this.bumpRevision(userId, nowMs)

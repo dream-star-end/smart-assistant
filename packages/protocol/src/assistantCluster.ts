@@ -3,6 +3,19 @@
  * Node-free module: safe for both Node (@openclaude/protocol) and browser (@openclaude/protocol/browser).
  */
 
+/** Only controls the coordinator route. Explicit specialist-to-specialist edges are work orders. */
+export type ClusterReportMode = 'direct' | 'copy' | 'handoff' | 'escalate'
+export interface ClusterWorkEntry {
+  readonly id: number
+  readonly nodeId: string
+  readonly runId: string
+  readonly at: number
+  readonly kind: 'question' | 'reply' | 'report' | 'update' | 'alert' | 'escalate' | 'resolved' | 'failure'
+  readonly text: string
+  readonly topic?: string
+  readonly route: 'thread' | 'inbox' | 'copy' | 'handoff' | 'merged' | 'held'
+}
+
 export type ClusterNodeIcon = 'hub' | 'radar' | 'brain' | 'pen' | 'code' | 'shield' | 'spark'
 export type ClusterModelTier = 'fast' | 'balanced' | 'heavy'
 export type ClusterNodeStatus = 'sleep' | 'running' | 'approval' | 'paused' | 'error'
@@ -111,6 +124,7 @@ export interface ClusterNodeApproval {
 }
 
 export interface ClusterNode {
+  readonly reportMode?: ClusterReportMode
   readonly id: string
   readonly name: string
   readonly role: string
@@ -181,6 +195,7 @@ export interface ClusterLiveEvent {
 }
 
 export interface ClusterTemplate {
+  readonly reportMode?: ClusterReportMode
   readonly key: string
   readonly name: string
   readonly role: string
@@ -212,10 +227,14 @@ export interface AssistantClusterSnapshot {
     readonly createdAt: number
     readonly deliveredAt: number | null
     readonly readAt: number | null
+    readonly directJobId?: string
+    readonly directRunId?: string
     readonly quiet: boolean
     /** Delivery to the main session failed; the item remains in the inbox. */
     readonly deliveryFailed?: boolean
   }[]
+  readonly reports?: readonly ClusterWorkEntry[]
+  readonly tracking?: readonly ClusterWorkEntry[]
   readonly archivedNodes?: readonly Pick<ClusterNode, 'id' | 'name'>[]
   readonly nodes: readonly ClusterNode[]
   readonly edges: readonly ClusterEdge[]
@@ -226,6 +245,7 @@ export interface AssistantClusterSnapshot {
 }
 
 export interface CreateClusterNodeRequest {
+  readonly reportMode?: ClusterReportMode
   readonly name: string
   readonly role?: string
   readonly icon?: ClusterNodeIcon
@@ -245,6 +265,7 @@ export interface CreateClusterNodeRequest {
 }
 
 export interface PatchClusterNodeRequest {
+  readonly reportMode?: ClusterReportMode
   readonly name?: string
   readonly role?: string
   readonly icon?: ClusterNodeIcon
@@ -292,6 +313,7 @@ export interface PatchClusterEdgeRequest {
 }
 
 export interface WakeClusterNodeRequest {
+  readonly conversation?: boolean
   readonly prompt?: string
   readonly reason?: string
 }
@@ -328,6 +350,7 @@ export interface ClusterNodeWebhookResponse {
 }
 
 export interface ClusterNodeRunsListResponse {
+  readonly journal?: readonly ClusterWorkEntry[]
   readonly ok: true
   readonly nodeId: string
   readonly runs: readonly ClusterNodeRunSummary[]
@@ -342,6 +365,7 @@ export interface ClusterNodeRunDetailResponse {
 export const CLUSTER_DEFAULT_TEMPLATES: readonly ClusterTemplate[] = [
   {
     key: 'alert-watch',
+    reportMode: 'escalate',
     name: '平台告警值守',
     role: '监控 · 告警分级与跟进',
     icon: 'shield',
@@ -349,7 +373,7 @@ export const CLUSTER_DEFAULT_TEMPLATES: readonly ClusterTemplate[] = [
     modelTier: 'balanced',
     scheduleMode: 'manual',
     intervalHours: 1,
-    duty: '只读检查用户指定的告警源并去重分级。无法访问时明确报告未检查；严重异常、影响扩大或恢复时报告证据与建议，否则只回复 HEARTBEAT_OK。不重启、不改配置，线上变更必须另行批准。',
+    duty: '只读检查用户指定的告警源，负责去重、分级、初查并持续跟踪到恢复。无法访问时明确报告未检查；严重异常、影响扩大或恢复时报告证据与建议，跨岗位协作才请求升级。无变化只回复 HEARTBEAT_OK。不重启、不改配置，线上变更必须另行批准。',
     defaultEdgeLabel: '告警与恢复',
   },
   {

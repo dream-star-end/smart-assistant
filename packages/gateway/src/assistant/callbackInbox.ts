@@ -711,6 +711,9 @@ export class AssistantCallbackInbox {
         ORDER BY id DESC LIMIT 30`).all(userId).map(({jobId, quiet, failed, ...row}) => ({
       // Exhausted delivery also uses quiet_pill to stop retries, but was not intentional silence.
       ...(failed ? { deliveryFailed: true } : {}),
+      ...(/-direct_(?:[a-f0-9]{2}){1,64}$/.test(jobId) ? {
+        directJobId: jobId, directRunId: Buffer.from(jobId.slice(jobId.lastIndexOf('_') + 1),'hex').toString('utf8'),
+      } : {}),
       ...row, nodeId: jobId.slice('cluster-notify-'.length, jobId.lastIndexOf('-')), quiet: !!quiet,
     }))
   }

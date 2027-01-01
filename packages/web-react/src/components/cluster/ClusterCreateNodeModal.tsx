@@ -1,7 +1,9 @@
+import { ReportChoice, reportLabel } from "./ClusterReporting";
 import type {
   ClusterModelTier,
   ClusterNode,
   ClusterTemplate,
+  ClusterReportMode,
   CreateClusterNodeRequest,
 } from "@openclaude/protocol/browser";
 import { X } from "lucide-react";
@@ -44,6 +46,7 @@ function TemplateGrid({
                 </span>
               </div>
               <p className="mt-0.5 line-clamp-2 text-caption leading-snug text-faint">{tpl.role}</p>
+              <p className="mt-1 text-caption text-accent">{reportLabel({reportMode:tpl.reportMode ?? (tpl.key === "alert-watch" ? "escalate" : "direct")})}</p>
             </div>
           </button>
         ))}
@@ -133,7 +136,7 @@ function CustomNodeTierAndLinkFields({
       </div>
       <div className="space-y-1">
         <label htmlFor="cluster-new-connect" className="text-caption font-medium text-muted">
-          默认下游连线（可选）
+          协作连线（可选）
         </label>
         <select
           id="cluster-new-connect"
@@ -210,7 +213,8 @@ function CustomNodeForm({
   const [tier, setTier] = useState<ClusterModelTier>("fast");
   const [selectedModel, setSelectedModel] = useState("");
   const [duty, setDuty] = useState("");
-  const [connectTo, setConnectTo] = useState(nodes.find(n => n.isHub)?.id ?? "");
+  const [connectTo, setConnectTo] = useState("");
+  const [mode,setMode] = useState<ClusterReportMode>("direct");
   const [executor, setExecutor] = useState("research-assistant");
 
   const handleSubmit = async (e: FormEvent) => {
@@ -224,6 +228,7 @@ function CustomNodeForm({
       modelTier: tier,
       model: selectedModel || undefined,
       duty: duty.trim() || "按需响应上游交接或手动唤醒，无实质进展回复 HEARTBEAT_OK。",
+      reportMode: mode,
       connectToNodeId: connectTo || undefined,
     });
     if (ok) {
@@ -256,6 +261,12 @@ function CustomNodeForm({
           onNameChange={setName}
           onRoleChange={setRole}
         />
+        <ReportChoice value={mode} disabled={busy} onChange={v => {
+          setMode(v);
+          const hub=nodes.find(n=>n.isHub)?.id;
+          if ((v === "escalate" || v === "handoff") && !connectTo && hub) setConnectTo(hub);
+          if (connectTo === hub && (v === "direct" || v === "copy")) setConnectTo("");
+        }} />
         <CustomNodeTierAndLinkFields
           tier={tier}
           connectTo={connectTo}
@@ -263,6 +274,10 @@ function CustomNodeForm({
           onTierChange={setTier}
           onConnectChange={setConnectTo}
         />
+        {connectTo && !nodes.find(n=>n.id===connectTo)?.isHub &&
+          <p className="text-caption text-warning">专业岗位连线会额外交接任务，可能产生唤醒费用。</p>}
+        {connectTo && nodes.find(n=>n.id===connectTo)?.isHub && (mode==="direct" || mode==="copy") &&
+          <p className="text-caption text-muted">当前汇报方式不会自动唤醒个人助理。</p>}
         <CustomNodeModelField
           selectedModel={selectedModel}
           models={models}
@@ -364,7 +379,7 @@ export function ClusterCreateNodeModal({
           <div>
             <h2 className="text-title font-semibold text-fg">招入常驻节点</h2>
             <p className="mt-0.5 text-meta text-faint">
-              模板默认汇报给个人助理。创建后按需唤醒，不会自动巡检。
+              岗位独立履职，按所选方式汇报。创建后按需唤醒，不会自动巡检。
             </p>
           </div>
           <button

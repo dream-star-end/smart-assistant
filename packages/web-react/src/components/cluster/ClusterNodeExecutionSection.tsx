@@ -1,5 +1,6 @@
 import type {
   ClusterNode,
+  ClusterWorkEntry,
   ClusterNodeRunDetail,
   ClusterNodeRunSummary,
   ClusterRunStep,
@@ -21,6 +22,7 @@ import {
   formatTokenUsage,
 } from "./ClusterExecutionDetailModal";
 import { formatClusterTime } from "./ClusterInspectorChrome";
+import { WorkerThread, type WakeWorker } from "./ClusterReporting";
 import { readableSummary, recentCoverageGap } from "./clusterCoverage";
 import { formatCompactModelBadge } from "./clusterModelFormat";
 
@@ -29,6 +31,8 @@ const INLINE_STEPS_MAX = 4; // limit-registered: web.cluster-inline-steps-max
 const RUNNING_SYNC_THROTTLE_MS = 1200;
 
 interface NodeExecutionTraceState {
+  journal: readonly ClusterWorkEntry[];
+  journalFailed: boolean;
   runs: readonly ClusterNodeRunSummary[];
   selectedRunId: string | null;
   detail: ClusterNodeRunDetail | null;
@@ -56,12 +60,12 @@ function resolveTargetRunId(params: {
 async function fetchRunsSafe(
   auth: AuthSession,
   nodeId: string,
-): Promise<readonly ClusterNodeRunSummary[]> {
+) {
   try {
     const res = await fetchClusterNodeRuns(auth, nodeId, RUNS_LIST_LIMIT);
-    return Array.isArray(res?.runs) ? res.runs : [];
+    return Array.isArray(res?.runs) ? res : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -118,6 +122,8 @@ function useNodeExecutionTrace(
   node: ClusterNode,
   snapshotRevision: number,
 ): NodeExecutionTraceState {
+  const [journal, setJournal] = useState<readonly ClusterWorkEntry[]>([]);
+  const [journalFailed, setJournalFailed] = useState(false);
   const [runs, setRuns] = useState<readonly ClusterNodeRunSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ClusterNodeRunDetail | null>(null);
@@ -136,8 +142,17 @@ function useNodeExecutionTrace(
       const mySeq = ++seqRef.current;
       lastFetchAtRef.current = Date.now();
       setRefreshing(true);
-      const nextRuns = await fetchRunsSafe(auth, node.id);
+      const data = await fetchRunsSafe(auth, node.id);
       if (seqRef.current !== mySeq) return;
+      if (!data) {
+        setJournalFailed(true);
+        setRefreshing(false);
+        setLoadingDetail(false);
+        return;
+      }
+      const nextRuns = data.runs;
+      setJournalFailed(false);
+      setJournal(data.journal ?? []);
       setRuns(nextRuns);
 
       const targetId = resolveTargetRunId({
@@ -167,10 +182,13 @@ function useNodeExecutionTrace(
   useEffect(() => {
     void node.id;
     userPinnedRef.current = false;
+    setJournal([]);
+    setJournalFailed(false);
     setRuns([]);
     setSelectedRunId(null);
     setDetail(null);
-  }, [node.id]);
+    return () => { seqRef.current++; };
+  }, [auth,node.id]);
 
   useEffect(() => {
     void node.status;
@@ -210,7 +228,7 @@ function useNodeExecutionTrace(
     void loadRunsAndDetail(pinned);
   }, [loadRunsAndDetail]);
 
-  return { runs, selectedRunId, detail, loadingDetail, refreshing, selectRun, refreshNow };
+  return { journal, journalFailed, runs, selectedRunId, detail, loadingDetail, refreshing, selectRun, refreshNow };
 }
 
 function InlineRunMetaBar({
@@ -301,12 +319,15 @@ function deriveExecutionSummary(
 }
 
 export interface ClusterNodeExecutionSectionProps {
+  readonly busy: boolean;
+  readonly onAsk: WakeWorker;
   readonly auth: AuthSession | null;
   readonly node: ClusterNode;
   readonly snapshotRevision: number;
 }
 
 export function ClusterNodeExecutionSection({
+  busy, onAsk,
   auth,
   node,
   snapshotRevision,
@@ -327,6 +348,7 @@ export function ClusterNodeExecutionSection({
 
   return (
     <>
+      {!node.isHub && <WorkerThread key={node.id} busy={busy} node={node} entries={trace.journal} failed={trace.journalFailed} onAsk={onAsk}/>}
       <section
         data-testid="cluster-node-last-summary"
         className="space-y-2 rounded-xl border border-border bg-bg/60 px-3 py-2.5"

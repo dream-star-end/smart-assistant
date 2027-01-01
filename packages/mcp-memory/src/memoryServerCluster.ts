@@ -142,6 +142,7 @@ function summarizeNode(node: Record<string, unknown>): Record<string, unknown> {
     icon: node.icon,
     isHub: node.isHub,
     targetAgentId: node.targetAgentId,
+    reportMode: node.reportMode ?? 'handoff',
     modelTier: node.modelTier,
     model: node.model ?? null,
     lastModel: node.lastModel ?? null,
@@ -185,6 +186,8 @@ function summarizeClusterSnapshot(snapshot: Record<string, unknown>): Record<str
     ...(snapshot.revision !== undefined ? { revision: snapshot.revision } : {}),
     nodes,
     edges,
+    ...(Array.isArray(snapshot.tracking) ? { tracking: snapshot.tracking.slice(0,10) } : {}),
+    ...(Array.isArray(snapshot.reports) ? { reports: snapshot.reports.slice(0,10) } : {}),
     ...(snapshot.stats !== undefined ? { stats: snapshot.stats } : {}),
     ...(snapshot.templates !== undefined ? { templates: snapshot.templates } : {}),
   }
@@ -221,6 +224,7 @@ function assignNodeConfigFields(
     ['targetAgentId', optStr(args.targetAgentId, 'targetAgentId')],
     ['icon', optEnum(args.icon, 'icon', VALID_ICONS)],
     ['modelTier', optEnum(args.modelTier, 'modelTier', VALID_MODEL_TIERS)],
+    ['reportMode', optEnum(args.reportMode, 'reportMode', new Set(['direct','copy','escalate','handoff']))],
     ['scheduleMode', optEnum(args.scheduleMode, 'scheduleMode', VALID_SCHEDULE_MODES)],
     ['duty', optRawStr(args.duty, 'duty')],
   ]
@@ -605,6 +609,7 @@ export async function handleAssistantClusterGet(
       ...(matched.webhook !== undefined ? { webhook: sanitizeWebhookSummary(matched.webhook) } : {}),
     }
     let recentRuns: unknown[] | undefined
+    let reports: unknown[] | undefined
     try {
       const runsRes = await requestAssistantGatewayJson(s, {
         method: 'GET',
@@ -612,6 +617,9 @@ export async function handleAssistantClusterGet(
       })
       if (runsRes.ok && Array.isArray(runsRes.data?.runs)) {
         recentRuns = runsRes.data.runs
+        if (Array.isArray(runsRes.data.journal)) {
+          reports = runsRes.data.journal.filter(e => isPlainRecord(e) && e.route !== 'thread').slice(0,10)
+        }
       }
     } catch {
       // Fault-tolerant: runs query failure must not block cluster node detail retrieval.
@@ -622,6 +630,7 @@ export async function handleAssistantClusterGet(
         focusedNodeId: nodeIdNorm.value,
         node: safeNode,
         connectedEdges: edges,
+        ...(reports ? { reports } : {}),
         ...(recentRuns !== undefined ? { recentRuns } : {}),
         ...(snapshot.stats !== undefined ? { stats: snapshot.stats } : {}),
         ...(snapshot.revision !== undefined ? { revision: snapshot.revision } : {}),
@@ -676,6 +685,9 @@ function buildWakeOperateReq(safeArgs: Record<string, unknown>): ParseResult<Gat
   if (!nodeId.ok) return nodeId
   const prompt = optRawStr(safeArgs.prompt, 'prompt')
   if (!prompt.ok) return prompt
+  const conversation = optBool(safeArgs.conversation,'conversation')
+  if (!conversation.ok) return conversation
+  if (conversation.value && !prompt.value?.trim()) return {ok:false,error:'直接对话必须提供 prompt'}
   const reason = optStr(safeArgs.reason, 'reason')
   if (!reason.ok) return reason
   return {
@@ -684,6 +696,7 @@ function buildWakeOperateReq(safeArgs: Record<string, unknown>): ParseResult<Gat
       method: 'POST',
       path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId.value)}/wake`,
       body: {
+        ...(conversation.value ? {conversation:true} : {}),
         ...(prompt.value !== undefined ? { prompt: prompt.value } : {}),
         ...(reason.value !== undefined ? { reason: reason.value } : {}),
       },

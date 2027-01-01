@@ -605,3 +605,21 @@ test('bridge API allowlist permits all 18 cluster routes for commercial proxy an
     )
   }
 })
+
+test('cluster HTTP: report modes, direct conversation, no forged options or silent invalid policies', async t => {
+  const f=await createClusterFixture(t)
+  const c=await f.call('cluster/nodes','POST',{templateKey:'alert-watch'})
+  assert.equal(c.status,200)
+  const id=c.body.createdNodeId
+  assert.equal(c.body.snapshot.nodes.find((n:any)=>n.id===id).reportMode,'escalate')
+  const path='cluster/nodes/'+id
+  assert.equal((await f.call(path,'PATCH',{reportMode:'bogus'})).status,400)
+  assert.equal((await f.call(path,'PATCH',{reportMode:'direct'})).status,200)
+  assert.equal((await f.call(path+'/wake','POST',{conversation:'true'})).status,400)
+  const response=await f.call(path+'/wake','POST',{conversation:true,prompt:'说明当前值守范围'})
+  assert.equal(response.status,200)
+  await f.cluster!.onJobTerminal(response.body.jobId,{state:'completed',summary:'只读'})
+  const result=await f.call(path+'/runs','GET')
+  assert.deepEqual(result.body.journal.map((j:any)=>j.kind),['reply','question'])
+  assert.equal(f.dispatched.length,1)
+})

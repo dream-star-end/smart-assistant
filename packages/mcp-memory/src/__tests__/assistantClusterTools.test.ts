@@ -344,6 +344,21 @@ describe('assistant_cluster_* MCP tools', () => {
     assert.equal(json.recentRuns, undefined)
   })
 
+  it('preserves delivery modes and explicit worker turns; rejects invalid requests before sending', async () => {
+    recorded.length = 0
+    const s = makeSession()
+    nextResponse = () => ({status:200,body:{ok:true,snapshot:makeMockSnapshot()}})
+    await handleAssistantClusterMutate(s,{action:'create_node',templateKey:'alert-watch',reportMode:'escalate'})
+    assert.equal(recorded[0]?.body?.reportMode,'escalate')
+    await handleAssistantClusterMutate(s,{action:'update_node',nodeId:'n',reportMode:'copy'})
+    assert.equal(recorded[1]?.body?.reportMode,'copy')
+    await handleAssistantClusterOperate(s,{action:'wake_node',nodeId:'n',conversation:true,prompt:'上次结果'})
+    assert.equal(recorded[2]?.body?.conversation,true)
+    await handleAssistantClusterMutate(s,{action:'update_node',nodeId:'n',reportMode:'unknown'})
+    await handleAssistantClusterOperate(s,{action:'wake_node',nodeId:'n',conversation:true})
+    assert.equal(recorded.length,3)
+  })
+
   it('assistant_cluster_mutate routes all single actions over POST/PATCH/DELETE with Content-Length', async () => {
     recorded.length = 0
     const snap = makeMockSnapshot()

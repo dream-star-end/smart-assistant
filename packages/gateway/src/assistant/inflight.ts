@@ -155,6 +155,7 @@ function inboxItemToInflightItem(
     state: d.state,
     liveHint: d.liveHint,
     phase: item.payload.deliveryFailed === 1 ? '未送达对话 · 已保留'
+      : item.payload.clusterDirect === true ? '岗位直报 · 站内收件箱'
       : item.payload.office && d.state === 'completed' ? '复查回报' : inferWorkerPhase(d.agentId, d.liveHint, d.state),
     notifyPolicy: item.notifyPolicy,
     unread: item.state !== 'read' && !item.readAt,

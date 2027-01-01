@@ -146,6 +146,7 @@ function useClusterPushAndVisibility(
       if (
         f === null ||
         f.reason === "cluster" ||
+        f.reason === "mark_read" ||
         f.reason === "confirmation" ||
         f.reason === "worker_terminal"
       ) {
@@ -176,26 +177,35 @@ function useClusterPushAndVisibility(
 }
 
 function useClusterMutationRunner(
+  auth: AuthSession | null,
   applySnapshot: (next: AssistantClusterSnapshot, opts?: { refit?: boolean }) => boolean,
   flashHubBubble: (text: string) => void,
   showToast: ShowToastFn,
 ) {
   const [busyAction, setBusyAction] = useState(false);
+  const owner = useRef(0);
+  useEffect(() => {
+    setBusyAction(false);
+    return () => { owner.current++; };
+  },[auth]);
 
   const runMutation: RunMutationFn = useCallback(
     async (task, options) => {
+      const current = owner.current;
       setBusyAction(true);
       try {
         const res = await task();
+        if (current !== owner.current) return null;
         if (res?.snapshot) applySnapshot(res.snapshot, { refit: options?.refit });
         if (res?.reply) flashHubBubble(res.reply);
         if (options?.successMessage) showToast(options.successMessage, "success");
         return res;
       } catch (err) {
+        if (current !== owner.current) return null;
         showToast(extractErrorMessage(err, "操作失败，请稍后重试"), "error");
         return null;
       } finally {
-        setBusyAction(false);
+        if (current === owner.current) setBusyAction(false);
       }
     },
     [applySnapshot, flashHubBubble, showToast],
@@ -310,6 +320,7 @@ function useClusterSnapshotSync(params: {
 
   useClusterPushAndVisibility(auth, refreshSnapshot);
   const { busyAction, runMutation } = useClusterMutationRunner(
+    auth,
     applySnapshot,
     flashHubBubble,
     showToast,
@@ -409,16 +420,18 @@ function useNodeBasicOps(params: {
   );
 
   const handleWakeNode = useCallback(
-    async (nodeId: string) => {
-      if (!auth) return;
-      const res = await runMutation(() => wakeClusterNode(auth, nodeId, { reason: "manual_wake" }));
-      if (!res) return;
+    async (nodeId: string, prompt?: string) => {
+      if (!auth) return false;
+      const request = prompt ? { prompt, conversation: true, reason: "岗位直接对话" } : { reason: "manual_wake" };
+      const res = await runMutation(() => wakeClusterNode(auth, nodeId, request));
+      if (!res) return false;
       if (res.approvalPending) {
         showToast("唤醒触发了高危/受限护栏，已挂起等待你拍板", "warning");
         void refreshSnapshot(false);
       } else {
-        showToast("已发送唤醒指令", "success");
+        showToast(prompt ? "已发送给岗位，回复将保存在这里" : "已发送唤醒指令", "success");
       }
+      return true;
     },
     [auth, refreshSnapshot, runMutation, showToast],
   );
@@ -604,8 +617,11 @@ function useClusterCreateNodeOps(params: {
             scheduleMode: tpl.scheduleMode,
             intervalHours: tpl.intervalHours,
             templateKey: tpl.key,
-            connectToNodeId: CLUSTER_HUB_NODE_ID,
-            edgeLabel: tpl.defaultEdgeLabel,
+            reportMode: tpl.reportMode ?? (tpl.key === "alert-watch" ? "escalate" : "direct"),
+            ...(tpl.reportMode === "escalate" || tpl.key === "alert-watch" ? {
+              connectToNodeId: CLUSTER_HUB_NODE_ID,
+              edgeLabel: "仅需协调时升级",
+            } : {}),
           }),
         { successMessage: `已招入「${tpl.name}」，默认按需唤醒，请设置巡检时间` },
       );
