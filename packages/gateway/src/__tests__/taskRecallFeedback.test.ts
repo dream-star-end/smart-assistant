@@ -57,6 +57,26 @@ test('a requested replacement, ambiguous attribution or a one-off exception cann
   assert.equal(next.bias(same), 0.25)
 })
 
+test('a scoped follow-up cannot turn observed formatting into a standing preference', () => {
+  for (const query of [
+    '不要再用表格，仅此一次', '不要再用表格，只对本轮有效', '不要再用表格，今后还是照旧',
+    '不要再用表格，僅此一次', '不要再用表格，就这一次', '不要再用表格，下一次照常',
+    '不要再用表格，只是这一次', '不要再用表格，之后照旧', '不要再用表格，仅 此 一 次', '不要再用表格，this time only',
+  ]) {
+    clearRecallFeedback()
+    begin().finish(done)
+    const reply = begin(query)
+    assert.equal(reply.bias(table), 0.25, query)
+    assert.equal(reply.finish({ ...done, rows: [] })?.signal, undefined, query)
+    assert.equal(begin().bias(table), 0.25, query)
+  }
+  clearRecallFeedback()
+  begin('帮我做一份周报，限本轮生效').finish(done)
+  assert.equal(begin('这个格式很好').bias(table), 0, 'do not learn from an exceptional delivery')
+  begin().finish(done)
+  assert.equal(begin('不要再用表格，今后都改用清单').bias(table), -1)
+})
+
 test('check line counts and monetary units in the deliverable, not in the echoed instructions', () => {
   const units = { ...table, hook: '金额统一用万元' }
   const lines = { ...json, hook: '只写 2 行' }

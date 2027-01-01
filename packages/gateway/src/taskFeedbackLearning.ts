@@ -11,7 +11,7 @@ import {
 } from './taskFeedbackScope.js'
 import { feedbackScores } from './taskFeedbackScore.js'
 import type { Goal } from './taskMemoryIntent.js'
-import { feedbackNote } from './taskRecallFeedback.js'
+import { feedbackNote, isOneOffFeedback } from './taskRecallFeedback.js'
 
 const log = createLogger({ module: 'taskFeedback' })
 const limits = createLimitRegistry()
@@ -147,6 +147,7 @@ export function beginTaskLearning(
       })())
     },
     finish(query: string, answer: string, delivered: readonly Candidate[], observation?: Observation) {
+      if (isOneOffFeedback(query)) return
       const key = session._runningClientMessageId || session._currentDispatch?.clientMessageId || session._currentTurnKey
       const index = session._currentTurnIndex
       if (!key || !index || !current() || !answer.trim()) return

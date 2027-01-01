@@ -37,6 +37,20 @@ test('first-delivery scoring selects the offline trial, not a production memory 
   assert.deepEqual(plan(unrelated).unknown, [unrelated])
 })
 
+test('feedback scope selects the live correction chain without confusing it with trial scoring', () => {
+  const gateway = 'packages/gateway/src/'
+  for (const leaf of ['taskRecallFeedback', 'taskFeedbackLearning', 'taskFeedbackLedger']) {
+    const source = plan(`${gateway}${leaf}.ts`)
+    assert.deepEqual(source.unknown, [])
+    assert.ok(source.required.some(x => x.key === 'J36:feedback-scope'))
+    assert.ok(source.writes.includes('memory.feedback'))
+    assert.ok(!source.flows.some(x => x.id === 'J35'))
+    const check = plan(`${gateway}__tests__/${leaf}.test.ts`)
+    assert.ok(check.required.some(x => x.key === 'J36:feedback-scope'))
+    assert.deepEqual(check.writes, [])
+  }
+})
+
 test('moved runtime leaves still select their business regressions, not every journey', () => {
   const cases = [
     ['packages/protocol/src/serviceTiers.ts', ['J03', 'J04', 'J07']],

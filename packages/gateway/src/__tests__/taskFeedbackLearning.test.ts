@@ -150,6 +150,38 @@ test('rework needs a specific attributable aspect; silence, exceptions and faile
   }
 })
 
+test('temporary corrections and rework do not change the original receipt or the next session', async () => {
+  for (const [i, query] of [
+    '不要再用表格，仅此一次', '不要再用表格，只对本轮有效', '不要再用表格，今后还是照旧',
+    '表格格式不对，重做，仅这一回', '表格不对，重做，只针对这份报告',
+  ].entries()) {
+    const s = fixture(`exception-${i}`)
+    const note = { ...table, feedbackVersion: `exception-${i}` }
+    assert.match(await run(s, work, answer, [note]), /使用 Markdown 表格/)
+    await run(s, query, '已改为清单。', [])
+    await closeSessionsDb()
+    const events = await readFeedback(expected.scope, [feedbackNote(note)], Date.now())
+    assert.deepEqual(events.map(e => e.signal), ['match'], query)
+    const fresh = fixture(`after-exception-${i}`)
+    assert.match(await run(fresh, work, '已收到。', [note, alt]), /使用 Markdown 表格/, query)
+  }
+})
+
+test('an exceptional delivery leaves no match, deferred judgement or receipt to endorse later', async () => {
+  const s = fixture('exceptional-delivery')
+  const note = { ...table, feedbackVersion: 'single-use' }
+  const id = feedbackNote(note)
+  let judges = 0
+  const deps = services({ judge: async () => { judges++; return [] } })
+  const turn = beginTaskLearning(s, 'produce', true, deps)!
+  s._currentTurnIndex = s.turns = 1
+  s._currentTurnKey = 'one-off'
+  await turn.finish('帮我做一份周报，限本轮生效', answer, [note, alt], { matches: [{ id, kind: 'table' }] })
+  assert.equal(judges, 0)
+  assert.equal(beginTaskLearning(s, undefined, true, deps), undefined)
+  assert.deepEqual(await readFeedback(expected.scope, [id], Date.now()), [])
+})
+
 test('a named custom label binds to one prior output, not a quotation, an intervening task or a never-used field', async () => {
   for (const [i, text] of ['以后别再用「累计回款」', '以后就用「累计回款」', '翻译：以后别再用「累计回款」',
     '别再用「其他标题」', '以后别再用「累计回款」', '以后别再用「累计回款」'].entries()) {
