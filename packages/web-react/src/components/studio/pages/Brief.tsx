@@ -233,7 +233,7 @@ function missingFirstPlanServices(view: StudioProjectView, providers: ProvidersV
   if (view.project.settings.awaitingReason !== 'approve_plan' || view.takes.length > 0) return []
   const missing = (kind: MediaKind) => {
     const channel = providers.kinds.find(row => row.kind === kind)
-    return channel && (channel.state === 'disabled' || channel.state === 'unconfigured') &&
+    return channel?.state === 'unconfigured' &&
       !channel.providers.some(p => p.state === 'ready' || p.state === 'offline')
   }
   const pending = view.shots.filter(shot => shot.status === 'planned' && !shot.activeTakeId)

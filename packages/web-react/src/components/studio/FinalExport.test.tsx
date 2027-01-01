@@ -263,16 +263,22 @@ describe('final page export (OCV5-593 FE-6)', () => {
     const v = view([film({ id: 'legacy', ownerId: 'p', key: '1080p-burn', version: 1 })])
     v.shots = [{ id: 'shot', ordinal: 0, status: 'ready', spec: {}, activeTakeId: 'take' }]
     v.workflow = {
-      nodes: [{ id: 'cut', kind: 'compose_cut', config: {}, activeTakeId: 'legacy', stale: true }],
-      edges: [], timeline: { clips: [], audioTracks: [], resolution: '1080p', subtitles: 'burn' },
-    } as never
+      nodes: [{
+        id: 'cut', projectId: 'p', kind: 'compose_cut', label: '合成',
+        position: { x: 0, y: 0 }, config: {}, status: 'succeeded',
+        activeTakeId: 'legacy', stale: true, outputData: null, lastError: null,
+        progress: 100, progressLabel: '', groupId: null, createdAt: '', updatedAt: '',
+      }],
+      directorTurns: [], edges: [],
+      timeline: { clips: [], audioTracks: [], resolution: '1080p', subtitles: 'burn' },
+    }
     requestExport.mockResolvedValue({ queued: true })
     const { rerender } = render(<FinalPage auth={auth} view={v} onOpenBoard={() => {}} />)
     fireEvent.click(screen.getByRole('button', { name: '720p' }))
     await act(async () => { fireEvent.click(screen.getByTestId('final-export')) })
     expect(requestExport.mock.calls[0]?.[2]).not.toHaveProperty('composeNodeId')
-    const edited = { ...v, workflow: { ...v.workflow!, timeline: {
-      ...v.workflow!.timeline, composeNodeId: 'cut', revisionId: 'r1',
+    const edited: StudioProjectView = { ...v, workflow: { ...v.workflow, timeline: {
+      ...v.workflow.timeline, composeNodeId: 'cut', revisionId: 'r1',
     } } }
     rerender(<FinalPage auth={auth} view={edited} onOpenBoard={() => {}} />)
     fireEvent.click(screen.getByRole('button', { name: '720p' }))
