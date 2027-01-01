@@ -108,7 +108,22 @@ export function makeIndex(definition, catalog) {
     const entry = owners.get(module)
     return entry ? { module, entry } : null
   }
-  return { contracts, tests, references, locate, unowned, retired }
+  // An exact subscriber on a shared shell is not the whole product surface.
+  // Only named source files can retain both routes; never widen a directory.
+  const sharedEntries = new Map()
+  for (const row of contracts.values()) {
+    if (row.sharedEntries === undefined) continue
+    if (!Array.isArray(row.sharedEntries)) throw Error('invalid shared entry list')
+    for (const file of row.sharedEntries) {
+      if (
+        typeof file !== 'string' || !/^[\w.@+-]+(?:\/[\w.@+-]+)+$/.test(file) ||
+        file.split('/').some(s => s === '.' || s === '..') ||
+        sharedEntries.has(file) || locate(file)?.entry.id !== row.id
+      ) throw Error(`invalid shared entry: ${row.id}`)
+      sharedEntries.set(file, row)
+    }
+  }
+  return { contracts, tests, references, sharedEntries, locate, unowned, retired }
 }
 export function loadIndex(root = '.') {
   const read = (f) => JSON.parse(readFileSync(join(root, f), 'utf8'))
@@ -137,7 +152,15 @@ export function route(index, plan, { previous, intent = '' } = {}) {
       hints.push({ file, domain: ref.id, referenceOnly: true })
     } else unmatched.push(file)
   }
+  const changed = new Set(plan.files)
+  for (const [file, entry] of index.sharedEntries) {
+    if (changed.has(file) && !plan.unknown.includes(file)) attach(entry, file)
+  }
   if (previous) {
+    for (const [file, entry] of previous.sharedEntries) {
+      if ((changed.has(file) || changed.has(domainPath)) && index.sharedEntries.get(file)?.id !== entry.id)
+        retired.add(entry.id)
+    }
     for (const file of plan.files) {
       // Retiring a fixture, reference or test must not be hidden by a new
       // source mapping. Former targets remain visible even after reclassification.

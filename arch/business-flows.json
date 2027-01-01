@@ -3177,6 +3177,113 @@
       "tests": [
         "packages/commercial/src/__tests__/opsMonitorConditionContract.test.ts"
       ]
+    },
+    {
+      "id": "J33",
+      "title": "常驻岗位直报与事件跟踪",
+      "keywords": [
+        "岗位直报",
+        "岗位汇报",
+        "事件跟踪",
+        "直报收件箱",
+        "异常升级"
+      ],
+      "reads": [],
+      "writes": [
+        "cluster.report"
+      ],
+      "journey": "汇报策略与连线 → 事件去重与恢复 → 终态和收件箱对账 → 全局提醒与指定报告已读",
+      "identity": "用户 + 岗位 + 运行号 + 事件号 + 收件箱任务号",
+      "expect": "直报只入本人站内一次，知会仅留账；进展不销案，明确恢复后允许复发；仅显式协调按有效连线升级。全局不透露正文，收起不标读",
+      "counterexample": "重复告警、伪造升级、迟到终态不重派；忙锁回滚后仅补一次，缺主会话或永久失败留账但不冒称送达",
+      "targets": [
+        "policy",
+        "reconcile",
+        "notice"
+      ],
+      "paths": [
+        "packages/gateway/src/assistant/clusterRuntime.ts",
+        "packages/gateway/src/assistant/clusterJournal.ts",
+        "packages/gateway/src/assistant/clusterStore.ts",
+        "packages/gateway/src/assistant/clusterReporting.ts",
+        "packages/gateway/src/assistant/clusterCommand.ts",
+        "packages/gateway/src/assistant/clusterHttp.ts",
+        "packages/gateway/src/assistant/callbackInbox.ts"
+      ],
+      "readerPaths": [
+        "packages/gateway/src/assistant/clusterStoreHelpers.ts",
+        "packages/gateway/src/assistant/inflight.ts",
+        "packages/gateway/src/assistant/inflightPush.ts",
+        "packages/protocol/src/assistantCluster.ts",
+        "packages/web-react/src/lib/assistantClusterApi.ts",
+        "packages/web-react/src/lib/assistantPush.ts",
+        "packages/web-react/src/components/cluster/AssistantClusterWorkspace.tsx",
+        "packages/web-react/src/components/cluster/ClusterInspector.tsx",
+        "packages/web-react/src/components/cluster/ClusterReporting.tsx",
+        "packages/web-react/src/components/cluster/useClusterWorkspaceState.ts",
+        "packages/web-react/src/components/cluster/ClusterCreateNodeModal.tsx",
+        "packages/web-react/src/components/cluster/ClusterEdgeInspector.tsx",
+        "packages/web-react/src/components/cluster/ClusterNodeExecutionSection.tsx",
+        "packages/web-react/src/components/cluster/ClusterOverview.tsx",
+        "packages/web-react/src/components/chat/ClusterDirectNotice.tsx",
+        "packages/web-react/src/components/chat/AppChatViewport.tsx",
+        "packages/mcp-memory/src/memoryServerCluster.ts",
+        "packages/mcp-memory/src/assistantToolDefs.ts"
+      ],
+      "tests": [
+        "packages/gateway/src/assistant/__tests__/clusterRuntime.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterRoutes.test.ts",
+        "packages/web-react/src/components/cluster/AssistantClusterWorkspace.test.tsx",
+        "packages/mcp-memory/src/__tests__/assistantClusterTools.test.ts",
+        "packages/gateway/src/assistant/__tests__/callbackInbox.test.ts"
+      ]
+    },
+    {
+      "id": "J34",
+      "title": "岗位直聊、审批与隔离",
+      "keywords": [
+        "岗位直聊",
+        "岗位对话",
+        "专业岗私聊",
+        "常驻岗位独立履职"
+      ],
+      "reads": [],
+      "writes": [
+        "cluster.thread"
+      ],
+      "journey": "Web 或 MCP 直问 → 校验岗位与额度 → 等待明确审批 → 原岗位执行并保存专属问答 → 按身份回读",
+      "identity": "用户 + 岗位 + 待决请求 + 执行号",
+      "expect": "只唤醒指定岗位一次；审批后保留原问题与直聊语义。重启后问答仍按用户和岗位隔离，不进入团队报告或定时上下文",
+      "counterexample": "拒绝、重复提交或暂停不执行；含升级标记的私聊不接力、不发直报、不改变跟踪状态；切换账号不串读",
+      "targets": [
+        "scoped-thread",
+        "approval",
+        "tools",
+        "web"
+      ],
+      "paths": [
+        "packages/gateway/src/assistant/clusterRuntime.ts",
+        "packages/gateway/src/assistant/clusterJournal.ts",
+        "packages/gateway/src/assistant/clusterStore.ts",
+        "packages/gateway/src/assistant/clusterHttp.ts",
+        "packages/gateway/src/assistant/confirmations.ts"
+      ],
+      "readerPaths": [
+        "packages/protocol/src/assistantCluster.ts",
+        "packages/web-react/src/lib/assistantClusterApi.ts",
+        "packages/mcp-memory/src/memoryServerCluster.ts",
+        "packages/mcp-memory/src/assistantToolDefs.ts",
+        "packages/web-react/src/components/cluster/AssistantClusterWorkspace.tsx",
+        "packages/web-react/src/components/cluster/ClusterInspector.tsx",
+        "packages/web-react/src/components/cluster/ClusterReporting.tsx",
+        "packages/web-react/src/components/cluster/useClusterWorkspaceState.ts"
+      ],
+      "tests": [
+        "packages/gateway/src/assistant/__tests__/clusterRuntime.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterRoutes.test.ts",
+        "packages/mcp-memory/src/__tests__/assistantClusterTools.test.ts",
+        "packages/web-react/src/components/cluster/AssistantClusterWorkspace.test.tsx"
+      ]
     }
   ],
   "artifacts": [

@@ -225,6 +225,9 @@
     },
     {
       "id": "client-web-chat-thread",
+      "sharedEntries": [
+        "packages/web-react/src/components/chat/AppChatViewport.tsx"
+      ],
       "title": "Web对话主链、输入发送、消息与工具卡渲染",
       "modules": [
         "web-domain-chat"

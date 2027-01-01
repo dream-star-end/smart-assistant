@@ -6,7 +6,14 @@ import { dirname, join } from 'node:path'
 import { digest } from './plan.mjs'
 const id = (v) => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:@/-]{0,199}$/.test(v)
 const sha = (v) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
-const instant = (v) => (typeof v === 'string' && /Z$/.test(v) ? Date.parse(v) : Number.NaN)
+// Date.parse can normalize an impossible day into another month. Require a UTC round trip.
+export const utc = (value) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value))
+    return Number.NaN
+  const ms = Date.parse(value)
+  const iso = value.includes('.') ? value : value.replace('Z', '.000Z')
+  return Number.isFinite(ms) && new Date(ms).toISOString() === iso ? ms : Number.NaN
+}
 const tag = (outcome, reason) => ({ outcome, reason })
 export const proofKey = (spec, tree) => digest({ schema: 1, tree, ...spec })
 function projectOne(spec, tree, manifest, observations, now) {
@@ -20,7 +27,7 @@ function projectOne(spec, tree, manifest, observations, now) {
     !sha(expected?.artifact) ||
     !sha(expected.fixture) ||
     !id(expected.runner) ||
-    !(instant(manifest.notBefore) <= now && now < instant(manifest.expiresAt))
+    !(utc(manifest.notBefore) <= now && now < utc(manifest.expiresAt))
   ) {
     return tag('unverified', 'missing-or-stale-binding')
   }
@@ -34,8 +41,8 @@ function projectOne(spec, tree, manifest, observations, now) {
       x.artifact === expected.artifact &&
       x.fixture === expected.fixture &&
       x.runner === expected.runner &&
-      instant(manifest.notBefore) <= instant(x.observedAt) &&
-      instant(x.observedAt) <= now,
+      utc(manifest.notBefore) <= utc(x.observedAt) &&
+      utc(x.observedAt) <= now,
   )
   if (matches.length !== 1)
     return tag('unverified', matches.length ? 'ambiguous' : 'no-current-observation')
@@ -44,6 +51,10 @@ function projectOne(spec, tree, manifest, observations, now) {
   if (!id(x.receipt) || !sha(x.evidenceDigest)) return tag('unverified', 'missing-receipt')
   if (x.actual === false || x.negativeControl === false || x.exitCode > 0)
     return tag('failed', 'assertion-or-process')
+  // One target per index slot. Missing bytes lose their binding fields, not
+  // their target key. Never let a damaged duplicate certify its good sibling.
+  if (observations.some((row) => row !== x && row?.key === spec.key))
+    return tag('unverified', 'ambiguous')
   // A plain exit 0, attachment, satisfied lease, callback or unqualified pass is not sufficient.
   if (
     x.exitCode !== 0 ||

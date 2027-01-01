@@ -934,3 +934,114 @@ test('partial declarations cannot prove independence or erase known collisions',
   assert.deepEqual(result.peers.map(x => x.action), ['unknown', 'serialize-files', 'independent'])
   assert.equal(compare(plan(shared), { ...plan('docs/old.md'), removed: ['J01'] }).action, 'unknown')
 })
+
+// Synthetic records never serve as release receipts. Exercise the detached index and files.
+function evidenceFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'impact-binding-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const index = join(dir, 'index.json')
+  const spec = plan(shared).required[0]
+  const tree = 'a'.repeat(40)
+  const target = { artifact: 'b'.repeat(64), fixture: 'c'.repeat(64), runner: 'fixture' }
+  const scope = { task: 'sample', environment: 'test', tree }
+  const manifest = { ...scope, targets: { [spec.key]: target },
+    notBefore: '2028-02-29T00:00:00Z', expiresAt: '2028-03-03T00:00:00Z' }
+  const now = Date.parse('2028-03-02T00:00:00Z')
+  const record = { ...scope, ...target, key: spec.key, receipt: 'r1', proof: proofKey(spec, tree),
+    observedAt: '2028-02-29T12:00:00.000Z', exitCode: 0, skipped: false,
+    executed: true, actual: true, negativeControl: true }
+  const check = (fields = {}, dates = {}, extra = []) => {
+    const row = { ...record, ...fields }
+    const evidenceDigest = digest(row)
+    writeFileSync(join(dir, `${evidenceDigest}.json`), JSON.stringify(row))
+    writeFileSync(index, JSON.stringify([{ key: spec.key, receipt: row.receipt, evidenceDigest }, ...extra]))
+    return project({ required: [spec], unknown: [], removed: [] }, tree,
+      { ...manifest, ...dates }, readObservations(index), now)
+  }
+  return { check, record }
+}
+
+test('invalid calendar dates cannot establish an observation or either end of the evidence window', (t) => {
+  const { check } = evidenceFixture(t)
+  assert.equal(check().overall, 'passed')
+  assert.equal(check({ observedAt: '2028-03-01T00:00:00Z' }).overall, 'passed')
+  const invalid = '2028-02-30T00:00:00Z'
+  assert.equal(check({ observedAt: invalid }).overall, 'unverified')
+  assert.equal(check({ observedAt: '2028-03-01T01:00:00Z' }, { notBefore: invalid }).overall, 'unverified')
+  assert.equal(check({}, { expiresAt: '2028-02-31T12:00:00Z' }).overall, 'unverified')
+})
+
+test('a broken second index entry for the same target cannot disappear behind valid bytes', (t) => {
+  const { record, check } = evidenceFixture(t)
+  const broken = { key: record.key, receipt: record.receipt, evidenceDigest: 'd'.repeat(64) }
+  assert.equal(check({}, {}, [broken]).overall, 'unverified')
+  assert.equal(check({}, {}, [{ ...broken, evidenceDigest: null }]).overall, 'unverified')
+  assert.equal(check({}, {}, [{ ...broken, key: 'different:target' }]).overall, 'passed')
+  assert.equal(check({ negativeControl: false }, {}, [broken]).overall, 'failed')
+})
+
+test('known false passes survive missing clocks and incomplete checks cannot claim zero', async () => {
+  const { score } = await import('../impact/score.mjs')
+  const row = { files: [shared], required: ['J01', 'J14'], critical: ['J01'],
+    warmMs: 8, previousWaitMs: 1000, waitMs: 900, falsePasses: 0 }
+  const run = fields => score(map, [{ ...row, id: 1 }, { ...row, id: 2, ...fields }])
+  const partial = run({ warmMs: undefined, falsePasses: 3 })
+  assert.equal(partial.summary.falsePasses, 3)
+  assert.equal(partial.summary.timed, 1)
+  assert.equal(partial.summary.falsePassSamples, 2)
+  assert.equal(partial.observation, 'insufficient')
+  assert.equal(run({ falsePasses: undefined }).summary.falsePasses, null)
+  assert.equal(run({ falsePasses: null }).summary.falsePassSamples, 1)
+  assert.equal(run({}).summary.falsePasses, 0)
+  assert.equal(score(map, []).summary.falsePasses, null)
+})
+
+test('cluster direct reports retain private inbox and coordination checks without claiming writes from Web', () => {
+  const ui = 'packages/web-react/src/components/'
+  const directNotice = plan(`${ui}chat/ClusterDirectNotice.tsx`)
+  const reporting = plan('packages/gateway/src/assistant/clusterReporting.ts')
+  assert.ok(directNotice.required.some(x => x.key === 'J33:notice'))
+  assert.deepEqual(directNotice.writes, [])
+  assert.equal(compare(directNotice, reporting).action, 'joint-replay')
+  assert.equal(compare(directNotice, plan(`${ui}chat/AppChatViewport.tsx`)).action, 'independent')
+  for (const file of ['ClusterCreateNodeModal', 'ClusterEdgeInspector', 'ClusterInspector', 'ClusterReporting']) {
+    const surface = plan(`${ui}cluster/${file}.tsx`)
+    assert.ok(surface.flows.some(f => f.id === 'J33'), file)
+    assert.ok(!surface.writes.includes('cluster.report'), file)
+  }
+  const journal = plan('packages/gateway/src/assistant/clusterJournal.ts')
+  assert.ok(journal.required.some(x => x.key === 'J33:reconcile'))
+  assert.ok(journal.required.some(x => x.key === 'J34:scoped-thread'))
+  const policy = plan('packages/gateway/src/assistant/confirmations.ts')
+  assert.ok(policy.required.some(x => x.key === 'J34:approval'))
+  assert.ok(plan('packages/mcp-memory/src/memoryServerCluster.ts').required.some(x => x.key === 'J34:tools'))
+  assert.ok(!directNotice.flows.some(x => x.id === 'J34'))
+  assert.deepEqual(plan(`${ui}cluster/AnotherScreen.tsx`).flows, [])
+})
+
+test('a precise shared entry retains domain checks, unlike a narrow subscriber', async () => {
+  const { loadIndex, makeIndex, route } = await import('../impact/domains.mjs')
+  const domain = 'client-web-chat-thread'
+  const shell = 'packages/web-react/src/components/chat/AppChatViewport.tsx'
+  const notice = 'packages/web-react/src/components/chat/ClusterDirectNotice.tsx'
+  const index = loadIndex()
+  const all = plan(shell, notice)
+  assert.deepEqual(all.unknown, [])
+  assert.ok(all.flows.some(f => f.id === 'J33'))
+  const selected = route(index, all)
+  assert.deepEqual(selected.routes.map(x => x.id), [domain])
+  assert.deepEqual(selected.unmatched, [])
+  assert.deepEqual(route(index, plan(notice)).routes, [])
+  const old = read('arch/business-domains.json')
+  const row = old.domains.find(x => x.id === domain)
+  const tests = [...row.tests]
+  assert.deepEqual(selected.routes[0].tests, tests)
+  const modules = read('arch/modules.json')
+  row.sharedEntries = undefined
+  const removed = route(makeIndex(modules, old), all, { previous: index })
+  assert.ok(removed.retired.includes(domain))
+  for (const invalid of [[shell, shell], [tests[0]], ['**.tsx'], ['../bad.ts'], ['other.ts']]) {
+    row.sharedEntries = invalid
+    assert.throws(() => makeIndex(modules, old), /shared entry/)
+  }
+})
