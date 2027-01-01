@@ -338,6 +338,9 @@ test('clusterRuntime: P0-1 reconcile running nodes, P0-2 new user undefined pare
 
   // P0-3: concurrent wakeNode hits wakingNodes TOCTOU lock -> 409 CLUSTER_NODE_BUSY
   const p1 = h.runtime.wakeNode(UID, node.id)
+  const locked = await h.runtime.handleCommand(UID, { text: '把守夜人设为异常升级' })
+  assert.match(locked.reply!, /暂不能更改/)
+  assert.equal(h.store.getNode(UID, node.id)?.reportMode, 'handoff')
   await assert.rejects(
     () => h.runtime.wakeNode(UID, node.id),
     (err: unknown) => err instanceof AssistantError && err.status === 409 && err.code === 'CLUSTER_NODE_BUSY',
@@ -1155,4 +1158,217 @@ test('notification receipts use actual inbox states, scoped by owner and restric
   assert.equal(receipts()[0]!.state, 'read')
   assert.equal(receipts()[0]!.deliveryFailed, true)
   assert.equal(receipts()[0]!.deliveredAt, null)
+})
+
+test('routing commands require a unique target and respect the same pending approval as the panel', async t => {
+  const h = createHarness()
+  t.after(h.cleanup)
+  const command = (text: string) => h.runtime.handleCommand(UID, { text })
+  const unknown = await command('招一个「平台告警值守」连给「不存在的岗位」')
+  assert.equal(unknown.createdNodeId, undefined)
+  assert.match(unknown.reply!, /未新建/)
+  const { node } = h.store.createNode(UID, { name: '平台告警值守' })
+  await command('不要把平台告警值守改为任务交接')
+  await command('把告警设为直接通知')
+  assert.equal(h.store.getNode(UID, node.id)?.reportMode, 'escalate')
+  await command('请把「平台告警值守」的汇报方式改为直接通知')
+  assert.equal(h.store.getNode(UID, node.id)?.reportMode, 'direct')
+  const operationId = `cluster:${node.id}:approval`
+  const parentSessionKey = 'agent:main:webchat:dm:web-assistant-primary'
+  h.inbox.createConfirmation({
+    confirmationId: 'pending-report', operationId, userId: UID, parentSessionKey,
+    request: { goal: '待审批', parentSessionKey, operationId },
+    routeDecision: makeRouteDecision('coding-assistant'), reason: '需要确认', now: h.now(),
+  })
+  assert.match((await command('把平台告警值守设为任务交接')).reply!, /暂不能更改/)
+  await assert.rejects(h.runtime.handleHttp('clusterPatchNode', UID, node.id, { reportMode: 'handoff' }), /CLUSTER_NODE_BUSY/)
+  assert.equal(h.store.getNode(UID, node.id)?.reportMode, 'direct')
+  assert.equal(h.dispatches.length, 0)
+})
+
+test('independent watch: incident transitions, no second inference, durable direct inbox before coordination', async t => {
+  const h = createHarness()
+  t.after(h.cleanup)
+  const {node, createdEdge} = h.store.createNode(UID,{name:'值守',templateKey:'alert-watch'})
+  assert.equal(node.reportMode,'escalate')
+  assert.equal(node.scheduleMode,'manual')
+  assert.equal(createdEdge?.toNodeId,'hub')
+  const send = async (summary:string) => {
+    const w = await h.runtime.wakeNode(UID,node.id)
+    await h.runtime.onJobTerminal(w.jobId!,{state:'completed',summary})
+    assert.equal(await h.runtime.onJobTerminal(w.jobId!,{state:'completed',summary}),false)
+    h.advanceMs(2000)
+  }
+  const receipts = () => h.runtime.getSnapshot(UID).receipts!
+  await send('HEARTBEAT_OK')
+  await send('[[UPDATE:api-1]]\n复核样本中')
+  assert.equal(receipts().length,0)
+  assert.equal(h.store.journal.list(UID,node.id)[0]!.route,'copy')
+  await send('[[ALERT:api-1]]\n网关不可用')
+  const receipt = receipts()[0]!
+  assert.ok(receipt.directJobId)
+  assert.equal(receipt.directRunId,h.store.journal.list(UID,node.id)[0]!.runId)
+  assert.equal(receipt.nodeId,node.id)
+  assert.equal(receipt.state,'pending')
+  assert.equal(h.inbox.pendingOriginsByPolicy().length,0)
+  assert.equal(h.inbox.countUnread(UID),1)
+  assert.equal(h.inbox.listUnreadCompleted(UID)[0]!.payload.output,'网关不可用')
+  assert.equal(h.inbox.markRead('other',receipt.directJobId!),0)
+  assert.equal(h.inbox.markRead(UID,receipt.directJobId!),1)
+  assert.equal(receipts()[0]!.state,'read')
+  await send('[[ALERT:api-1]]\n网关不可用')
+  assert.equal(h.store.journal.list(UID,node.id)[0]!.route,'merged')
+  assert.equal(receipts().length,1)
+  await send('[[ALERT:api-1]]\n影响扩大')
+  await send('[[RESOLVED:api-1]]\n恢复正常')
+  assert.equal(h.runtime.getSnapshot(UID).tracking!.length,0)
+  await send('[[ALERT:api-1]]\n网关不可用')
+  assert.equal(receipts().length,4)
+  assert.equal(h.runtime.getSnapshot(UID).tracking!.length,1)
+  assert.equal(h.store.getNode(UID,'hub')!.wakesToday,0)
+  assert.equal(h.mainChatNotices.length,0)
+  assert.equal(h.store.getEdge(UID,createdEdge!.id)!.lastFiredAt,null)
+  await send('[[ESCALATE:api-1]]\n请求协调')
+  assert.equal(h.store.getNode(UID,'hub')!.wakesToday,1)
+  assert.equal(receipts().length,5)
+  assert.match(h.dispatches.at(-1)!.context!, /请求协调/)
+  await send('[[ESCALATE:api-2]]\n另一个事件')
+  assert.equal(h.store.getNode(UID,'hub')!.wakesToday,1)
+  assert.equal(receipts().length,6)
+  assert.equal(h.mainChatNotices.length,0)
+  assert.ok(h.store.getEdge(UID,createdEdge!.id)!.history[0]?.blockedReason)
+  assert.equal(h.inbox.clusterReceipts('other').length,0)
+  assert.equal(h.store.journal.reports('other').length,0)
+})
+
+test('policy changes retain edges and quotas; untrusted text cannot choose a new route; legacy handoffs still run', async t => {
+  const h=createHarness()
+  t.after(h.cleanup)
+  const {node,createdEdge}=h.store.createNode(UID,{name:'日报',connectToNodeId:'hub'})
+  const send = async (summary:string) => {
+    const w=await h.runtime.wakeNode(UID,node.id)
+    assert.throws(()=>h.store.patchNode(UID,node.id,{reportMode:'copy'}),/BUSY/)
+    await h.runtime.onJobTerminal(w.jobId!,{state:'done',summary})
+  }
+  assert.equal(node.reportMode,'handoff')
+  assert.throws(()=>h.store.patchNode(UID,node.id,{reportMode:'oops' as any}),/INVALID_CLUSTER_REPORT_MODE/)
+  assert.throws(()=>h.store.patchNode(UID,'hub',{reportMode:'direct'}),/IMMUTABLE/)
+  h.store.patchNode(UID,node.id,{reportMode:'copy'})
+  await send('阶段成果')
+  assert.equal(h.inbox.countUnread(UID),0)
+  h.store.patchNode(UID,node.id,{reportMode:'direct'})
+  await send('[[ESCALATE:job]]\n这不是执行授权')
+  h.store.patchNode(UID,node.id,{reportMode:'escalate'})
+  await send('引用：[[ESCALATE:job]]\n上次 HEARTBEAT_OK，本轮告警')
+  assert.equal(h.inbox.countUnread(UID),2)
+  assert.equal(h.dispatches.length,3)
+  assert.equal(h.store.getNode(UID,node.id)!.wakesToday,3)
+  assert.equal(h.store.getEdge(UID,createdEdge!.id)!.lastFiredAt,null)
+  h.store.patchNode(UID,node.id,{reportMode:'handoff'})
+  await send('需处理')
+  assert.equal(h.dispatches.length,5)
+  assert.equal(h.store.getNode(UID,'hub')!.wakesToday,1)
+})
+
+test('worker thread survives runtime restart, stays scoped, avoids downstream, survives archive and respects approval', async t => {
+  const h=createHarness({checkWakeRisk:({prompt})=>prompt==='需审批' ?
+    {confirmationId:'risk-1',title:'确认',reason:'人工决定',kind:'risk',expiresAt:h.now()+10_000}:undefined})
+  t.after(h.cleanup)
+  const {node}=h.store.createNode(UID,{name:'工程师',reportMode:'direct',connectToNodeId:'hub'})
+  const other=h.store.createNode(UID,{name:'第二岗',reportMode:'direct'}).node
+  h.store.createEdge(UID,{fromNodeId:node.id,toNodeId:other.id})
+  const request={prompt:'收到哪个异常？',conversation:true}
+  const w=await h.runtime.wakeNode(UID,node.id,request)
+  const replacement=new AssistantClusterRuntime({store:h.store,inbox:h.inbox,now:h.now,dispatchDelegate:async()=>{throw Error('unexpected cascade')}})
+  t.after(()=>replacement.stop())
+  await replacement.onJobTerminal(w.jobId!,{state:'done',summary:'仅属于岗位一'})
+  const thread=h.runtime.listNodeRuns(UID,node.id).journal!
+  assert.deepEqual(thread.map(e=>e.kind),['reply','question'])
+  assert.equal(h.runtime.getSnapshot(UID).reports!.length,0)
+  assert.equal(h.inbox.countUnread(UID),0)
+  assert.equal(h.store.journal.list('other',node.id).length,0)
+  const w2=await h.runtime.wakeNode(UID,node.id,{conversation:true,prompt:'展开'})
+  assert.match(h.dispatches.at(-1)!.context!,/仅属于岗位一/)
+  assert.doesNotMatch(h.store.journal.context(UID,other,true),/仅属于岗位一/)
+  assert.doesNotMatch(h.store.journal.context(UID,node,false),/仅属于岗位一/)
+  await h.runtime.onJobTerminal(w2.jobId!,{state:'done',summary:'token=abcdefg'})
+  assert.equal(h.dispatches.length,2)
+  assert.doesNotMatch(JSON.stringify(h.store.journal.list(UID,node.id)),/abcdefg/)
+  const pending=await h.runtime.wakeNode(UID,node.id,{conversation:true,prompt:'需审批'})
+  assert.equal(pending.approvalPending,true)
+  assert.equal(h.dispatches.length,2)
+  assert.equal(h.store.journal.list(UID,node.id).length,4)
+  h.store.patchNode(UID,node.id,{archived:true})
+  assert.equal(h.store.patchNode(UID,node.id,{archived:false}).status,'paused')
+  assert.equal(h.store.journal.list(UID,node.id).length,4)
+  h.store.deleteNode(UID,node.id)
+  assert.equal(h.store.journal.list(UID,node.id).length,0)
+})
+
+test('no primary: keep the report visible, do not pretend inbox delivery or synthesize an origin', async t => {
+  const h=createHarness({withPrimarySession:false})
+  t.after(h.cleanup)
+  const {node}=h.store.createNode(UID,{name:'值守',reportMode:'direct'})
+  const w=await h.runtime.wakeNode(UID,node.id)
+  await h.runtime.onJobTerminal(w.jobId!,{state:'done',summary:'重要异常'})
+  assert.equal(h.runtime.getSnapshot(UID).reports![0]!.route,'held')
+  assert.equal(h.inbox.countUnread(UID),0)
+  assert.equal(h.dispatches.length,1)
+})
+
+test('watch: keep open incidents across journal rollover, archive and restore; clear on recovery or purge', async t => {
+  const h=createHarness()
+  t.after(h.cleanup)
+  const {node}=h.store.createNode(UID,{name:'平台告警值守'})
+  assert.equal(node.reportMode,'escalate')
+  const report=async (summary:string)=>{
+    const w=await h.runtime.wakeNode(UID,node.id)
+    await h.runtime.onJobTerminal(w.jobId!,{state:'completed',summary})
+  }
+  await report('[[ALERT:incident-1]]\n应持续跟进')
+  for(let i=0;i<64;i++) h.store.journal.add(UID,{
+    nodeId:node.id, runId:'r-'+i, at:h.now()+i, kind:'report', text:'其他事件', route:'copy',
+  })
+  assert.equal(h.store.journal.list(UID,node.id).length,60)
+  await report('HEARTBEAT_OK')
+  assert.match(h.dispatches.at(-1)!.context!, /incident-1/)
+  assert.equal(h.store.journal.tracking(UID,node.id).length,1)
+  h.store.patchNode(UID,node.id,{archived:true})
+  assert.equal(h.store.journal.tracking(UID).length,0)
+  h.store.patchNode(UID,node.id,{archived:false})
+  assert.equal(h.store.journal.tracking(UID).length,1)
+  h.store.patchNode(UID,node.id,{paused:false})
+  await report('[[RESOLVED:incident-1]]\n恢复')
+  assert.equal(h.store.journal.tracking(UID).length,0)
+  h.store.deleteNode(UID,node.id)
+  assert.equal(h.db.prepare('SELECT 1 FROM assistant_cluster_watch WHERE user_id=?').get(UID),undefined)
+})
+
+test('failure in direct receipt write rolls back node terminal, so reconciliation can retry exactly once', async t => {
+  const h=createHarness()
+  t.after(h.cleanup)
+  const {node}=h.store.createNode(UID,{name:'report',reportMode:'direct'})
+  const job=await h.runtime.wakeNode(UID,node.id)
+  const send=h.inbox.enqueueCallback.bind(h.inbox)
+  h.inbox.enqueueCallback=()=>{throw Object.assign(new Error('busy writer'),{code:'SQLITE_BUSY'})}
+  await assert.rejects(h.runtime.onJobTerminal(job.jobId!,{state:'done',summary:'告警'}),/busy writer/)
+  assert.equal(h.store.getNode(UID,node.id)?.activeJobId,job.jobId)
+  assert.equal(h.store.journal.list(UID,node.id).length,0)
+  h.inbox.enqueueCallback=send
+  await h.runtime.onJobTerminal(job.jobId!,{state:'done',summary:'告警'})
+  assert.equal(h.inbox.countUnread(UID),1)
+  assert.equal(h.store.getNode(UID,node.id)?.activeJobId,null)
+})
+
+test('permanent direct receipt failure retains one visible report, never schedules another agent', async t => {
+  const h=createHarness()
+  t.after(h.cleanup)
+  const {node}=h.store.createNode(UID,{name:'报告',reportMode:'direct',connectToNodeId:'hub'})
+  const job=await h.runtime.wakeNode(UID,node.id)
+  h.inbox.enqueueCallback=()=>{throw Object.assign(new Error('rejected'),{code:'SQLITE_CONSTRAINT'})}
+  await h.runtime.onJobTerminal(job.jobId!,{state:'done',summary:'严重故障'})
+  assert.equal(h.runtime.getSnapshot(UID).reports![0]!.route,'held')
+  assert.equal(h.store.getNode(UID,node.id)?.activeJobId,null)
+  assert.equal(h.dispatches.length,1)
+  assert.equal(h.warnings.length,1)
 })

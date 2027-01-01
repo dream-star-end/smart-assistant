@@ -20,6 +20,7 @@ import type { AssistantClusterStore } from './clusterStore.js'
 
 export interface ClusterCommandDeps {
   readonly store: AssistantClusterStore
+  readonly routingLocked: (userId: string, nodeId: string) => boolean
   readonly getSnapshot: (userId: string) => AssistantClusterSnapshot
   readonly wakeNode: (
     userId: string,
@@ -234,12 +235,14 @@ function checkEdgeGuardrails(
 export async function cascadeClusterOutgoingEdges(
   deps: ClusterEdgeCascadeDeps,
   input: {
+    allowHub?: boolean
     userId: string; nodeId: string; nodeName: string; silent: boolean
     summary: string; hopDepth: number; rootChainId: string; nowMs: number; runId?: string
   },
 ): Promise<void> {
   const { userId, nodeId, nodeName, silent, summary, hopDepth, rootChainId, nowMs, runId } = input
   for (const edge of deps.store.listOutgoingEdges(userId, nodeId)) {
+    if (input.allowHub === false && edge.toNodeId === CLUSTER_HUB_NODE_ID) continue
     if (edge.trigger === 'non_silent' && silent) continue
     const target = checkEdgeGuardrails(deps, userId, edge, nodeName, hopDepth, nowMs, runId)
     if (!target) {
@@ -424,6 +427,9 @@ function handleCreateCommand(
     (t) => t.name === rawName || t.key === rawName || rawName.includes(t.name),
   )
   const targetNode = rawTarget ? findNodeByNameOrId(deps.store.listNodes(userId), rawTarget) : undefined
+  if (matchedTemplate?.key === 'alert-watch' && rawTarget && !targetNode) {
+    return finalizeReply(deps, userId, `未找到目标岗位「${rawTarget}」，未新建值守岗位。请核对后重试。`)
+  }
   const created = deps.store.createNode(userId, {
     name: rawName,
     ...(matchedTemplate ? { templateKey: matchedTemplate.key } : {}),
@@ -514,6 +520,19 @@ function handleNodeConfigCommand(
   userId: string,
   text: string,
 ): AssistantClusterMutateResponse | undefined {
+  const reporting = text.match(/^(?:请|帮我)?(?:把|将)?\s*[「“"]?(.+?)[」”"]?\s*(?:的汇报方式)?(?:改为|设为|改成)\s*(直接通知|抄送知会|任务交接|异常升级)$/)
+  if (reporting) {
+    const key = reporting[1]!.trim()
+    const matches = deps.store.listNodes(userId).filter(n => n.id === key || n.name === key)
+    const node = matches[0]
+    if (matches.length !== 1 || !node || node.isHub) return finalizeReply(deps,userId,'未更改汇报方式。请使用唯一的岗位全名或编号。')
+    if (node.activeJobId || deps.routingLocked(userId, node.id)) {
+      return finalizeReply(deps, userId, '岗位正在执行或等待拍板，暂不能更改汇报方式。')
+    }
+    const modes = { 直接通知:'direct', 抄送知会:'copy', 任务交接:'handoff', 异常升级:'escalate' } as const
+    deps.store.patchNode(userId,node.id,{reportMode:modes[reporting[2] as keyof typeof modes]})
+    return finalizeReply(deps,userId,`已将「${node.name}」设为${reporting[2]}。原连线保留，不会立即执行。`)
+  }
   const schedResult = handleScheduleCommand(deps, userId, text)
   if (schedResult) return schedResult
   const tierMatch = text.match(MODEL_TIER_RE)

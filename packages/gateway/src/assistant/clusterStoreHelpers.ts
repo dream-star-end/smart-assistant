@@ -57,6 +57,7 @@ export const HOUR_MS = 3_600_000
 const NODE_MODEL_RE = /^[a-zA-Z0-9._:/-]+$/
 
 export const CLUSTER_NODE_MIGRATIONS: ReadonlyArray<readonly [string, string]> = [
+  ['report_mode', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN report_mode TEXT'],
   ['pause_source', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN pause_source TEXT'],
   ['schedule_anchor', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN schedule_anchor INTEGER'],
   ['active_hop_depth', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN active_hop_depth INTEGER NOT NULL DEFAULT 0'],
@@ -69,7 +70,7 @@ export const CLUSTER_NODE_MIGRATIONS: ReadonlyArray<readonly [string, string]> =
 
 export const NODE_COLUMNS = `user_id AS userId, id, name, role, icon, is_hub AS isHub,
   target_agent_id AS targetAgentId, model_tier AS modelTier, model, duty, memory, x, y, status,
-  pause_source AS pauseSource, schedule_anchor AS scheduleAnchor, schedule_mode AS scheduleMode, interval_hours AS intervalHours, next_run_at AS nextRunAt,
+  report_mode AS reportMode, pause_source AS pauseSource, schedule_anchor AS scheduleAnchor, schedule_mode AS scheduleMode, interval_hours AS intervalHours, next_run_at AS nextRunAt,
   wakes_today AS wakesToday, wakes_day_key AS wakesDayKey, max_wakes_per_day AS maxWakesPerDay,
   active_job_id AS activeJobId, active_run_id AS activeRunId, active_hop_depth AS activeHopDepth,
   live_bubble AS liveBubble, last_summary AS lastSummary, last_run_at AS lastRunAt,
@@ -139,6 +140,7 @@ export interface RawNodeRow extends ClusterNodeWebhookRawRow {
   role: string
   icon: ClusterNodeIcon
   isHub: number
+  reportMode: ClusterNode['reportMode'] | null
   pauseSource: ClusterNode['pauseSource']
   scheduleAnchor: number | null
   targetAgentId: string
@@ -568,6 +570,7 @@ export function decodeNode(
     role: row.role,
     icon: row.icon,
     isHub: row.isHub === 1,
+    reportMode: row.reportMode ?? 'handoff',
     pauseSource: row.pauseSource,
     scheduleAnchor: row.scheduleAnchor,
     targetAgentId: row.targetAgentId,

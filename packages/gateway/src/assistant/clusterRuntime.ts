@@ -1,3 +1,5 @@
+import { classifyReport } from './clusterJournal.js'
+import { postDutyIssue, recordReport } from './clusterReporting.js'
 import { advanceSlot } from './clusterDuty.js'
 import { randomUUID } from 'node:crypto'
 import {
@@ -87,6 +89,7 @@ export interface AssistantClusterPorts {
     userId: string
     node: ClusterNode
     prompt: string
+    conversation?: boolean
     trial?: boolean
   }) => Promise<ClusterWakeRiskResult | undefined> | ClusterWakeRiskResult | undefined
   readonly notifyMainChat?: (input: {
@@ -182,8 +185,12 @@ export class AssistantClusterRuntime {
       return
     }
     if (isStartup || nowMs - node.updatedAt >= STALE_RUNNING_TIMEOUT_MS) {
-      this.jobMeta.delete(node.activeJobId)
       const staleMsg = '服务重启或后台任务失联，已自动复位'
+      if (node.reportMode !== 'handoff' || this.ports.store.journal.isConversation(userId,node.id,node.activeRunId)) {
+        await this.onJobTerminal(node.activeJobId,{state:'failed',error:staleMsg})
+        return
+      }
+      this.jobMeta.delete(node.activeJobId)
       this.trace.completeJob({
         userId, jobId: node.activeJobId, fallbackRunId: node.activeRunId,
         status: 'error', summary: staleMsg, succeeded: false, nowMs,
@@ -242,6 +249,8 @@ export class AssistantClusterRuntime {
     const missed = Math.floor((nowMs - due) / (node.intervalHours * HOUR_MS))
     if (missed > 0) skipped(`此前 ${missed} 轮错过计划时间`)
     if (node.activeJobId || node.status === 'running') return skipped('前一轮仍在执行')
+    if (this.ports.inbox.listPendingConfirmations(userId, nowMs)
+      .some(item => item.operationId.startsWith(`cluster:${node.id}:`))) return skipped('上一轮仍在等待审批')
     if (node.wakesToday >= node.maxWakesPerDay) {
       skipped(`今日唤醒已达上限 (${node.wakesToday}/${node.maxWakesPerDay})`)
       if (!node.logs.some(log => log.kind === 'system' && log.text.includes('今日唤醒已达上限') &&
@@ -268,7 +277,12 @@ export class AssistantClusterRuntime {
   }
 
   private reportIssue(userId: string, node: ClusterNode, summary: string): void {
-    if (node.status === 'paused' || !this.ports.notifyMainChat) return
+    if (node.status === 'paused') return
+    if (!node.isHub && node.reportMode && node.reportMode !== 'handoff') {
+      postDutyIssue(this.ports,userId,node,summary,this.now())
+      return
+    }
+    if (!this.ports.notifyMainChat) return
     // Do not run another agent or forward raw upstream data to external channels.
     try {
       const queued = this.ports.notifyMainChat({
@@ -384,12 +398,20 @@ export class AssistantClusterRuntime {
       const node = this.ports.store.getNode(userId, nodeId)
       if (!node) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
       this.assertWakeable(userId, node)
+      if (input?.conversation && (node.isHub || !input.prompt?.trim() || input.trial)) {
+        throw new AssistantError(400, 'INVALID_CLUSTER_CONVERSATION')
+      }
+      if (!skipRiskCheck && this.ports.inbox.listPendingConfirmations(userId, this.now())
+        .some(item => item.operationId.startsWith(`cluster:${nodeId}:`))) {
+        throw new AssistantError(409, 'CLUSTER_APPROVAL_PENDING')
+      }
 
       const reason = input?.reason?.trim() || (input?.prompt?.trim() ? '手动指令唤醒' : '手动立即唤醒')
-      const { goal, context } = buildResidentPrompt(node, reason, input)
+      const { goal, context: base } = buildResidentPrompt(node, reason, input)
+      const context = base + (input?.trial ? '' : this.ports.store.journal.context(userId,node,!!input?.conversation))
 
       if (!skipRiskCheck && this.ports.checkWakeRisk) {
-        const risk = await this.ports.checkWakeRisk({ userId, node, prompt: input?.prompt?.trim() || goal, trial: input?.trial })
+        const risk = await this.ports.checkWakeRisk({ userId, node, prompt: input?.prompt?.trim() || goal, trial: input?.trial, conversation: input?.conversation })
         if (risk) return this.recordApprovalPending(userId, node, risk)
       }
 
@@ -418,10 +440,15 @@ export class AssistantClusterRuntime {
       })
       this.jobMeta.set(jobId, { userId, nodeId: node.id, hopDepth, rootChainId: input?.rootChainId ?? jobId, runId, trial: Boolean(input?.trial) })
 
-      this.ports.store.recordNodeWake(userId, node.id, {
-        jobId, runId, model: model ?? null, reason,
-        bubble: input?.fromNodeName ? `接收「${input.fromNodeName}」交接…` : '巡检执行中…',
-        hopDepth, nowMs,
+      this.ports.store.journal.atomic(() => {
+        if (input?.conversation) this.ports.store.journal.add(userId, {
+          nodeId:node.id, runId, kind:'question', text:input.prompt!.trim(), route:'thread', at:nowMs,
+        })
+        this.ports.store.recordNodeWake(userId, node.id, {
+          jobId, runId, model: model ?? null, reason,
+          bubble: input?.fromNodeName ? `接收「${input.fromNodeName}」交接…` : '巡检执行中…',
+          hopDepth, nowMs,
+        })
       })
       this.ports.store.appendLiveEvent(userId, {
         kind: 'node_wake',
@@ -444,7 +471,7 @@ export class AssistantClusterRuntime {
   async wakeConfirmedNode(
     userId: string,
     nodeId: string,
-    input?: { prompt?: string; reason?: string; trial?: boolean },
+    input?: { prompt?: string; reason?: string; trial?: boolean; conversation?: boolean },
   ): Promise<{ jobId: string; runId?: string; snapshot: AssistantClusterSnapshot }> {
     const res = await this.executeWakeNode(
       userId,
@@ -452,7 +479,7 @@ export class AssistantClusterRuntime {
       {
         ...(input?.prompt !== undefined ? { prompt: input.prompt } : {}),
         reason: input?.reason?.trim() || '待拍板审批已放行',
-        triggerKind: 'approval', trial: input?.trial,
+        triggerKind: 'approval', trial: input?.trial, conversation: input?.conversation,
       },
       true,
     )
@@ -520,15 +547,30 @@ export class AssistantClusterRuntime {
     const previous = found?.node ?? this.ports.store.getNode(userId, nodeId)
     const trial = meta?.trial ?? (previous?.activeRunId
       ? this.ports.store.listNodeRuns(userId, nodeId, 1)[0]?.triggerReason.startsWith('【试跑】') : false)
-    const { succeeded, silent, summary } = classifyJobOutcome(outcome)
-    const fallbackRunId =
-      meta?.runId ?? found?.node.activeRunId ?? this.ports.store.getNode(userId, nodeId)?.activeRunId
+    if (!previous || previous.activeJobId !== jobId) return true
+    const mode = previous.reportMode ?? 'handoff'
+    const fallbackRunId = meta?.runId ?? previous.activeRunId
+    const journal = this.ports.store.journal
+    const talk = journal.isConversation(userId,nodeId,fallbackRunId)
+    const { succeeded, silent, summary: raw } = classifyJobOutcome(outcome)
+    const classification = classifyReport(raw, mode, talk || !!trial || !succeeded)
+    const summary = classification.text
     const finalStatus: Exclude<ClusterRunStatus, 'running'> = !succeeded ? 'error' : silent ? 'silent' : 'completed'
-    const { runId, finalModel } = this.trace.completeJob({
-      userId, jobId, fallbackRunId, status: finalStatus, summary, succeeded, nowMs,
-    })
-    const node = this.ports.store.recordNodeTerminal(userId, nodeId, {
-      jobId, model: finalModel, status: succeeded ? 'sleep' : 'error', silent, summary, nowMs,
+    // Terminal state, journal and direct inbox share the same SQLite connection in production.
+    const {node,runId,report} = journal.atomic(() => {
+      const { runId, finalModel } = this.trace.completeJob({
+        userId, jobId, fallbackRunId, status: finalStatus, summary, succeeded, nowMs,
+      })
+      const node = this.ports.store.recordNodeTerminal(userId, nodeId, {
+        jobId, model: finalModel, status: succeeded ? 'sleep' : 'error', silent, summary, nowMs,
+      })
+      const publish = node && !node.isHub && !trial && !node.activeJobId &&
+        (talk || (succeeded && !silent && node.status !== 'paused'))
+      const report = publish && node ? recordReport(this.ports,userId,node,{
+        kind: talk ? 'reply' : classification.kind, topic: classification.topic,
+        text: talk && silent ? '本轮无新变化' : summary, at: nowMs, runId: runId ?? fallbackRunId ?? jobId,
+      }) : undefined
+      return {node,runId,report}
     })
     const nodeName = node?.name ?? nodeId
     this.ports.store.appendLiveEvent(userId, {
@@ -538,8 +580,8 @@ export class AssistantClusterRuntime {
       tone: succeeded ? 'green' : 'red',
       at: nowMs,
     })
-    this.ports.emitPush?.(userId, jobId)
-    if (trial || !node || node.status === 'paused' || node.activeJobId) return true
+    this.ports.emitPush?.(userId, report?.sent ?? jobId)
+    if (talk || report?.merged || trial || !node || node.status === 'paused' || node.activeJobId) return true
     if (!succeeded && !node.isHub && node.scheduleMode === 'interval' && previous?.status !== 'paused' &&
         node.logs.filter(l => l.kind === 'done' || l.kind === 'error' || l.kind === 'silent')[1]?.kind !== 'error') {
       this.reportIssue(userId, node, '巡检失败，本轮结果未知。请查看岗位执行记录。')
@@ -547,15 +589,19 @@ export class AssistantClusterRuntime {
     this.maybeNotifyMainChat(userId, nodeId, node, nodeName, succeeded, silent, summary)
 
     if (!succeeded) return true
+    const allowHub = mode === 'handoff' || (mode === 'escalate' && classification.kind === 'escalate')
+    if (mode === 'escalate' && allowHub && !this.ports.store.listOutgoingEdges(userId,nodeId).some(e => e.toNodeId === CLUSTER_HUB_NODE_ID)) {
+      this.ports.store.appendNodeLog(userId,nodeId,'system','未配置个人助理协作连线，未唤醒总控。',nowMs)
+    }
     await cascadeClusterOutgoingEdges(
       {
         store: this.ports.store,
         wakeNode: (uid, nid, opts) => this.wakeNode(uid, nid, opts),
-        hubBlocked: reason => this.reportIssue(userId, node, `交接受阻（${reason}），未送至总控。原始报告：\n${summary.slice(0, 1800)}`),
+        hubBlocked: report?.sent ? undefined : reason => this.reportIssue(userId, node, `交接受阻（${reason}），未送至总控。原始报告：\n${summary.slice(0, 1800)}`),
         emitPush: this.ports.emitPush,
         warn: this.ports.warn,
       },
-      { userId, nodeId, nodeName, silent, summary, hopDepth, rootChainId, nowMs, runId },
+      { userId, nodeId, nodeName, silent, summary, hopDepth, rootChainId, nowMs, runId, allowHub },
     )
     return true
   }
@@ -716,12 +762,16 @@ export class AssistantClusterRuntime {
 
   listNodeRuns(userId: string, nodeId: string, limit = 10): ClusterNodeRunsListResponse {
     const runs = this.ports.store.listNodeRuns(userId, nodeId, limit).map((run) => this.trace.overlaySummary(run))
-    return { ok: true, nodeId, runs }
+    return { ok: true, nodeId, runs, journal: this.ports.store.journal.list(userId,nodeId) }
   }
 
   getNodeRunDetail(userId: string, nodeId: string, runId: string): ClusterNodeRunDetailResponse {
     const detail = this.ports.store.getNodeRunDetail(userId, nodeId, runId)
     return { ok: true, nodeId, run: this.trace.overlayDetail(detail) }
+  }
+
+  private routingLocked(userId: string, id: string): boolean {
+    return this.wakingNodes.has(`${userId}:${id}`) || this.getSnapshot(userId).nodes.some(n => n.id === id && n.approval)
   }
 
   async handleCommand(
@@ -731,6 +781,7 @@ export class AssistantClusterRuntime {
     return executeClusterCommand(
       {
         store: this.ports.store,
+        routingLocked: (uid, nid) => this.routingLocked(uid, nid),
         getSnapshot: (uid) => this.getSnapshot(uid),
         wakeNode: (uid, nid, opts) => this.wakeNode(uid, nid, opts),
         relayout: (uid) => this.relayout(uid),
@@ -748,8 +799,8 @@ export class AssistantClusterRuntime {
     body: Record<string, unknown>,
     helpers?: ClusterHttpHelpers,
   ): Promise<ClusterHttpResult> {
-    if (action === 'clusterDeleteNode' || (action === 'clusterPatchNode' && body.archived === true)) {
-      if (this.wakingNodes.has(`${userId}:${id}`) || this.getSnapshot(userId).nodes.some(n => n.id === id && n.approval)) {
+    if (action === 'clusterDeleteNode' || (action === 'clusterPatchNode' && (body.archived === true || body.reportMode !== undefined))) {
+      if (this.routingLocked(userId, id)) {
         throw new AssistantError(409, 'CLUSTER_NODE_BUSY')
       }
     }

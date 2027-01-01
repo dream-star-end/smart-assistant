@@ -316,6 +316,8 @@ export function ClusterEdgeInspector({
   const fromName = nodesById.get(edge.fromNodeId)?.name ?? edge.fromNodeId;
   const target = nodesById.get(edge.toNodeId);
   const toName = target?.name ?? edge.toNodeId;
+  const mode = nodesById.get(edge.fromNodeId)?.reportMode ?? "handoff";
+  const limited = target?.isHub && mode !== "handoff";
   const hold = !target ? "下游不可用" : target.status === "paused" ? "下游已暂停" :
     target.approval ? "下游待审批" : target.activeJobId || target.status === "running" ? "下游正在执行" :
     target.wakesToday >= target.maxWakesPerDay ? "下游今日已达限" : null;
@@ -334,6 +336,9 @@ export function ClusterEdgeInspector({
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 [scrollbar-width:thin]">
         <section className="space-y-1 rounded-xl border border-border bg-bg/60 p-3 text-meta" aria-label="连线检查">
           <p className="font-medium">连线检查 · 不唤醒岗位</p>
+          {limited && <p className="text-caption text-accent">{mode === "escalate"
+            ? "仅在岗位明确请求协调时触发。告警会独立进入站内收件箱。"
+            : "此连线已保留，当前汇报方式不自动唤醒个人助理。试跑仍会实际执行。"}</p>}
           <p className={hold ? "text-warning" : "text-muted"}>{hold ?? "下游可接收任务，尚未试跑"}</p>
           {cooldownUntil > Date.now() && <p className="text-warning">正式交接冷却至 {formatClusterTime(cooldownUntil)}</p>}
           <p className="text-caption text-muted">试跑会使用下游 1 次唤醒，不占用正式冷却时间。</p>

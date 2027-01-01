@@ -1,3 +1,5 @@
+import { markAssistantInboxRead } from "../../lib/assistantMode";
+import { fetchClusterSnapshot } from "../../lib/assistantClusterApi";
 import {
   CLUSTER_DEFAULT_TEMPLATES,
   type AssistantClusterSnapshot,
@@ -607,6 +609,10 @@ export function AssistantClusterWorkspace({
     onNode: (id: string) => { ws.setSelectedNodeId(id); ws.setSelectedEdgeId(null); },
     onEdge: (id: string) => { ws.setSelectedEdgeId(id); ws.setSelectedNodeId(null); },
     onCreate: openCreate, onRefresh: () => void ws.refreshSnapshot(true),
+    onRead: (jobId: string) => void ws.runMutation(async () => {
+      await markAssistantInboxRead(auth,{jobId});
+      return {ok:true, snapshot:await fetchClusterSnapshot(auth)};
+    }),
     onRestore: (id: string) => void ws.handleUndoDelete(id), onPurge: (id: string) => void ws.handlePurge(id),
   };
 

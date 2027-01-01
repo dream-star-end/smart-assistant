@@ -1,3 +1,4 @@
+import { WorkRecord, reportLabel } from "./ClusterReporting";
 import type { AssistantClusterSnapshot, ClusterNode, ClusterEdge } from "@openclaude/protocol/browser";
 import { Activity, ArrowRight, ChevronRight, Plus, RefreshCw } from "lucide-react";
 import { useState } from "react";
@@ -5,7 +6,7 @@ import { readableSummary, recentCoverageGap, skippedCheck } from "./clusterCover
 import { ClusterIconGlyph, nodeStatusMeta } from "./ClusterNodeCard";
 import { formatClusterTime } from "./ClusterInspectorChrome";
 
-export type DutyView = "overview" | "canvas" | "activity" | "approval" | "archive";
+export type DutyView = "overview" | "canvas" | "activity" | "journal" | "approval" | "archive";
 
 interface Props {
   snapshot: AssistantClusterSnapshot;
@@ -18,13 +19,15 @@ interface Props {
   onEdge: (id: string) => void;
   onCreate: () => void;
   onRefresh: () => void;
+  onRead: (jobId: string) => void;
   onRestore: (id: string) => void;
   onPurge: (id: string) => void;
 }
 
 export function DutyNav({ snapshot, view, error, syncedAt, onView, onRefresh }: Props) {
+  const unread = snapshot.receipts?.filter(r => r.directJobId && r.state === "pending").length ?? 0;
   const tabs: [DutyView, string][] = [
-    ["overview", "值守概览"], ["canvas", "协作画布"], ["activity", "运行记录"],
+    ["overview", "值守概览"], ["journal", unread ? `岗位台账 ${unread}` : "岗位台账"], ["canvas", "协作画布"], ["activity", "运行记录"],
     ["approval", snapshot.stats.approvalCount ? `待拍板 ${snapshot.stats.approvalCount}` : "待拍板"],
   ];
   if (view === "archive" || snapshot.archivedNodes?.length) tabs.push(["archive", "回收站"]);
@@ -79,6 +82,7 @@ function scheduleText(node: ClusterNode) {
 type Receipt = NonNullable<AssistantClusterSnapshot["receipts"]>[number];
 
 function receiptLabel(receipt: Receipt) {
+  if (receipt.directJobId) return receipt.state === "read" ? "站内直报已读" : "站内直报待查看";
   if (receipt.deliveryFailed) {
     return receipt.state === "read" ? "投递失败 · 收件箱已读" : "投递失败 · 请查看收件箱";
   }
@@ -93,7 +97,11 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
     const edges = snapshot.edges.filter(e => e.fromNodeId === node.id);
     const receipts = snapshot.receipts?.filter(r => r.nodeId === node.id) ?? [];
     const failed = receipts.filter(r => r.deliveryFailed && r.state === "pending").length;
-    return {node, edges, issue: issueFor(node, edges) ?? (failed ? "通知未送达" : null), failed, receipt: receipts[0]};
+    const unread = receipts.some(r=>r.directJobId && r.state==="pending");
+    const relevant = edges.filter(e=>!snapshot.nodes.some(n=>n.id===e.toNodeId && n.isHub) ||
+      !node.reportMode || node.reportMode==="handoff" || node.reportMode==="escalate");
+    const watching = snapshot.tracking?.some(r=>r.nodeId===node.id && r.kind!=="update");
+    return {node, edges, issue: issueFor(node, relevant) ?? (failed ? "通知未送达" : unread ? "直报待查看" : watching ? "事件跟进中" : null), failed, receipt: receipts[0]};
   }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue));
   const attention = nodes.filter(item => item.issue);
   const pending = view === "approval";
@@ -124,7 +132,7 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
           const state = nodeStatusMeta(node.status);
           const gap = recentCoverageGap(node);
           const summary = node.approval?.title || node.liveBubble || readableSummary(node.lastSummary ?? "") ||
-            (node.isHub ? "接收岗位汇报和待拍板请求" : "尚无执行记录");
+            (node.isHub ? "协调跨岗任务，按需查阅岗位报告" : "尚无执行记录");
           return (
             <div key={node.id} className="border-b border-border last:border-0">
               <button type="button" onClick={() => onNode(node.id)} data-testid={`cluster-duty-${node.id}`}
@@ -156,13 +164,17 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
               </button>
               {!pending && !node.isHub && (
                 <div className="flex flex-wrap items-center gap-x-3 px-4 pb-2 text-caption text-muted sm:pl-16">
-                  {!edges.length && <span className="pb-2">未设置下游汇报对象</span>}
+                  <span className="py-1.5 font-medium text-accent">{reportLabel(node)}</span>
+                  {(!node.reportMode || node.reportMode==="handoff") && !edges.length && <span>未设置交接对象</span>}
                   {edges.map(edge => {
-                    const last = edge.history[0];
+                    const hub = snapshot.nodes.some(n=>n.id===edge.toNodeId && n.isHub);
+                    const inactive = hub && (node.reportMode==="direct" || node.reportMode==="copy");
+                    const last = inactive ? null : edge.history[0];
                     return <button type="button" key={edge.id} className="inline-flex min-h-11 items-center gap-1 text-left hover:text-accent sm:min-h-8"
                       onClick={() => onEdge(edge.id)}>
                       <ArrowRight className="h-3 w-3 shrink-0" />
                       {snapshot.nodes.find(n => n.id === edge.toNodeId)?.name}
+                      {inactive ? "（不接力）" : hub && node.reportMode==="escalate" ? "（仅协调）" : ""}
                       {last?.blockedReason && <span className="text-warning">· {last.blockedReason}</span>}
                     </button>;
                   })}
@@ -176,6 +188,55 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
   );
 }
 
+function WorkJournal({snapshot,onNode,onRead,busy}: Props) {
+  const [filter,setFilter] = useState("");
+  const tracking = (snapshot.tracking ?? []).filter(r=>!filter || r.nodeId===filter);
+  const records = (snapshot.reports ?? []).filter(r=>!filter || r.nodeId===filter);
+  const inbox = (snapshot.receipts ?? []).filter(r=>r.directJobId && r.state==="pending" && (!filter || r.nodeId===filter));
+  const name = (id:string)=>snapshot.nodes.find(n=>n.id===id)?.name ?? "历史岗位";
+  return <>
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-title font-semibold">岗位台账</h2>
+      <select aria-label="筛选岗位" value={filter} onChange={e=>setFilter(e.target.value)}
+        className="oc-field-control min-h-11 max-w-full rounded-xl px-3 text-meta">
+        <option value="">全部岗位</option>
+        {snapshot.nodes.filter(n=>!n.isHub).map(n=><option key={n.id} value={n.id}>{n.name}</option>)}
+      </select>
+    </div>
+    {!!inbox.length && <section className="mb-4 rounded-xl border border-border bg-surface p-4">
+      <h3 className="text-body font-semibold">站内直报 · {inbox.length} 条未读</h3>
+      <p className="mb-2 text-caption text-muted">原报告直接进入你的收件箱，不经过个人助理改写。标为已读不代表批准操作。</p>
+      {inbox.map(r => <div key={r.id} className="flex items-center justify-between gap-2 border-t border-border py-2">
+        <button type="button" disabled={!snapshot.nodes.some(n=>n.id===r.nodeId)}
+          className="min-h-11 min-w-0 flex-1 text-left text-meta" onClick={()=>onNode(r.nodeId)}>
+          <strong className="break-words font-medium">{name(r.nodeId)}</strong>
+          <span className="mt-1 line-clamp-2 text-meta text-muted [overflow-wrap:anywhere]">
+            {records.find(entry=>entry.nodeId===r.nodeId && entry.runId===r.directRunId)?.text ?? "请到收件箱查看原报告"}
+          </span>
+          <span className="block text-caption text-muted">{formatClusterTime(r.createdAt)}</span>
+        </button>
+        <button type="button" disabled={busy} className="min-h-11 shrink-0 px-2 text-meta text-accent" onClick={()=>onRead(r.directJobId!)}>标为已读</button>
+      </div>)}
+    </section>}
+    {!!tracking.length && <section className="mb-5 rounded-xl border border-border bg-surface px-4 py-3">
+      <h3 className="text-body font-semibold">持续跟进 · {tracking.length}</h3>
+      <p className="mt-1 text-caption text-muted">按事件编号归并，收到恢复报告后移出。正常静默不代表事件已恢复。</p>
+      {tracking.map(r=><button key={r.id} type="button" onClick={()=>onNode(r.nodeId)}
+        className="mt-2 block w-full rounded-lg bg-bg/70 px-3 py-2 text-left hover:bg-hover">
+        <span className="mb-1 block text-meta font-medium">{name(r.nodeId)}</span>
+        <WorkRecord entry={r}/>
+      </button>)}
+    </section>}
+    <p className="mb-3 text-caption text-muted">全队最近 30 条报告 · 点开岗位查看完整台账和独立对话</p>
+    {!records.length && <p className="py-10 text-center text-meta text-muted">暂时没有报告。正常静默巡检请看运行记录。</p>}
+    {records.map(r=><button type="button" key={r.id} onClick={()=>onNode(r.nodeId)}
+      className="mb-3 block w-full rounded-xl border border-border bg-surface p-4 text-left hover:bg-hover">
+      <strong className="mb-1 block text-body font-semibold">{name(r.nodeId)}</strong>
+      <WorkRecord entry={r}/>
+    </button>)}
+  </>;
+}
+
 function Events({snapshot,onNode,onEdge}: Props) {
   const [problems, setProblems] = useState(false);
   const receipts = snapshot.receipts?.filter(r => !problems || r.deliveryFailed || r.state === "pending") ?? [];
@@ -187,7 +248,7 @@ function Events({snapshot,onNode,onEdge}: Props) {
       <button type="button" className="min-h-11 text-meta text-accent" aria-pressed={problems} onClick={() => setProblems(v => !v)}>{problems ? "全部动态" : "只看异常与待处理"}</button>
     </div>
     {!!receipts.length && <details className="mb-4 rounded-xl border border-border bg-surface p-3">
-      <summary className="cursor-pointer text-meta font-medium">主会话通知 · {receipts.filter(r => r.state === "pending").length} 条待处理
+      <summary className="cursor-pointer text-meta font-medium">{receipts.some(r=>r.directJobId) ? "站内与主会话通知" : "主会话通知"} · {receipts.filter(r => r.state === "pending").length} 条待处理
         {failed > 0 && <span className="text-warning"> · {failed} 条投递失败</span>}
       </summary>
       <p className="my-2 text-caption text-muted">最近 30 条收件箱记录，不代表外部渠道已收到。</p>
@@ -215,7 +276,7 @@ export function ClusterOverview(props: Props) {
   return (
     <section className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-6" aria-label="值守工作区">
       <div className={`mx-auto max-w-5xl pt-5 sm:pt-8 ${props.snapshot.nodes.length <= 1 ? "pb-64" : "pb-32"}`}>
-        {props.view === "activity" ? <Events {...props} /> : props.view === "archive" ? <>
+        {props.view === "journal" ? <WorkJournal {...props}/> : props.view === "activity" ? <Events {...props} /> : props.view === "archive" ? <>
           <h2 className="text-title font-semibold">回收站</h2>
           <p className="my-3 text-meta text-muted">移入后停止唤醒，仍占用岗位和连线名额。恢复保留记忆与历史，需手动恢复运行。</p>
           {!props.snapshot.archivedNodes?.length && <p>回收站为空</p>}

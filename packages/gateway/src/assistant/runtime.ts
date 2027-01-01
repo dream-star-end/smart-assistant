@@ -769,13 +769,14 @@ async function checkClusterWakeRisk(
     userId: string
     node: { id: string; name: string; targetAgentId: string; modelTier: 'fast' | 'balanced' | 'heavy' }
     prompt: string
+    conversation?: boolean
     trial?: boolean
   },
 ) {
   const prompt = input.prompt.trim()
   if (!prompt || !personalRisk({ goal: prompt })) return undefined
   const parentSessionKey = await ensureParentKey(input.userId)
-  const operationId = `cluster:${input.node.id}:${input.trial ? 'trial:' : ''}${randomUUID()}`
+  const operationId = `cluster:${input.node.id}:${input.trial ? 'trial:' : input.conversation ? 'talk:' : ''}${randomUUID()}`
   const persisted: AssistantDispatchRequest = {
     goal: prompt,
     parentSessionKey,

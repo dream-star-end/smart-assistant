@@ -158,6 +158,7 @@ function parseCreateNodeBody(raw: unknown): CreateClusterNodeRequest {
   return {
     name,
     templateKey,
+    reportMode: body.reportMode as CreateClusterNodeRequest['reportMode'],
     role: optionalStringField(body, 'role', 120, 'INVALID_NODE_ROLE'),
     icon: body.icon as CreateClusterNodeRequest['icon'],
     targetAgentId: optionalStringField(body, 'targetAgentId', 64, 'INVALID_TARGET_AGENT'),
@@ -179,6 +180,7 @@ function parsePatchNodeBody(raw: unknown): PatchClusterNodeRequest {
   const body = requireBody(raw)
   return {
     name: body.name as string | undefined,
+    reportMode: body.reportMode as PatchClusterNodeRequest['reportMode'],
     role: body.role as string | undefined,
     icon: body.icon as PatchClusterNodeRequest['icon'],
     targetAgentId: body.targetAgentId as string | undefined,
@@ -293,7 +295,12 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     const safeBody = isPlainObject(body) ? body : {}
     const prompt = optionalStringField(safeBody, 'prompt', 4000, 'INVALID_WAKE_PROMPT')
     const reason = optionalStringField(safeBody, 'reason', 200, 'INVALID_WAKE_REASON')
+    if (safeBody.conversation !== undefined && typeof safeBody.conversation !== 'boolean') {
+      throw new AssistantError(400, 'INVALID_CLUSTER_CONVERSATION')
+    }
+    if (safeBody.conversation && !prompt) throw new AssistantError(400, 'INVALID_WAKE_PROMPT')
     const res = await deps.wakeNode(userId, id, {
+      ...(safeBody.conversation === true ? { conversation: true } : {}),
       ...(prompt !== undefined ? { prompt } : {}),
       ...(reason !== undefined ? { reason } : {}),
     })

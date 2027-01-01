@@ -1,3 +1,4 @@
+import { ClusterDirectNotice } from "./ClusterDirectNotice";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
 import {
   APP_MODE_MARKER,
@@ -660,6 +661,7 @@ export const AppChatViewport = memo(function AppChatViewport(props: AppChatViewp
   }, [onCloseInspectorPane, props.assistant.enabled, demo, props.wsMessages.length, props.paneShown]);
   return (
     <>
+      {!demo && auth && props.onOpenCluster && <ClusterDirectNotice key={props.user?.id} onOpen={props.onOpenCluster} />}
       <AppChatHeaderBar
         {...props}
         onOpenTopUp={onOpenTopUp}

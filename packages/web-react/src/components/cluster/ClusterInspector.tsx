@@ -1,3 +1,4 @@
+import { ReportSettings, type WakeWorker } from "./ClusterReporting";
 import type {
   AssistantClusterSnapshot,
   ClusterEdge,
@@ -392,7 +393,7 @@ function NodeActionFooter({
 }: {
   node: ClusterNode;
   busy: boolean;
-  onWakeNode: (nodeId: string) => Promise<void>;
+  onWakeNode: WakeWorker;
   onPatchNode: (nodeId: string, patch: PatchClusterNodeRequest) => Promise<void>;
   onDeleteNode: (nodeId: string) => Promise<void>;
 }) {
@@ -466,7 +467,7 @@ function ClusterNodeInspector(props: {
   busy: boolean;
   onClose: () => void;
   onPatchNode: (nodeId: string, patch: PatchClusterNodeRequest) => Promise<void>;
-  onWakeNode: (nodeId: string) => Promise<void>;
+  onWakeNode: WakeWorker;
   onSteerNode: (nodeId: string, message: string) => Promise<void>;
   onDeleteNode: (nodeId: string) => Promise<void>;
   onResolveApproval: (confirmationId: string, action: "confirm" | "cancel") => Promise<void>;
@@ -498,7 +499,14 @@ function ClusterNodeInspector(props: {
             onResolveApproval={props.onResolveApproval}
           />
         )}
+        {!node.isHub && <ReportSettings node={node} busy={busy}
+          hasHub={props.edges.some(e=>e.fromNodeId===node.id && props.nodesById.get(e.toNodeId)?.isHub)}
+          otherEdges={props.edges.filter(e=>e.fromNodeId===node.id && !props.nodesById.get(e.toNodeId)?.isHub).length}
+          onChange={reportMode=>void props.onPatchNode(node.id,{reportMode})} />}
         <ClusterNodeExecutionSection
+          key={node.id}
+          busy={busy}
+          onAsk={props.onWakeNode}
           auth={props.auth}
           node={node}
           snapshotRevision={props.snapshotRevision}
@@ -506,10 +514,10 @@ function ClusterNodeInspector(props: {
         <section className="space-y-1 text-meta text-muted">
           <p>执行成员：{node.targetAgentId}</p>
           {!node.isHub && <>
-            <p>汇报给：{props.edges.filter(e => e.fromNodeId === node.id).map(e => props.nodesById.get(e.toNodeId)?.name).join("、") || "未设置"}</p>
+            <p>协作连线：{props.edges.filter(e => e.fromNodeId === node.id).map(e => props.nodesById.get(e.toNodeId)?.name).join("、") || "未设置"}</p>
             <select aria-label="新增汇报对象" className="oc-field-control h-11 w-full rounded-lg px-2 sm:h-9" value="" disabled={busy}
               onChange={e => { if (e.target.value) props.onLink(node.id, e.target.value); }}>
-              <option value="">添加汇报对象…</option>
+              <option value="">添加协作对象…</option>
               {[...props.nodesById.values()].filter(n => n.id !== node.id && !props.edges.some(e => e.fromNodeId === node.id && e.toNodeId === n.id))
                 .map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
             </select>
@@ -573,7 +581,7 @@ export interface ClusterInspectorProps {
   readonly busy: boolean;
   readonly onClose: () => void;
   readonly onPatchNode: (nodeId: string, patch: PatchClusterNodeRequest) => Promise<void>;
-  readonly onWakeNode: (nodeId: string) => Promise<void>;
+  readonly onWakeNode: WakeWorker;
   readonly onSteerNode: (nodeId: string, message: string) => Promise<void>;
   readonly onDeleteNode: (nodeId: string) => Promise<void>;
   readonly onResolveApproval: (confirmationId: string, action: "confirm" | "cancel") => Promise<void>;

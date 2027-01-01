@@ -22,6 +22,8 @@ const CLUSTER_MUTATE_FIELDS = {
   role: { type: 'string' },
   icon: { type: 'string', enum: ['hub', 'radar', 'brain', 'pen', 'code', 'shield', 'spark'] },
   targetAgentId: { type: 'string' },
+  reportMode: { type: 'string', enum: ['direct','copy','handoff','escalate'],
+    description: 'direct=站内直报用户，copy=仅留工作台账供查阅，handoff=沿连线交给下游执行，escalate=异常直报、仅明确请求协作才唤醒已连接的个人助理。已有普通专业岗位间的任务连线独立生效。' },
   modelTier: { type: 'string', enum: ['fast', 'balanced', 'heavy'] },
   model: {
     type: 'string',
@@ -249,7 +251,7 @@ export const ASSISTANT_MCP_TOOLS = [
   {
     name: 'assistant_cluster_mutate',
     description:
-      '编排常驻 Agent 集群结构与配置：建/改/删节点、建/改/删连线、一键整理排版、全员暂停/恢复，或用 batch 一次完成多节点建队+连线+排版（支持节点 ref 别名互连）。',
+      '个人助理负责配置与协调，不默认代处理结果。平台告警值守优先用 templateKey=alert-watch 和 reportMode=escalate；普通独立交付用 direct。模板默认按需，按用户要求另设频率和额度。编排常驻 Agent 集群结构与配置：建/改/删节点、建/改/删连线、一键整理排版、全员暂停/恢复，或用 batch 一次完成多节点建队+连线+排版（支持节点 ref 别名互连）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -290,6 +292,7 @@ export const ASSISTANT_MCP_TOOLS = [
             'wake_node=唤醒节点，steer_node=原地插话纠偏，test_edge=测试连线交接，test_webhook=发送测试 Webhook 事件。',
         },
         nodeId: { type: 'string', description: '目标节点 ID（wake_node/steer_node/test_webhook 必填）。' },
+        conversation: { type: 'boolean', description: 'wake_node：用户要求直接问岗位时与 prompt 一起使用，仅在岗位对话中回答，不触发下游。' },
         prompt: { type: 'string', description: '可选（wake_node）：本次唤醒补充指令。' },
         reason: { type: 'string', description: '可选（wake_node）：本次唤醒原因。' },
         message: { type: 'string', description: '纠偏指令内容（steer_node 必填）。' },
