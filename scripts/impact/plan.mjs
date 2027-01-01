@@ -83,16 +83,30 @@ export function validate(map) {
 export function analyze(map, input, { intent = '', previous, dependents = [] } = {}) {
   const files = paths(input)
   const triggers = new Map()
-  const add = (id, reason) => {
-    if (!triggers.has(id)) triggers.set(id, new Set())
-    triggers.get(id).add(reason)
-  }
+  const basis = new Map()
+  const priority = { direct: 0, consumer: 1, import: 2, intent: 3 }
   const unknown = []
   const reads = new Set()
   const writes = new Set()
   const removed = new Set()
   const lookup = new Map(map.flows.map((f) => [f.id, f]))
   const versions = previous ? [map, previous] : [map]
+  // A removed downstream/imported contract is just as important as a removed
+  // direct match. Keep both snapshots, without promoting hints to writers.
+  const add = (flow, reason, kind) => {
+    const next = lookup.get(flow.id)
+    if (!next) {
+      removed.add(flow.id)
+      return
+    }
+    if (flow !== next)
+      for (const target of flow.targets)
+        if (!next.targets.includes(target)) removed.add(`${flow.id}:${target}`)
+    if (!basis.has(flow.id) || priority[kind] < priority[basis.get(flow.id)])
+      basis.set(flow.id, kind)
+    if (!triggers.has(flow.id)) triggers.set(flow.id, new Set())
+    triggers.get(flow.id).add(reason)
+  }
   for (const file of files) {
     let known = false
     for (const version of versions)
@@ -101,31 +115,28 @@ export function analyze(map, input, { intent = '', previous, dependents = [] } =
         if (!reader && !f.tests.includes(file) && !f.paths.some((p) => matches(file, p))) continue
         const readOnly = reader || f.tests.includes(file) || isTest(file)
         if (version === map) known = true
-        const next = lookup.get(f.id)
-        if (!next) removed.add(f.id)
-        else if (version !== map)
-          for (const target of f.targets)
-            if (!next.targets.includes(target)) removed.add(`${f.id}:${target}`)
-        add(f.id, file)
+        add(f, file, 'direct')
         for (const key of f.reads) reads.add(key)
         for (const key of f.writes) (readOnly ? reads : writes).add(key)
       }
     if (!known && !doc(file)) unknown.push(file)
   }
-  for (const f of map.flows) {
-    for (const read of f.reads) if (writes.has(read)) add(f.id, `consumer:${read}`)
-    for (const link of dependents)
+  for (const version of versions) {
+    for (const f of version.flows) {
+      for (const read of f.reads) if (writes.has(read)) add(f, `consumer:${read}`, 'consumer')
+      for (const link of dependents)
+        if (
+          f.paths.some((p) => matches(link, p)) ||
+          f.tests.includes(link) ||
+          f.readerPaths?.includes(link)
+        )
+          add(f, `import:${link}`, 'import')
       if (
-        f.paths.some((p) => matches(link, p)) ||
-        f.tests.includes(link) ||
-        f.readerPaths?.includes(link)
+        version === map && intent &&
+        (intent === f.id || f.keywords.some((k) => intent.toLowerCase().includes(k.toLowerCase())))
       )
-        add(f.id, `import:${link}`)
-    if (
-      intent &&
-      (intent === f.id || f.keywords.some((k) => intent.toLowerCase().includes(k.toLowerCase())))
-    )
-      add(f.id, 'intent')
+        add(f, 'intent', 'intent')
+    }
   }
   const artifacts = uniq(
     versions.flatMap((v) =>
@@ -141,6 +152,7 @@ export function analyze(map, input, { intent = '', previous, dependents = [] } =
     .map((f) => ({
       id: f.id,
       title: f.title,
+      basis: basis.get(f.id),
       reasons: [...triggers.get(f.id)],
       journey: f.journey,
       identity: f.identity,
@@ -149,6 +161,8 @@ export function analyze(map, input, { intent = '', previous, dependents = [] } =
       expect: f.expect,
       counterexample: f.counterexample,
     }))
+  // Display order only: do not remove targets or change the shared model.
+  flows.sort((a, b) => priority[a.basis] - priority[b.basis])
   const required = flows.flatMap((f) =>
     f.targets.map((target) => ({
       key: `${f.id}:${target}`,

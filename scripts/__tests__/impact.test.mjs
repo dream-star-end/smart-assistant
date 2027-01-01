@@ -482,3 +482,371 @@ test('consumer changes recall the correct handoff and verification without claim
   assert.deepEqual(scan.writes, [])
   assert.ok(plan('packages/web-react/src/components/MarkdownImpl.tsx').writes.includes('ui.visibility'))
 })
+
+test('dispatch, consent and memory regressions route by exact test with no write side effects', () => {
+  const targeted = {
+    J11: [
+      ...['autoDreamBacklog', 'autoDreamManagedQueue', 'projectSkillMaintenance', 'skillScopeRecall',
+        'skillWriteIntent', 'taskMemory', 'taskMemoryRuntime', 'taskProjectRecall', 'taskRecallFeedback']
+        .map((name) => `gateway/src/__tests__/${name}`),
+      ...['coreMemory53', 'projectLease53', 'skillLearn'].map((name) => `mcp-memory/src/__tests__/${name}`),
+      ...['managedProjectMethod', 'memoryClauseHints', 'memoryTurnPolicy'].map((name) => `storage/src/__tests__/${name}`),
+    ],
+    J17: ['commercial/src/__tests__/internalAssistantSessions'],
+    J01: ['gateway/src/__tests__/sessionStartRejectFrames'],
+    J08: ['gateway/src/__tests__/skillWriteIntent'],
+  }
+  for (const [id, leaves] of Object.entries(targeted))
+    for (const leaf of leaves) {
+      const result = plan(`packages/${leaf}.test.ts`)
+      assert.ok(result.flows.some((x) => x.id === id), leaf)
+      assert.deepEqual(result.writes, [], leaf)
+    }
+  const unrelated = 'packages/gateway/src/__tests__/taskMemoryUnreviewed.test.ts'
+  assert.deepEqual(plan(unrelated).unknown, [unrelated])
+})
+
+test('generated frames and flag inventory select their real checks, not a runtime write', () => {
+  const snapshot = 'packages/protocol/ws-frames-snapshot.json'
+  const schema = 'packages/protocol/src/framesSchema.ts'
+  assert.equal(compare(plan(schema), plan(snapshot)).action, 'serialize-proof')
+  for (const [file, id, suite] of [
+    [snapshot, 'J21', 'check-ws-frames-compat'],
+    ['deploy/v5/feature-flags-registry.json', 'J16', 'check-feature-flags-ttl'],
+  ]) {
+    const p = plan(file)
+    assert.deepEqual(p.writes, [])
+    assert.ok(p.flows.find(f => f.id === id)?.tests.includes(`scripts/__tests__/${suite}.test.ts`))
+    assert.deepEqual(plan(`${file}.unreviewed`).unknown, [`${file}.unreviewed`])
+  }
+})
+
+test('offline eval inputs have a domain, not a successful or executable production obligation', async () => {
+  const { loadIndex, route, makeIndex } = await import('../impact/domains.mjs')
+  const index = loadIndex()
+  const base = 'evals/context-skills/'
+  const files = ['README.md', 'gain53.md', 'gain53.py', 'gain53_cases.py', 'gain53_gateway.mjs', 'test_gain53.py']
+    .map(f => base + f)
+  for (const file of files) {
+    const p = plan(file)
+    const r = route(index, p)
+    assert.deepEqual(r.unmatched, [], file)
+    assert.ok(r.routes.some(d => d.tests.includes(`${base}test_gain53.py`)), file)
+    assert.deepEqual(p.unknown, [file])
+    assert.deepEqual(p.writes, [])
+    assert.equal(project(p, null).overall, 'unverified')
+  }
+  const other = `${base}future-guide.md`
+  assert.deepEqual(route(index, plan(other)).unmatched, [other])
+  for (const invalid of ['../escape.md', `${base}gain53.py`, 'docs/*.md']) {
+    const cat = read('arch/business-domains.json')
+    cat.domains[0].references = [invalid]
+    assert.throws(() => makeIndex(read('arch/modules.json'), cat), /invalid domain references/)
+  }
+})
+
+test('consumer and import obligations survive simultaneous path and contract changes on the base side', () => {
+  const old = structuredClone(map)
+  const card = old.flows.find(f => f.id === 'J14')
+  card.targets.push('legacy-panel')
+  card.paths.push('legacy-widget.ts')
+  const next = structuredClone(map)
+  next.flows.find(f => f.id === 'J14').reads = []
+  for (const args of [[shared, []], ['something.ts', ['legacy-widget.ts']]]) {
+    const p = analyze(next, [args[0]], { previous: old, dependents: args[1] })
+    assert.ok(p.flows.some(f => f.id === 'J14'))
+    assert.ok(p.removed.includes('J14:legacy-panel'))
+  }
+  const gone = { ...next, flows: next.flows.filter(f => f.id !== 'J14') }
+  assert.ok(analyze(gone, [shared], { previous: old }).removed.includes('J14'))
+  assert.ok(analyze(gone, ['something.ts'], { previous: old, dependents: ['legacy-widget.ts'] }).removed.includes('J14'))
+})
+
+test('a catalog client retains its launch checks but cannot fan out as the catalog publisher', () => {
+  for (const file of [
+    'packages/web-react/src/hooks/useComposerSend.ts',
+    'packages/gateway/src/sessionSubmit.ts',
+    'packages/gateway/src/promptSlots.ts',
+    'packages/gateway/src/subprocessRunner.ts',
+  ]) {
+    const p = plan(file)
+    assert.ok(p.flows.some(f => f.id === 'J03'))
+    assert.ok(p.reads.includes('model.catalog'), file)
+    assert.ok(!p.writes.includes('model.catalog'), file)
+    assert.ok(!p.flows.some(f => f.id === 'J04'), file)
+  }
+  const writer = plan('packages/commercial/src/configRegistry/catalogPublication.ts')
+  assert.ok(writer.writes.includes('model.catalog'))
+  assert.ok(writer.flows.some(f => f.id === 'J04'))
+  assert.equal(compare(writer, plan('packages/gateway/src/sessionSubmit.ts')).action, 'joint-replay')
+})
+
+test('separate user-visible obligations at cluster, remote tool, retry and context boundaries', () => {
+  for (const [file, ids] of [
+    ['packages/gateway/src/assistant/callbackInbox.ts', ['J10','J17']],
+    ['packages/gateway/src/assistant/clusterHttp.ts', ['J08','J17']],
+    ['packages/protocol/src/assistantCluster.ts', ['J21']],
+    ['packages/web-react/src/components/cluster/AssistantClusterWorkspace.tsx', ['J24','J17']],
+    ['packages/web-react/src/components/cluster/clusterCoverage.ts', ['J17']],
+    ['packages/commercial/src/middleware/codexRelayTiming.ts', ['J07']],
+    ['packages/protocol/src/modelHistory.ts', ['J11','J03']],
+    ['packages/gateway/src/remotePool/containerLane.ts', ['J04','J19']],
+    ['packages/gateway/src/remotePool/remoteTurnExecutor.ts', ['J04','J19']],
+    ['packages/gateway/src/session/turnRetryLoop.ts', ['J07','J02']],
+    ['scripts/check-pool-behavior.ts', ['J16']],
+  ]) {
+    const p = plan(file)
+    for (const id of ids) assert.ok(p.flows.some(f => f.id === id), `${file} -> ${id}`)
+  }
+  assert.deepEqual(plan('packages/commercial/src/middleware/codexRelayTiming.ts').writes, [])
+  assert.ok(!plan('packages/web-react/src/components/cluster/clusterCoverage.ts').writes.includes('assistant.schedule'))
+  assert.deepEqual(plan('packages/web-react/src/components/cluster/unknown.ts').flows, [])
+})
+
+test('independent review separates extra suggestions from errors and unresolved data cannot certify precision', async () => {
+  const { score } = await import('../impact/score.mjs')
+  const files = [shared]
+  const row = { id: 1, files, required: ['J01'], critical: ['J01'] }
+  const raw = score(map, [row])
+  assert.equal(raw.summary.unreviewed, 1)
+  assert.equal(raw.summary.noise, null)
+  assert.equal(score(map, [{ ...row, extraReview: { J14: 'relevant' } }]).summary.noise, 0)
+  assert.equal(score(map, [{ ...row, extraReview: { J14: 'irrelevant' } }]).summary.noise, 0.5)
+  assert.throws(() => score(map, [row, {...row, id: '1'}]))
+  for (const extraReview of [{ J01: 'relevant' }, { J11: 'irrelevant' }, { J14: 'passed' }])
+    assert.throws(() => score(map, [{ ...row, extraReview }]))
+  const sample = Array.from({ length: 30 }, (_, i) => ({
+    ...row, id: i + 1, warmMs: 5, previousWaitMs: 1000, waitMs: 1000, falsePasses: 0,
+    extraReview: { J14: 'relevant' },
+  }))
+  assert.equal(score(map, sample).observation, 'review-eligible')
+  sample[0].extraReview = undefined
+  assert.equal(score(map, sample).observation, 'insufficient')
+  sample[0].extraReview = { J14: 'relevant' }
+  sample[0].files = [shared, 'new/unknown.feature']
+  assert.equal(score(map, sample).observation, 'insufficient')
+})
+
+test('one-hop hints include both sides of moves, multiline literals and package roots', async (t) => {
+  const { mkdirSync } = await import('node:fs')
+  const dir = mkdtempSync(join(tmpdir(), 'impact-imports-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const options = { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir } }
+  const git = (...args) => execFileSync('git', args, options).trim()
+  git('init', '-q')
+  const pkg = 'packages/sample/src/'
+  const app = 'apps/view/src/'
+  const files = [`${pkg}index.ts`, `${pkg}old.ts`, `${pkg}next.mts`]
+  mkdirSync(join(dir, pkg), { recursive: true })
+  mkdirSync(join(dir, app), { recursive: true })
+  const put = (file, content) => writeFileSync(join(dir, file), content)
+  put(`${pkg}index.ts`, 'export const shared = 1')
+  put(`${pkg}old.ts`, 'export const old = 1')
+  put(`${app}root.tsx`, "import { shared } from '@openclaude/sample'")
+  put(`${pkg}prior.cts`, "export { old } from './old.js'")
+  git('update-index', '--add', '--', ...files.slice(0, 2), `${app}root.tsx`, `${pkg}prior.cts`)
+  const base = git('write-tree')
+  rmSync(join(dir, `${pkg}old.ts`))
+  put(`${pkg}prior.cts`, '// no longer imported')
+  put(`${pkg}next.mts`, 'export const next = 1')
+  put(`${pkg}local.js`, "const n = require(\n  './next.mjs'\n)")
+  put(`${pkg}directory.mts`, "export * from './'")
+  put(`${app}load.mjs`, "const changed = import(\n  '@openclaude/sample/next'\n)")
+  put(`${app}alias.ts`, "export { shared } from\n  '@openclaude/sample'")
+  put(`${app}profile.mjs`, "/** @returns {import('@openclaude/sample').Mode} */")
+  put(`${pkg}noise.ts`, "// import './next.mjs'\nimport './nextSibling.js'\nimport '@openclaude/samples'")
+  git('update-index', '--add', '--remove', '--', `${pkg}old.ts`, `${pkg}next.mts`,
+    `${pkg}local.js`, `${pkg}directory.mts`, `${pkg}noise.ts`, `${app}load.mjs`, `${app}alias.ts`, `${app}profile.mjs`)
+  const url = new URL('../impact/graph.mjs', import.meta.url).href
+  const check = (ref) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { consumers } from ${JSON.stringify(url)}
+     console.log(JSON.stringify(consumers(${JSON.stringify(files)}, ${JSON.stringify(ref)})))`,
+  ], options))
+  const expected = [`${app}alias.ts`, `${app}load.mjs`, `${app}profile.mjs`, `${app}root.tsx`,
+    `${pkg}directory.mts`, `${pkg}local.js`]
+  assert.deepEqual(check(base), {
+    coverage: 'direct-literal-hints',
+    paths: [...expected, `${pkg}prior.cts`].sort(),
+  })
+  assert.deepEqual(check(null).paths, expected.sort())
+  assert.equal(check('bad-ref').coverage, 'index-unavailable')
+})
+
+test('real boundary changes reach consumers even when no other files change in the PR', () => {
+  for (const [file, ids] of [
+    ['packages/commercial/flow-bridge/studio_browser.js', ['J06']],
+    ['packages/commercial/src/chatApps/channelTurn.ts', ['J10']],
+    ['packages/commercial/src/ws/bridge/pairedAnswer.ts', ['J14']],
+    ['packages/commercial/agent-sandbox/ccb-baseline/skills/site-design-craft/SKILL.md', ['J15']],
+    ['packages/gateway/src/liveBrowserTabList.ts', ['J28']],
+    ['packages/gateway/src/liveBrowserRunCodeResult.ts', ['J28']],
+    ['packages/gateway/src/delegateInflightSummary.ts', ['J01', 'J21']],
+    ['packages/storage/src/skillStore/frontmatterCodec.ts', ['J11', 'J21']],
+    ['scripts/v5-build-pool.py', ['J16']],
+    ['packages/web-react/src/components/chat/useBrowserTransport.ts', ['J20', 'J28']],
+    ['packages/commercial/agent-sandbox/ccb-baseline/skills/site-publishing/SKILL.md', ['J15']],
+    ['packages/web-react/src/components/settings/ChatNotificationSettings.tsx', ['J10']],
+    ['packages/commercial/src/db/sessions/pgDispatchAdmissionStore.ts', ['J13', 'J17']],
+    ['packages/commercial/agent-sandbox/ccb-baseline/skills/scheduled-tasks/SKILL.md', ['J10', 'J17']],
+    ['packages/commercial/src/http/internalCodexRelay.ts', ['J19', 'J21']],
+    ['packages/mcp-memory/src/skillReadTools.ts', ['J11', 'J19', 'J21']],
+    ['packages/commercial/src/billing/finalizeJournalReconciler.ts', ['J07', 'J13']],
+  ]) {
+    for (const id of ids)
+      assert.ok(plan(file).flows.some(f => f.id === id), `${file} -> ${id}`)
+  }
+  const transport = plan('packages/web-react/src/components/chat/useBrowserTransport.ts')
+  assert.ok(transport.reads.includes('auth.projection'))
+  assert.ok(!transport.writes.includes('auth.projection'))
+  assert.ok(!transport.flows.some(f => f.id === 'J29'))
+  assert.deepEqual(plan('packages/commercial/agent-sandbox/ccb-baseline/skills/site-publishing/SKILL.md').writes, [])
+  assert.deepEqual(plan('packages/gateway/src/liveBrowserUnreviewed.ts').unknown, ['packages/gateway/src/liveBrowserUnreviewed.ts'])
+})
+
+test('schema rollback, cold provider and plugin monitor each surface a concrete negative control', () => {
+  const db = 'packages/commercial/src/db/'
+  for (const dir of ['migrations', 'rollbacks']) {
+    const p = plan(`${db + dir}/20261229095038_restore_ccb_provider_check.sql`)
+    assert.ok(p.flows.some(f => f.id === 'J03'))
+    assert.ok(p.flows.some(f => f.id === 'J13'))
+  }
+  for (const [file, target, check] of [
+    ['packages/commercial/src/account-pool/apiKeyAuthProbe.ts', 'isolated-provider', 'apiKeyAuthProbe.test.ts'],
+    ['scripts/v5-monitor.sh', 'monitor-contract', 'opsMonitorConditionContract.test.ts'],
+  ]) {
+    const p = plan(file)
+    const obligation = p.required.find(x => x.key.endsWith(`:${target}`))
+    assert.ok(obligation?.negative, file)
+    const suite = p.flows.flatMap(f => f.tests).find(f => f.endsWith(`/${check}`))
+    assert.ok(suite)
+    assert.deepEqual(plan(suite).writes, [])
+    assert.equal(project(p, null).overall, 'unverified')
+  }
+})
+
+test('removing an evaluation reference or fixture does not erase the former domain', async () => {
+  const { makeIndex, route } = await import('../impact/domains.mjs')
+  const cat = read('arch/business-domains.json')
+  const mods = read('arch/modules.json')
+  const previous = makeIndex(mods, cat)
+  const file = 'evals/context-skills/gain53.md'
+  const owner = cat.domains.find(d => d.references?.includes(file))
+  assert.ok(owner)
+  owner.references = owner.references.filter(f => f !== file)
+  const r = route(makeIndex(mods, cat), plan(file), { previous })
+  assert.ok(r.retired.includes(owner.id))
+  assert.deepEqual(r.unmatched, [file])
+})
+
+test('fast selection puts direct results ahead of speculative fan-out and keeps precise test names', async () => {
+  const { brief } = await import('../impact/brief.mjs')
+  const check = 'packages/gateway/src/__tests__/skillWriteIntent.test.ts'
+  const report = brief('.', ['packages/commercial/src/configRegistry/catalogPublication.ts',
+    'packages/commercial/src/auth/login.ts', check, 'packages/gateway/src/assistant/callbackInbox.ts'], [])
+  assert.match(report, /skillWriteIntent\.test\.ts/)
+  assert.match(report, /另有.*完整/)
+  const current = plan('packages/commercial/src/configRegistry/catalogPublication.ts', check)
+  assert.equal(current.flows.find(f => f.id === 'J04').basis, 'consumer')
+  assert.equal(current.flows.find(f => f.id === 'J11').basis, 'direct')
+})
+
+test('a long PR cannot truncate a missing contract, conflicting writer or final flow out of the summary', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'impact-summary-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'plan.json')
+  const p = plan('packages/commercial/src/configRegistry/catalogPublication.ts')
+  const flow = p.flows[0]
+  writeFileSync(file, JSON.stringify({
+    ...p, flows: [{ ...flow, tests: Array(2000).fill('very-long-test-list.test.ts') }, { ...flow, id: 'J99' }],
+    assignment: { available: false }, acceptance: { overall: 'unverified' }, imports: { coverage: 'deferred' },
+    domains: { routes: [], unmatched: ['unknown.ts'], retired: [], unowned: [], stale: [] },
+    removed: ['J20:phone'], peers: [{name:'pending-other', action:'joint-replay', files:[], artifacts:[], writers:['auth.projection'], consumers:[]}],
+  }))
+  const out = execFileSync(process.execPath, ['scripts/impact/summary.mjs', file], { encoding: 'utf8' })
+  for (const hint of ['J20:phone', 'J99', 'unknown.ts', 'pending-other', 'impact.json']) assert.ok(out.includes(hint), hint)
+})
+
+test('release decisions, recovery actions and cross-client readers keep their specific downstream checks', () => {
+  for (const [file, ids] of [
+    ['packages/gateway/src/assistant/callbackInbox.ts', ['J09', 'J10', 'J17']],
+    ['scripts/v5-lease-worker.sh', ['J10', 'J13', 'J16']],
+    ['scripts/lib/v5_lease_verify_scope.py', ['J13', 'J16']],
+    ['packages/commercial/src/media-studio/workflow/nodeRequests.ts', ['J05', 'J06']],
+    ['packages/gateway/src/engine/codexTurnSettlement.ts', ['J07']],
+    ['packages/gateway/src/session/compactionPolicy.ts', ['J11']],
+    ['scripts/check-context-static.ts', ['J16']],
+    ['packages/web-react/src/lib/firstScreenBudget.ts', ['J16']],
+    ['packages/web-react/src/lib/effortOptions.ts', ['J03']],
+    ['packages/web-react/src/components/ModelSelector.tsx', ['J03']],
+    ['packages/web-react/src/components/studio/StudioWorkflowShell.tsx', ['J06', 'J08']],
+    ['packages/commercial/src/http/proxy/canonicalIr/types.ts', ['J21']],
+  ]) {
+    for (const id of ids)
+      assert.ok(plan(file).flows.some(f => f.id === id), `${file} -> ${id}`)
+  }
+  for (const [file, id] of [
+    ['chat/TurnErrorNotice.tsx', 'J02'],
+    ['chat/RoundtableFeed.tsx', 'J18'],
+    ['ToolCard.tsx', 'J19'],
+    ['tutorials/PublishFromSessionDialog.tsx', 'J26'],
+    ['../hooks/useSignedMedia.tsx', 'J23'],
+  ]) {
+    const p = plan(join('packages/web-react/src/components', file))
+    assert.ok(p.flows.some(f => f.id === id), file)
+    assert.deepEqual(p.writes, [], file)
+  }
+})
+
+test('a remediation window requires dated evidence for every PR and cannot claim success by default', async () => {
+  const { score } = await import('../impact/score.mjs')
+  const now = Date.parse('2026-09-17T00:00:00Z')
+  const sample = { files: [shared], required: ['J01','J14'], critical: ['J01'] }
+  const rows = Array.from({ length: 30 }, (_, i) => ({ ...sample, id: i + 1 }))
+  const review = { mergedAt: '2026-09-02T00:00:00Z', checkedAt: '2026-09-16T00:00:00Z', fixes: 0 }
+  const followUp = () => score(map, rows, now).followUp
+  assert.equal(followUp().state, 'incomplete')
+  assert.equal(followUp().fixes, null)
+  for (const row of rows) row.followUp = { ...review, evidence: `review-${row.id}` }
+  assert.equal(followUp().state, 'observed')
+  rows[2].followUp.checkedAt = '2026-09-15T23:59:59Z'
+  assert.equal(followUp().state, 'incomplete')
+  rows[2].followUp.checkedAt = '2026-09-18T00:00:00Z'
+  assert.throws(followUp, /invalid follow-up/)
+  rows[2].followUp.checkedAt = review.checkedAt
+  rows[2].followUp.fixes = 1
+  assert.equal(followUp().state, 'repairs-found')
+  rows[3].followUp = undefined
+  assert.equal(followUp().state, 'repairs-found')
+  assert.equal(followUp().mature, 29)
+  assert.equal(score(map, rows, now).observation, 'insufficient')
+})
+
+test('shared protocol surfaces include the actual author and each consumer without overclaiming writes', () => {
+  for (const [file, ids] of [
+    ['packages/gateway/src/routes/mediaAlbum.ts', ['J21']],
+    ['packages/web-react/src/components/manage/MemoryWorkspaceView.tsx', ['J24']],
+    ['packages/gateway/src/promptSlotTypesAndBudget.ts', ['J11']],
+    ['scripts/host/oc-host-cmd-gate.sh', ['J19']],
+    ['packages/commercial/src/media-studio/workflow/editorAgent.ts', ['J21']],
+    ['packages/commercial/src/system-assistant/projectWriteOperations.ts', ['J12']],
+    ['packages/web-react/src/components/iui/schemaValues.ts', ['J21']],
+    ['packages/gateway/src/inbound/officialSvg.ts', ['J11']],
+    ['packages/mcp-memory/src/memoryServerCluster.ts', ['J08','J19']],
+    ['packages/gateway/src/roundtable/leaderExecution.ts', ['J03','J19']],
+    ['packages/web-react/src/hooks/useStudioContainerChat.ts', ['J01','J03']],
+    ['packages/commercial/src/http/desktopReleases.ts', ['J21']],
+    ['apps/desktop/src/updateSource.mjs', ['J13']],
+    ['packages/gateway/src/session/turnUnits/engineDriver.ts', ['J03']],
+    ['packages/commercial/src/ws/containerLinkRebuild.ts', ['J01']],
+    ['scripts/agent-remote/core/mcp_socket.py', ['J19']],
+    ['packages/commercial/src/account-pool/remotePool/liveProbe.ts', ['J03']],
+    ['packages/commercial/src/http/routes/publicCatalogRoutes.ts', ['J21']],
+  ]) {
+    for (const id of ids)
+      assert.ok(plan(file).flows.some(f => f.id === id), `${file} -> ${id}`)
+  }
+  const client = plan('packages/web-react/src/lib/api/memoryAlbum.ts')
+  assert.ok(client.reads.includes('protocol.exports'))
+  assert.ok(!client.writes.includes('protocol.exports'))
+  assert.equal(compare(client, plan('packages/gateway/src/routes/mediaAlbum.ts')).action, 'joint-replay')
+})

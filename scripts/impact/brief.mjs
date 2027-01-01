@@ -16,10 +16,18 @@ export function brief(root, files, selected) {
   if (domains.unowned.length || domains.stale.length) lines.push('模块索引有缺口，需复核归属。')
   if (domains.unmatched.length)
     lines.push(`未知：${domains.unmatched.slice(0, 3).join('、').slice(0, 240)}`)
-  for (const f of [...plan.flows, ...domains.routes].slice(0, 4)) {
+  const focus = [
+    ...plan.flows.filter(f => f.basis === 'direct'),
+    ...domains.routes,
+    ...plan.flows.filter(f => f.basis !== 'direct'),
+  ]
+  const changed = new Set(plan.files)
+  for (const f of focus.slice(0, 4)) {
     lines.push(`${f.id} ${f.title}：${f.expect}`.slice(0, 150))
-    lines.push(`${(`  反例：${f.counterexample}`).slice(0, 100)}；参考：${f.tests[0]}`)
+    const test = f.tests.find(path => changed.has(path)) ?? f.tests[0]
+    lines.push(`${(`  反例：${f.counterexample}`).slice(0, 100)}；参考：${test}`)
   }
+  if (focus.length > 4) lines.push(`另有 ${focus.length - 4} 项，须看完整影响，不代表无需检查。`)
   if (plan.artifacts.length) lines.push(`合并树复验：${plan.artifacts.join('、')}`)
   try {
     const a = allocate(files, selected, { root, timeout: 1000, aggregate: true })

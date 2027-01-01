@@ -101,7 +101,11 @@
         "packages/commercial/src/db/sessions/pgTimelineAuxReader.ts",
         "packages/commercial/src/db/sessions/sqlHelpers.ts",
         "packages/web-react/src/lib/adapters/webSessionStorage.ts",
-        "packages/gateway/src/session/compactionPolicy.ts"
+        "packages/gateway/src/session/compactionPolicy.ts",
+        "packages/gateway/src/inbound/sessionStart.ts",
+        "packages/gateway/src/delegateInflightSurface.ts",
+        "packages/gateway/src/delegateInflightSummary.ts",
+        "packages/commercial/src/ws/containerLinkRebuild.ts"
       ],
       "reads": [
         "turn.final"
@@ -149,7 +153,11 @@
         "packages/client-core/src/__tests__/stopRehydration.test.ts",
         "packages/web-react/src/lib/adapters/webSessionStorage.test.ts",
         "packages/gateway/src/__tests__/preStartStopAbortRace.test.ts",
-        "packages/web-react/src/components/chat/messageRenderer/answerHandoff.test.ts"
+        "packages/web-react/src/components/chat/messageRenderer/answerHandoff.test.ts",
+        "packages/gateway/src/__tests__/sessionStartRejectFrames.test.ts",
+        "packages/storage/src/__tests__/turnReservation.test.ts",
+        "packages/gateway/src/__tests__/delegateInflightSurface.test.ts",
+        "packages/commercial/src/media-studio/__tests__/directorSessionBinding.test.ts"
       ],
       "targets": [
         "web",
@@ -158,7 +166,8 @@
         "harmony"
       ],
       "readerPaths": [
-        "packages/web-react/src/components/chat/messageRenderer/answerHandoff.ts"
+        "packages/web-react/src/components/chat/messageRenderer/answerHandoff.ts",
+        "packages/web-react/src/hooks/useStudioContainerChat.ts"
       ]
     },
     {
@@ -219,7 +228,8 @@
         "packages/commercial/src/ws/bridge/masterTurnAdmission.ts",
         "packages/commercial/src/ws/bridge/masterTurnState.ts",
         "packages/commercial/src/ws/bridge/turnExecution.ts",
-        "packages/commercial/src/ws/bridge/connectionAuthority.ts"
+        "packages/commercial/src/ws/bridge/connectionAuthority.ts",
+        "packages/gateway/src/session/turnRetryLoop.ts"
       ],
       "reads": [
         "turn.final"
@@ -246,11 +256,15 @@
         "packages/commercial/src/__tests__/turnDispatchReconciler.test.ts",
         "packages/commercial/src/__tests__/crashFencingAndProblemCardDebounce.test.ts",
         "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
-        "packages/commercial/src/ws/bridge/__tests__/recoverySettlement.test.ts"
+        "packages/commercial/src/ws/bridge/__tests__/recoverySettlement.test.ts",
+        "packages/web-react/src/components/chat/TurnErrorNotice.test.tsx"
       ],
       "targets": [
         "isolated-pg",
         "web"
+      ],
+      "readerPaths": [
+        "packages/web-react/src/components/chat/TurnErrorNotice.tsx"
       ]
     },
     {
@@ -330,7 +344,6 @@
         "packages/gateway/src/contracts/inboundModels.ts",
         "packages/gateway/src/contracts/liveRunnerModel.ts",
         "packages/gateway/src/modelCatalogClient.ts",
-        "packages/protocol/src/modelHistory.ts",
         "packages/commercial/src/providers/cursorSessionUsage.ts",
         "packages/commercial/src/providers/grokAccountUsage.ts",
         "packages/commercial/src/providers/usageSnapshotCache.ts",
@@ -344,7 +357,6 @@
         "packages/gateway/src/promptSupplementalSlots.ts",
         "packages/gateway/src/executionInputs.ts",
         "packages/gateway/src/residentTurnServices.ts",
-        "packages/gateway/src/sessionSubmit.ts",
         "packages/gateway/src/turnSessionRuntime.ts",
         "packages/commercial/src/providers/poolInventory.ts",
         "packages/commercial/src/account-pool/accountEnrollment.ts",
@@ -353,7 +365,6 @@
         "packages/commercial/src/types/proxyRegions.ts",
         "packages/gateway/src/engine/antigravityAdapter.ts",
         "packages/gateway/src/promptSlotTypesAndBudget.ts",
-        "packages/gateway/src/promptSlots.ts",
         "packages/commercial/src/admin/accounts.ts",
         "packages/commercial/src/admin/alertRules.ts",
         "packages/gateway/src/contracts/binaryInput.ts",
@@ -364,7 +375,6 @@
         "packages/gateway/src/engine/runner/spawnEnvBuilder.ts",
         "packages/gateway/src/engine/runner/stdioLineFraming.ts",
         "packages/gateway/src/engine/engineAdapter.ts",
-        "packages/gateway/src/subprocessRunner.ts",
         "packages/gateway/src/hostStaticProviders.ts",
         "packages/commercial/src/configRegistry/catalogPublication.ts",
         "packages/commercial/src/providers/modelAccess.ts",
@@ -434,7 +444,8 @@
         "packages/gateway/src/promptSlotAgentsAndSkills.ts",
         "packages/gateway/src/engine/codexShared.ts",
         "packages/gateway/src/__tests__/helpers/subprocessRunnerSpawnWiring.ts",
-        "packages/web-react/src/hooks/useComposerSend.ts"
+        "packages/commercial/src/db/migrations/20261229095038_restore_ccb_provider_check.sql",
+        "packages/commercial/src/db/rollbacks/20261229095038_restore_ccb_provider_check.sql"
       ],
       "reads": [],
       "writes": [
@@ -522,14 +533,33 @@
         "packages/web-react/src/hooks/useComposerSend.execution.test.tsx",
         "packages/gateway/src/__tests__/codexTurnRetry.test.ts",
         "packages/gateway/src/__tests__/codexPersistentTurn.test.ts",
-        "packages/gateway/src/__tests__/cronRunNow.test.ts"
+        "packages/gateway/src/__tests__/cronRunNow.test.ts",
+        "packages/gateway/src/__tests__/codexManagedUltra.test.ts",
+        "packages/gateway/src/__tests__/codexAppServerRunner.test.ts",
+        "packages/commercial/src/__tests__/modelCatalogDb.integ.test.ts",
+        "packages/web-react/src/components/ModelSelector.test.tsx",
+        "packages/gateway/src/__tests__/turnDriver.test.ts",
+        "packages/commercial/src/account-pool/remotePool/__tests__/macosNodeSupport.test.ts"
       ],
       "targets": [
         "candidate-image",
         "first-turn"
       ],
       "readerPaths": [
-        "packages/gateway/src/cronJobRunner.ts"
+        "packages/gateway/src/cronJobRunner.ts",
+        "packages/web-react/src/hooks/useComposerSend.ts",
+        "packages/gateway/src/sessionSubmit.ts",
+        "packages/gateway/src/promptSlots.ts",
+        "packages/gateway/src/subprocessRunner.ts",
+        "packages/protocol/src/modelHistory.ts",
+        "packages/web-react/src/lib/effortOptions.ts",
+        "packages/web-react/src/components/ModelSelector.tsx",
+        "packages/web-react/src/components/ModelSelectorPanel.tsx",
+        "packages/web-react/src/components/ModelSelectorExtras.tsx",
+        "packages/gateway/src/roundtable/leaderExecution.ts",
+        "packages/web-react/src/hooks/useStudioContainerChat.ts",
+        "packages/gateway/src/session/turnUnits/engineDriver.ts",
+        "packages/commercial/src/account-pool/remotePool/liveProbe.ts"
       ]
     },
     {
@@ -676,7 +706,9 @@
         "packages/commercial/src/__tests__/egressDispatcher.test.ts",
         "packages/commercial/src/compute-pool/__tests__/nodeAgentClient.test.ts",
         "packages/commercial/src/__tests__/remoteDriverCoreV4.integ.test.ts",
-        "packages/gateway/src/__tests__/advisorReadOnlyBox.test.ts"
+        "packages/gateway/src/__tests__/advisorReadOnlyBox.test.ts",
+        "packages/gateway/src/__tests__/remotePoolPromptPrivacy.test.ts",
+        "packages/commercial/src/http/admin/__tests__/sessionPreheatEndpoint.test.ts"
       ],
       "targets": [
         "isolated-pool",
@@ -722,7 +754,8 @@
         "packages/commercial/src/__tests__/grokRunner.test.ts",
         "packages/commercial/src/__tests__/grokVisionProxyHandler.test.ts",
         "packages/commercial/src/__tests__/studioOrchestrator.integ.test.ts",
-        "packages/web-react/src/components/studio/StudioCreative.test.tsx"
+        "packages/web-react/src/components/studio/StudioCreative.test.tsx",
+        "packages/commercial/src/__tests__/studioWorkflowPlan.test.ts"
       ],
       "targets": [
         "cli",
@@ -731,7 +764,8 @@
       ],
       "readerPaths": [
         "packages/web-react/src/components/studio/StudioCreative.tsx",
-        "packages/web-react/src/components/studio/StudioFlow.tsx"
+        "packages/web-react/src/components/studio/StudioFlow.tsx",
+        "packages/commercial/src/media-studio/workflow/nodeRequests.ts"
       ]
     },
     {
@@ -764,7 +798,8 @@
         "packages/commercial/src/media-studio/http.ts",
         "packages/commercial/src/media-studio/httpContext.ts",
         "packages/commercial/src/media-studio/httpUploads.ts",
-        "packages/commercial/src/media-studio/httpWorkflow.ts"
+        "packages/commercial/src/media-studio/httpWorkflow.ts",
+        "packages/commercial/flow-bridge/studio_browser.js"
       ],
       "reads": [
         "studio.constraints"
@@ -787,7 +822,8 @@
         "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts",
         "packages/commercial/src/__tests__/studioWorkflowPlan.test.ts",
         "packages/commercial/src/__tests__/studioHttp.test.ts",
-        "packages/commercial/src/media-studio/__tests__/httpRouting.test.ts"
+        "packages/commercial/src/media-studio/__tests__/httpRouting.test.ts",
+        "packages/commercial/flow-bridge/tests/studio_collect.test.mjs"
       ],
       "targets": [
         "cli",
@@ -881,7 +917,9 @@
         "packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.ts",
         "packages/commercial/src/billing/subscription.ts",
         "packages/gateway/src/session/turnFinalizer.ts",
-        "packages/gateway/src/engine/codexTurnProgram.ts"
+        "packages/gateway/src/engine/codexTurnProgram.ts",
+        "packages/gateway/src/session/turnRetryLoop.ts",
+        "packages/gateway/src/engine/codexTurnSettlement.ts"
       ],
       "reads": [
         "remote.offer"
@@ -919,7 +957,10 @@
         "packages/commercial/src/__tests__/p0Pr2bRevocationWritePoints.integ.test.ts",
         "packages/commercial/src/__tests__/ocv51182SegmentedWaiverAndHeadlessAudit.test.ts",
         "packages/gateway/src/__tests__/codexAdapterTurnParity.test.ts",
-        "packages/web-react/src/admin/pages/ledger/__tests__/ledger.test.tsx"
+        "packages/web-react/src/admin/pages/ledger/__tests__/ledger.test.tsx",
+        "packages/commercial/src/http/codexRelayTiming.test.ts",
+        "packages/gateway/src/__tests__/remotePoolPromptPrivacy.test.ts",
+        "packages/gateway/src/__tests__/codexTurnRetry.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -931,7 +972,8 @@
         "packages/commercial/src/http/admin/ledger.ts",
         "packages/web-react/src/admin/pages/ledger/ledgerView.ts",
         "packages/web-react/src/admin/pages/ledger/LedgerDetail.tsx",
-        "packages/web-react/src/admin/pages/ledger/index.tsx"
+        "packages/web-react/src/admin/pages/ledger/index.tsx",
+        "packages/commercial/src/middleware/codexRelayTiming.ts"
       ]
     },
     {
@@ -1012,7 +1054,11 @@
         "packages/commercial/src/http/admin/settings.ts",
         "packages/gateway/src/callerIdentity.ts",
         "apps/desktop/src/host/approvalBridge.mjs",
-        "apps/desktop/src/host/workspace/approval.mjs"
+        "apps/desktop/src/host/workspace/approval.mjs",
+        "packages/gateway/src/contracts/skillWriteIntent.ts",
+        "packages/gateway/src/routes/skillWriteIntent.ts",
+        "packages/gateway/src/assistant/clusterHttp.ts",
+        "packages/gateway/src/assistant/confirmations.ts"
       ],
       "reads": [],
       "writes": [
@@ -1050,7 +1096,11 @@
         "packages/gateway/src/__tests__/codexLaunchOverrides.test.ts",
         "apps/desktop/test/approval-bridge.test.mjs",
         "apps/desktop/test/workspace-approval.test.mjs",
-        "packages/web-react/src/components/chat/DesktopApproval.test.tsx"
+        "packages/web-react/src/components/chat/DesktopApproval.test.tsx",
+        "packages/gateway/src/__tests__/skillWriteIntent.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterRoutes.test.ts",
+        "packages/web-react/src/components/studio/StudioWorkflowShell.test.tsx",
+        "packages/mcp-memory/src/__tests__/assistantClusterTools.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -1058,7 +1108,9 @@
       ],
       "readerPaths": [
         "packages/commercial/agent-sandbox/platform-runtime/prompts/codex-preamble.md",
-        "packages/web-react/src/components/chat/PermissionCard.tsx"
+        "packages/web-react/src/components/chat/PermissionCard.tsx",
+        "packages/web-react/src/components/studio/StudioWorkflowShell.tsx",
+        "packages/mcp-memory/src/memoryServerCluster.ts"
       ]
     },
     {
@@ -1131,7 +1183,8 @@
         "packages/gateway/src/server.ts",
         "packages/gateway/src/gatewayApplication.ts",
         "packages/gateway/src/contracts/visibleCollaborators.ts",
-        "packages/gateway/src/gatewayBindings.ts"
+        "packages/gateway/src/gatewayBindings.ts",
+        "packages/gateway/src/assistant/callbackInbox.ts"
       ],
       "reads": [
         "turn.final"
@@ -1172,7 +1225,8 @@
         "packages/gateway/src/__tests__/sessionBackgroundTasks.test.ts",
         "packages/gateway/src/assistant/__tests__/callbackInbox.test.ts",
         "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
-        "packages/gateway/src/__tests__/methodMoveForwarders.test.ts"
+        "packages/gateway/src/__tests__/methodMoveForwarders.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterRuntime.test.ts"
       ],
       "targets": [
         "parent-tape"
@@ -1246,7 +1300,21 @@
         "packages/gateway/src/files/chatDelivery.ts",
         "packages/web-react/src/components/chat/ChatDeliveryPreview.tsx",
         "packages/web-react/src/components/chat/ChatDeliveryDialog.tsx",
-        "packages/commercial/src/db/sessions/pgWechatBindingsStore.ts"
+        "packages/commercial/src/db/sessions/pgWechatBindingsStore.ts",
+        "packages/gateway/src/assistant/callbackInbox.ts",
+        "packages/gateway/src/assistant/callbackDelivery.ts",
+        "packages/commercial/src/chatApps/channelTurn.ts",
+        "packages/commercial/src/chatApps/hub.ts",
+        "packages/commercial/src/chatApps/notifications.ts",
+        "packages/commercial/src/chatApps/sendMedia.ts",
+        "packages/commercial/src/chatApps/deliveryQueue.ts",
+        "packages/commercial/src/chatApps/chatPages.ts",
+        "packages/commercial/src/chatApps/taskRecall.ts",
+        "packages/commercial/src/chatApps/webNotices.ts",
+        "packages/commercial/src/bootstrap/chatDeliveryLink.ts",
+        "packages/commercial/src/bootstrap/chatTasks.ts",
+        "packages/commercial/src/wechat/outboundMedia.ts",
+        "scripts/v5-lease-worker.sh"
       ],
       "reads": [
         "delegate.notify"
@@ -1280,10 +1348,29 @@
         "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
         "packages/gateway/src/__tests__/wechatBindingRoutes.test.ts",
         "packages/web-react/src/components/chat/ChatDeliveryDialog.test.tsx",
-        "packages/commercial/src/__tests__/pgSessionReadFallbacks.test.ts"
+        "packages/commercial/src/__tests__/pgSessionReadFallbacks.test.ts",
+        "packages/gateway/src/assistant/__tests__/callbackInbox.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterRuntime.test.ts",
+        "packages/commercial/src/__tests__/chatDeliveryLink.test.ts",
+        "packages/commercial/src/__tests__/chatReplyPages.test.ts",
+        "packages/commercial/src/__tests__/chatReplyRecovery.test.ts",
+        "packages/commercial/src/__tests__/chatTaskContinuity.test.ts",
+        "packages/commercial/src/__tests__/wechatOutboundMedia.test.ts",
+        "packages/web-react/src/components/settings/ChatAppsDialog.test.tsx",
+        "packages/web-react/src/components/settings/ChatAppsDialog.recovery.test.tsx",
+        "packages/web-react/src/components/settings/ChatAppsDialog.ux.test.tsx"
       ],
       "targets": [
         "isolated-delivery"
+      ],
+      "readerPaths": [
+        "packages/web-react/src/components/cluster/clusterCoverage.ts",
+        "packages/web-react/src/components/cluster/ClusterOverview.tsx",
+        "packages/web-react/src/components/settings/ChatAppControls.tsx",
+        "packages/web-react/src/components/settings/ChatAppsDialog.tsx",
+        "packages/web-react/src/components/settings/ChatNotificationSettings.tsx",
+        "packages/commercial/agent-sandbox/ccb-baseline/skills/wechat-notify/SKILL.md",
+        "packages/commercial/agent-sandbox/ccb-baseline/skills/scheduled-tasks/SKILL.md"
       ]
     },
     {
@@ -1384,7 +1471,11 @@
         "packages/protocol/src/portable.ts",
         "packages/gateway/src/engine/codexShared.ts",
         "packages/gateway/src/mediaLearning.ts",
-        "packages/gateway/src/taskMediaRecall.ts"
+        "packages/gateway/src/taskMediaRecall.ts",
+        "packages/storage/src/skillStore/frontmatterCodec.ts",
+        "packages/gateway/src/skillRetrievalShadow.ts",
+        "packages/gateway/src/skillShadowWork.ts",
+        "packages/gateway/src/skillShadowReporter.ts"
       ],
       "reads": [],
       "writes": [
@@ -1442,13 +1533,48 @@
         "packages/gateway/src/__tests__/contextGuideLayer.test.ts",
         "packages/gateway/src/__tests__/autoDreamTurnBarrier.test.ts",
         "packages/gateway/src/__tests__/taskMediaDelivery.test.ts",
-        "packages/gateway/src/__tests__/taskMediaSearch.test.ts"
+        "packages/gateway/src/__tests__/taskMediaSearch.test.ts",
+        "packages/gateway/src/__tests__/autoDreamBacklog.test.ts",
+        "packages/gateway/src/__tests__/autoDreamManagedQueue.test.ts",
+        "packages/gateway/src/__tests__/projectSkillMaintenance.test.ts",
+        "packages/gateway/src/__tests__/skillScopeRecall.test.ts",
+        "packages/gateway/src/__tests__/skillWriteIntent.test.ts",
+        "packages/gateway/src/__tests__/taskMemory.test.ts",
+        "packages/gateway/src/__tests__/taskMemoryRuntime.test.ts",
+        "packages/gateway/src/__tests__/taskProjectRecall.test.ts",
+        "packages/gateway/src/__tests__/taskRecallFeedback.test.ts",
+        "packages/mcp-memory/src/__tests__/coreMemory53.test.ts",
+        "packages/mcp-memory/src/__tests__/projectLease53.test.ts",
+        "packages/mcp-memory/src/__tests__/skillLearn.test.ts",
+        "packages/storage/src/__tests__/managedProjectMethod.test.ts",
+        "packages/storage/src/__tests__/memoryClauseHints.test.ts",
+        "packages/storage/src/__tests__/memoryTurnPolicy.test.ts",
+        "packages/protocol/src/__tests__/modelHistory.test.ts",
+        "packages/gateway/src/__tests__/personalChatContext.test.ts",
+        "packages/gateway/src/__tests__/replayHistoryBudget.test.ts",
+        "packages/gateway/src/__tests__/toolReplay.test.ts",
+        "packages/gateway/src/__tests__/skillShadowWork.test.ts",
+        "packages/gateway/src/__tests__/skillShadowReporter.test.ts",
+        "packages/storage/src/__tests__/skillDescription.test.ts",
+        "packages/mcp-memory/src/__tests__/skillSections.test.ts",
+        "packages/gateway/src/__tests__/sessionCompactionGovernance.test.ts",
+        "packages/gateway/src/inbound/__tests__/officialSvg.test.ts"
       ],
       "targets": [
         "project-context"
       ],
       "readerPaths": [
-        "packages/gateway/src/taskMediaDelivery.ts"
+        "packages/gateway/src/taskMediaDelivery.ts",
+        "packages/protocol/src/modelHistory.ts",
+        "packages/gateway/src/historicalContextPayload.ts",
+        "packages/gateway/src/session/submitContextPrep.ts",
+        "packages/mcp-memory/src/skillReadTools.ts",
+        "packages/gateway/src/inbound/buildModeSkills.ts",
+        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-memory.sh",
+        "packages/gateway/src/session/compactionPolicy.ts",
+        "packages/gateway/src/promptSlotTypesAndBudget.ts",
+        "packages/gateway/src/inbound/officialSvg.ts",
+        "packages/gateway/src/inbound/turnPreamble.ts"
       ]
     },
     {
@@ -1528,7 +1654,8 @@
         "packages/commercial/src/agent-sandbox/commercialGeneratedGcs.ts",
         "packages/commercial/scripts/generated-cold-tier.ts",
         "packages/commercial/scripts/lib/generatedTierFile.ts",
-        "packages/commercial/scripts/lib/generatedTierLedger.ts"
+        "packages/commercial/scripts/lib/generatedTierLedger.ts",
+        "packages/commercial/src/system-assistant/projectWriteOperations.ts"
       ],
       "reads": [
         "studio.result"
@@ -1667,7 +1794,15 @@
         "packages/commercial/src/agent-sandbox/v3ensureRunning.ts",
         "packages/commercial/src/agent-sandbox/v3retireCleanup.ts",
         "packages/commercial/src/remoteRelay/main.ts",
-        "packages/commercial/src/remoteRelay/server.ts"
+        "packages/commercial/src/remoteRelay/server.ts",
+        "packages/commercial/src/db/migrations/",
+        "packages/commercial/src/db/rollbacks/",
+        "apps/desktop/src/updateSource.mjs",
+        "apps/desktop/src/updateFlow.mjs",
+        "apps/desktop/src/updateChecker.mjs",
+        "apps/desktop/src/updateDownloader.mjs",
+        "apps/desktop/src/installer.mjs",
+        "apps/desktop/src/installerMac.mjs"
       ],
       "reads": [],
       "writes": [
@@ -1715,7 +1850,12 @@
         "packages/gateway/src/__tests__/codexAdapterTurnParity.test.ts",
         "packages/commercial/src/__tests__/v3StaleRuntimeRoll.test.ts",
         "packages/commercial/src/__tests__/remoteRelayRpc.test.ts",
-        "packages/commercial/src/__tests__/remoteRelayHandover.test.ts"
+        "packages/commercial/src/__tests__/remoteRelayHandover.test.ts",
+        "packages/commercial/src/__tests__/callbackAutoRecoveryRace.integ.test.ts",
+        "packages/commercial/src/__tests__/antigravitySettle.integ.test.ts",
+        "apps/desktop/test/personal-update.test.mjs",
+        "apps/desktop/test/update-checker.test.mjs",
+        "apps/desktop/test/updateFlow.test.mjs"
       ],
       "targets": [
         "master",
@@ -1724,7 +1864,11 @@
         "business"
       ],
       "readerPaths": [
-        "packages/gateway/src/engine/codexTurnProgram.ts"
+        "packages/gateway/src/engine/codexTurnProgram.ts",
+        "packages/commercial/src/db/sessions/pgDispatchAdmissionStore.ts",
+        "packages/commercial/src/db/sessions/pgTurnTapeFinalizeStore.ts",
+        "packages/commercial/src/billing/finalizeJournalReconciler.ts",
+        "packages/commercial/src/billing/durableAntigravityBilling.ts"
       ]
     },
     {
@@ -1751,7 +1895,9 @@
         "packages/protocol/src/presentOptions.ts",
         "packages/gateway/src/engine/presentOptions.ts",
         "packages/mcp-memory/src/presentOptions.ts",
-        "packages/web-react/src/components/MarkdownImpl.tsx"
+        "packages/web-react/src/components/MarkdownImpl.tsx",
+        "packages/commercial/src/ws/bridge/pairedAnswer.ts",
+        "packages/commercial/src/ws/bridge/staticCard.ts"
       ],
       "reads": [
         "chat.projection"
@@ -1774,7 +1920,9 @@
         "packages/web-react/src/components/HtmlEmbed.test.tsx",
         "packages/web-react/src/components/chat/OutputPreview.test.tsx",
         "packages/web-react/src/components/MarkdownImpl.stream.test.tsx",
-        "packages/web-react/src/components/chat/messageRenderer/answerHandoff.test.ts"
+        "packages/web-react/src/components/chat/messageRenderer/answerHandoff.test.ts",
+        "packages/commercial/src/__tests__/chatReplyPages.test.ts",
+        "packages/commercial/src/__tests__/chatExperience.test.ts"
       ],
       "targets": [
         "web",
@@ -1837,6 +1985,10 @@
       ],
       "targets": [
         "isolated-edge"
+      ],
+      "readerPaths": [
+        "packages/commercial/agent-sandbox/ccb-baseline/skills/site-publishing/SKILL.md",
+        "packages/commercial/agent-sandbox/ccb-baseline/skills/site-design-craft/SKILL.md"
       ]
     },
     {
@@ -1892,7 +2044,19 @@
         "scripts/check-clones-ratchet.ts",
         "scripts/check-complexity-ratchet.ts",
         ".github/file-size-baseline.json",
-        "scripts/check-file-size-ratchet.ts"
+        "scripts/check-file-size-ratchet.ts",
+        "scripts/check-feature-flags-ttl.ts",
+        "scripts/check-pool-behavior.ts",
+        "scripts/check-ws-frames-compat.ts",
+        "scripts/v5-build-pool.py",
+        "scripts/lib/v5_pool_broker.py",
+        "scripts/lib/v5-worktree-tsc.cjs",
+        "scripts/lib/v5-selfhost-pool-web-ts.py",
+        "scripts/v5-lease-worker.sh",
+        "scripts/oc-lease.sh",
+        "scripts/lib/v5_lease_verify_scope.py",
+        "scripts/check-context-static.ts",
+        "packages/web-react/src/lib/firstScreenBudget.ts"
       ],
       "reads": [],
       "writes": [
@@ -1929,14 +2093,21 @@
         "scripts/__tests__/checkScriptTestOrphan.test.ts",
         "scripts/__tests__/checkDebtTtl.test.ts",
         "scripts/__tests__/testMutexTrainPriority.test.py",
-        "scripts/__tests__/v5HostAdmission.test.ts"
+        "scripts/__tests__/v5HostAdmission.test.ts",
+        "scripts/__tests__/check-feature-flags-ttl.test.ts",
+        "scripts/__tests__/checkPoolBehavior.test.ts",
+        "scripts/__tests__/check-ws-frames-compat.test.ts",
+        "scripts/__tests__/v5SelfhostE1AndWebSpeedup.test.ts",
+        "scripts/v5-lease-verify-scope.test.py",
+        "packages/web-react/src/lib/firstScreenBudget.test.ts"
       ],
       "targets": [
         "path-replay",
         "ci"
       ],
       "readerPaths": [
-        "scripts/host/oc-host-cmd-gate.sh"
+        "scripts/host/oc-host-cmd-gate.sh",
+        "deploy/v5/feature-flags-registry.json"
       ]
     },
     {
@@ -1989,11 +2160,30 @@
         "packages/gateway/src/assistant/__tests__/runtime.test.ts",
         "packages/gateway/src/taskboard/__tests__/projectBoardBindings.test.ts",
         "packages/gateway/src/__tests__/workspaceBoardOwner.test.ts",
-        "packages/gateway/src/taskboard/__tests__/patrolBinding.test.ts"
+        "packages/gateway/src/taskboard/__tests__/patrolBinding.test.ts",
+        "packages/commercial/src/__tests__/internalAssistantSessions.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterRuntime.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterRoutes.test.ts",
+        "packages/web-react/src/components/cluster/AssistantClusterWorkspace.test.tsx",
+        "packages/commercial/src/__tests__/callbackAutoRecoveryRace.integ.test.ts"
       ],
       "targets": [
         "assistant",
         "scheduler"
+      ],
+      "readerPaths": [
+        "packages/commercial/src/http/internalAssistantSessions.ts",
+        "packages/web-react/src/lib/assistantClusterApi.ts",
+        "packages/web-react/src/components/cluster/AssistantClusterWorkspace.tsx",
+        "packages/web-react/src/components/cluster/ClusterOverview.tsx",
+        "packages/web-react/src/components/cluster/ClusterExecutionDetailModal.tsx",
+        "packages/web-react/src/components/cluster/ClusterNodeExecutionSection.tsx",
+        "packages/web-react/src/components/cluster/ClusterNodeInspectorSections.tsx",
+        "packages/web-react/src/components/cluster/clusterCoverage.ts",
+        "packages/web-react/src/components/cluster/useClusterWorkspaceState.ts",
+        "packages/commercial/agent-sandbox/ccb-baseline/skills/scheduled-tasks/SKILL.md",
+        "packages/commercial/src/db/sessions/pgDispatchAdmissionStore.ts",
+        "packages/commercial/src/db/sessions/pgTurnTapeFinalizeStore.ts"
       ]
     },
     {
@@ -2041,11 +2231,18 @@
         "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts",
         "packages/gateway/src/__tests__/remoteSwarmRuntime.test.ts",
         "packages/gateway/src/__tests__/swarmWaitGeneration.test.ts",
-        "packages/gateway/src/__tests__/internalOfficeAndSwarmRoutes.test.ts"
+        "packages/gateway/src/__tests__/internalOfficeAndSwarmRoutes.test.ts",
+        "packages/web-react/src/components/chat/RoundtableBoard.test.tsx"
       ],
       "targets": [
         "gateway",
         "history"
+      ],
+      "readerPaths": [
+        "packages/web-react/src/components/chat/RoundtableFeed.tsx",
+        "packages/web-react/src/components/chat/RoundtableInlineCard.tsx",
+        "packages/web-react/src/components/chat/RoundtableDrawerContent.tsx",
+        "packages/web-react/src/components/chat/RoundtableHeaderBar.tsx"
       ]
     },
     {
@@ -2173,7 +2370,15 @@
         "packages/gateway/src/engine/payloadSpool.ts",
         "packages/gateway/src/contracts/payloadPreview.ts",
         "packages/gateway/src/payloadOffloadGate.ts",
-        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-archive.py"
+        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-archive.py",
+        "packages/gateway/src/remotePool/containerLane.ts",
+        "packages/gateway/src/remotePool/remoteTurnExecutor.ts",
+        "packages/mcp-memory/src/skillReadTools.ts",
+        "packages/commercial/src/http/internalCodexRelay.ts",
+        "scripts/host/oc-host-cmd-gate.sh",
+        "packages/mcp-memory/src/memoryServerCluster.ts",
+        "scripts/agent-remote/core/mcp_socket.py",
+        "scripts/agent-remote/core/mcp_client.py"
       ],
       "reads": [
         "action.receipt"
@@ -2235,11 +2440,25 @@
         "packages/commercial/src/__tests__/connectorCompileCompatibility.test.ts",
         "packages/commercial/src/__tests__/authorityAndEvidenceReaders.unit.test.ts",
         "packages/commercial/src/__tests__/bridgeSecret.test.ts",
-        "packages/gateway/src/__tests__/payloadSpool.test.ts"
+        "packages/gateway/src/__tests__/payloadSpool.test.ts",
+        "packages/gateway/src/__tests__/remotePoolPromptPrivacy.test.ts",
+        "packages/gateway/src/remotePool/__tests__/remoteStreamAndReuse.test.ts",
+        "packages/mcp-memory/src/__tests__/skillSections.test.ts",
+        "packages/commercial/src/__tests__/internalCodexRelay.test.ts",
+        "packages/web-react/src/components/ToolCard.test.tsx",
+        "scripts/__tests__/oc-host-cmd-gate.test.sh",
+        "packages/mcp-memory/src/__tests__/assistantClusterTools.test.ts",
+        "packages/gateway/src/roundtable/__tests__/executionIntent.test.ts",
+        "packages/gateway/src/remotePool/__tests__/macosNodeTransport.test.ts"
       ],
       "targets": [
         "gateway",
         "isolated-runtime"
+      ],
+      "readerPaths": [
+        "packages/web-react/src/components/ToolCard.tsx",
+        "packages/gateway/src/roundtable/leaderExecution.ts",
+        "packages/mcp-memory/src/assistantToolDefs.ts"
       ]
     },
     {
@@ -2321,11 +2540,18 @@
         "packages/commercial/src/__tests__/refreshClientIp.test.ts",
         "packages/commercial/src/__tests__/login.integ.test.ts",
         "packages/commercial/src/__tests__/socialLogin.linuxdo.integ.test.ts",
-        "packages/commercial/src/__tests__/verify.integ.test.ts"
+        "packages/commercial/src/__tests__/verify.integ.test.ts",
+        "packages/web-react/src/lib/chat/modelSwitchCostDispatch.test.ts"
       ],
       "targets": [
         "web",
         "cross-tab"
+      ],
+      "readerPaths": [
+        "packages/web-react/src/components/chat/useBrowserTransport.ts",
+        "packages/web-react/src/components/chat/useLiveBrowserSession.ts",
+        "packages/client-core/src/chat/socketCore/modelSwitchCostDispatch.ts",
+        "packages/web-react/src/lib/chat/modelSwitchCostDispatch.ts"
       ]
     },
     {
@@ -2421,7 +2647,25 @@
         "packages/protocol/src/promptQueueContracts.ts",
         "packages/gateway/src/promptQueueClient.ts",
         "packages/commercial/src/promptQueue/pgPromptQueueStoreHelpers.ts",
-        "packages/gateway/src/taskboard/db/templates.ts"
+        "packages/gateway/src/taskboard/db/templates.ts",
+        "packages/protocol/src/framesSchema.ts",
+        "packages/protocol/src/assistantCluster.ts",
+        "packages/mcp-memory/src/skillReadTools.ts",
+        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-skill.sh",
+        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-memory.sh",
+        "packages/commercial/src/http/internalCodexRelay.ts",
+        "packages/commercial/src/http/proxy/upstreamCodexHeaders.ts",
+        "packages/commercial/src/http/proxy/canonicalIr/types.ts",
+        "packages/commercial/src/http/proxy/canonicalIr/encoders.ts",
+        "packages/commercial/src/http/proxy/canonicalIr/decoders.ts",
+        "packages/commercial/src/grok/visionPorts.ts",
+        "packages/gateway/src/routes/mediaAlbum.ts",
+        "packages/mcp-memory/src/mediaTools.ts",
+        "packages/mcp-memory/src/assistantToolDefs.ts",
+        "packages/commercial/src/media-studio/workflow/editorAgent.ts",
+        "packages/commercial/src/media-studio/workflow/types.ts",
+        "packages/commercial/src/http/desktopReleases.ts",
+        "packages/commercial/src/http/routes/publicCatalogRoutes.ts"
       ],
       "reads": [],
       "writes": [
@@ -2460,11 +2704,34 @@
         "packages/gateway/src/__tests__/promptQueueCoordinator.test.ts",
         "packages/commercial/src/__tests__/internalPromptQueue.test.ts",
         "packages/protocol/src/__tests__/promptQueueFrames.test.ts",
-        "packages/gateway/src/taskboard/__tests__/templates.test.ts"
+        "packages/gateway/src/taskboard/__tests__/templates.test.ts",
+        "packages/protocol/src/__tests__/framesSchema.test.ts",
+        "scripts/__tests__/check-ws-frames-compat.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterRoutes.test.ts",
+        "packages/gateway/src/__tests__/delegateInflightSurface.test.ts",
+        "packages/mcp-memory/src/__tests__/skillSections.test.ts",
+        "packages/commercial/src/__tests__/internalCodexRelay.test.ts",
+        "packages/commercial/src/__tests__/ocCliHelpFastPath.test.ts",
+        "packages/commercial/src/media-studio/__tests__/reviewMediaTransport.test.ts",
+        "packages/gateway/src/__tests__/mediaAlbum.test.ts",
+        "packages/web-react/src/components/iui/displayCompatibility.test.tsx",
+        "packages/commercial/src/__tests__/desktopReleases.test.ts",
+        "packages/mcp-memory/src/__tests__/assistantClusterTools.test.ts"
       ],
       "targets": [
         "protocol",
         "consumer"
+      ],
+      "readerPaths": [
+        "packages/protocol/ws-frames-snapshot.json",
+        "packages/web-react/src/lib/assistantClusterApi.ts",
+        "packages/gateway/src/delegateInflightSurface.ts",
+        "packages/gateway/src/delegateInflightSummary.ts",
+        "packages/storage/src/skillStore/frontmatterCodec.ts",
+        "packages/web-react/src/lib/api/memoryAlbum.ts",
+        "packages/web-react/src/components/iui/schemaValues.ts",
+        "packages/web-react/src/components/iui/schema.ts",
+        "apps/desktop/src/updateChecker.mjs"
       ]
     },
     {
@@ -2555,6 +2822,9 @@
         "packages/web-react/src/components/chat/LiveBrowserStage.test.tsx",
         "packages/web-react/src/components/chat/LiveBrowserCollaboration.test.tsx",
         "packages/web-react/src/components/chat/liveBrowserAutoResume.test.ts"
+      ],
+      "readerPaths": [
+        "packages/web-react/src/hooks/useSignedMedia.tsx"
       ]
     },
     {
@@ -2592,13 +2862,19 @@
         "packages/web-react/browser-tests/swarm-board.node-test.mjs",
         "packages/web-react/browser-tests/task-approval-card.node-test.mjs",
         "packages/web-react/src/lib/firstScreenBudget.test.ts",
-        "packages/web-react/src/components/CommandPalette.test.tsx"
+        "packages/web-react/src/components/CommandPalette.test.tsx",
+        "packages/web-react/src/components/cluster/AssistantClusterWorkspace.test.tsx",
+        "packages/web-react/src/components/manage/MemoryAlbum.test.tsx"
       ],
       "targets": [
         "web"
       ],
       "readerPaths": [
-        "packages/web-react/src/components/CommandPalette.tsx"
+        "packages/web-react/src/components/CommandPalette.tsx",
+        "packages/web-react/src/components/cluster/AssistantClusterWorkspace.tsx",
+        "packages/web-react/src/components/cluster/useClusterWorkspaceState.ts",
+        "packages/web-react/src/components/manage/MemoryWorkspaceView.tsx",
+        "packages/web-react/src/components/manage/MemoryAlbum.tsx"
       ]
     },
     {
@@ -2666,10 +2942,16 @@
         "packages/commercial/src/__tests__/tutorialEval.integ.test.ts",
         "packages/commercial/src/__tests__/communityTutorials.integ.test.ts",
         "packages/commercial/src/__tests__/tutorialSnapshots.integ.test.ts",
-        "packages/commercial/src/__tests__/snapshotSanitizer.test.ts"
+        "packages/commercial/src/__tests__/snapshotSanitizer.test.ts",
+        "packages/web-react/src/components/tutorials/PublishFromSessionDialog.test.tsx",
+        "packages/web-react/src/components/tutorials/blog/CommunityBlog.test.tsx"
       ],
       "targets": [
         "isolated-pg"
+      ],
+      "readerPaths": [
+        "packages/web-react/src/components/tutorials/PublishFromSessionDialog.tsx",
+        "packages/web-react/src/components/tutorials/blog/CommunityBlog.tsx"
       ]
     },
     {
@@ -2731,7 +3013,15 @@
       "paths": [
         "packages/commercial/src/ws/containerPreviewBridge.ts",
         "packages/commercial/src/ws/liveBrowserBridge.ts",
-        "packages/commercial/src/ws/browserStreamBridge.ts"
+        "packages/commercial/src/ws/browserStreamBridge.ts",
+        "packages/gateway/src/liveBrowserController.ts",
+        "packages/gateway/src/liveBrowserTabList.ts",
+        "packages/gateway/src/liveBrowserRunCodeResult.ts",
+        "packages/web-react/src/components/chat/LiveBrowserStage.tsx",
+        "packages/web-react/src/components/chat/useBrowserHandoff.ts",
+        "packages/web-react/src/components/chat/useBrowserInput.ts",
+        "packages/web-react/src/components/chat/useBrowserTransport.ts",
+        "packages/web-react/src/components/chat/useLiveBrowserSession.ts"
       ],
       "reads": [
         "auth.projection"
@@ -2746,7 +3036,10 @@
       "tests": [
         "packages/commercial/src/__tests__/containerPreviewBridge.test.ts",
         "packages/commercial/src/__tests__/liveBrowserBridge.test.ts",
-        "packages/commercial/src/__tests__/browserBridgeTransport.test.ts"
+        "packages/commercial/src/__tests__/browserBridgeTransport.test.ts",
+        "packages/gateway/src/__tests__/liveBrowserController.test.ts",
+        "packages/gateway/src/__tests__/liveBrowserStream.test.ts",
+        "packages/web-react/src/components/chat/LiveBrowserStage.test.tsx"
       ],
       "targets": [
         "container-preview",
@@ -2823,6 +3116,67 @@
         "packages/web-react/src/components/taskboard/m4Board.test.tsx",
         "packages/web-react/src/components/taskboard/p2Polish.test.tsx"
       ]
+    },
+    {
+      "id": "J31",
+      "title": "上游账号复验与冷却恢复",
+      "keywords": [
+        "凭据复验",
+        "账号冷却",
+        "鉴权探测",
+        "服务池复验"
+      ],
+      "reads": [],
+      "writes": [
+        "provider.readiness"
+      ],
+      "journey": "凭据被拒 → 隔离冷却 → 受限探测 → 按结果恢复或保留",
+      "identity": "服务 + 账号 + 探测代次",
+      "expect": "仅同服务当前凭据的有效结果允许恢复；临时故障与凭据错误分开回读",
+      "counterexample": "HTTP 200 内嵌鉴权失败、过期探测、限流、未识别服务不能作为验证通过凭据",
+      "targets": [
+        "isolated-provider",
+        "pool-readback"
+      ],
+      "paths": [
+        "packages/commercial/src/account-pool/apiKeyAuthProbe.ts",
+        "packages/commercial/src/account-pool/apiKeyPool.ts",
+        "packages/commercial/src/transport/egressProbes.ts"
+      ],
+      "tests": [
+        "packages/commercial/src/account-pool/__tests__/apiKeyAuthProbe.test.ts",
+        "packages/commercial/src/__tests__/poolPolicy0306.integ.test.ts"
+      ]
+    },
+    {
+      "id": "J32",
+      "title": "服务监控与托管插件在服版本",
+      "keywords": [
+        "告警检查项",
+        "插件在服版本",
+        "监控漂移",
+        "监控契约"
+      ],
+      "reads": [],
+      "writes": [
+        "ops.monitor"
+      ],
+      "journey": "脚本探针 → 检查名与告警分级 → 策略识别 → 目标插件版本回读",
+      "identity": "实例 + 探针名 + 托管版本",
+      "expect": "脚本与派单识别同一检查项；插件版本与实际可服务版本一致",
+      "counterexample": "脚本新增未登记探针、旧版本或已撤销版本不得报告健康",
+      "targets": [
+        "monitor-contract",
+        "service-version"
+      ],
+      "paths": [
+        "scripts/v5-monitor.sh",
+        "packages/commercial/src/selfheal/conditionKeys.ts",
+        "packages/commercial/src/plugins/knowledgePlanetContract.ts"
+      ],
+      "tests": [
+        "packages/commercial/src/__tests__/opsMonitorConditionContract.test.ts"
+      ]
     }
   ],
   "artifacts": [
@@ -2844,6 +3198,14 @@
         "deploy/v5-selfhost/runtime-build.env"
       ],
       "output": "deploy/v5/runtime-image-pin.json"
+    },
+    {
+      "id": "protocol.ws-frames",
+      "inputs": [
+        "packages/protocol/src/framesSchema.ts",
+        "scripts/check-ws-frames-compat.ts"
+      ],
+      "output": "packages/protocol/ws-frames-snapshot.json"
     }
   ]
 }

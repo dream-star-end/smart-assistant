@@ -15,6 +15,13 @@
       "match": [
         "scripts/agent-remote/drivers/**/*.py"
       ]
+    },
+    "eval.context-skills": {
+      "match": [
+        "evals/context-skills/*.py",
+        "evals/context-skills/*.mjs",
+        "evals/context-skills/*.ts"
+      ]
     }
   },
   "domains": [
@@ -2350,6 +2357,42 @@
       ],
       "keywords": [
         "远端驱动"
+      ]
+    },
+    {
+      "id": "context-skills-eval",
+      "title": "上下文与技能离线评测",
+      "modules": [
+        "eval.context-skills"
+      ],
+      "journey": "冻结题集与输入 → 隔离回放 → 逐项核对首交与负控",
+      "expect": "同一题集、快照和权限下分别记录回放、真实执行与未验范围，不将模拟当作线上效果",
+      "counterexample": "样本复用、结果缺失或真实请求未运行不能获得达标结论",
+      "tests": [
+        "evals/context-skills/test_gain53.py",
+        "evals/context-skills/test_lab.py",
+        "evals/context-skills/catalog.test.mjs",
+        "evals/context-skills/discovery.test.mjs",
+        "evals/context-skills/test_delivery.py",
+        "evals/context-skills/test_workbook.py",
+        "evals/context-skills/value-lab.test.mjs",
+        "evals/context-skills/report-sections.test.mjs",
+        "evals/context-skills/engine-matrix.test.mjs",
+        "evals/context-skills/skillDiscoveryCandidate.test.ts"
+      ],
+      "references": [
+        "evals/context-skills/README.md",
+        "evals/context-skills/gain53.md",
+        "evals/context-skills/discovery.md",
+        "evals/context-skills/report-sections.json"
+      ],
+      "targets": [
+        "isolated-eval"
+      ],
+      "keywords": [
+        "首交配对",
+        "评测题集",
+        "技能发现评测"
       ]
     }
   ]

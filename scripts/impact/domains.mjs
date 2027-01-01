@@ -21,6 +21,7 @@ export function makeIndex(definition, catalog) {
   const contracts = new Map()
   const owners = new Map()
   const tests = new Map()
+  const references = new Map()
   for (const row of catalog.domains) {
     if (!/^[a-z][a-z0-9.-]+$/.test(row.id) || contracts.has(row.id))
       throw Error('duplicate/invalid domain')
@@ -51,6 +52,20 @@ export function makeIndex(definition, catalog) {
         row.tests.includes(p)
       )
     ) throw Error('invalid domain fixtures: ' + row.id)
+    // Adjacent evaluation guides and manifests only route to a domain.
+    // They cannot stand in for a runnable test, a production source or proof.
+    const refs = row.references === undefined ? [] : row.references
+    if (
+      !Array.isArray(refs) ||
+      new Set(refs).size !== refs.length ||
+      refs.some((p) =>
+        typeof p !== 'string' ||
+        !/^[\w.@+-]+(?:\/[\w.@+-]+)+\.(?:md|json)$/.test(p) ||
+        p.split('/').some((part) => part === '.' || part === '..') ||
+        row.tests.includes(p) || references.has(p)
+      )
+    ) throw Error(`invalid domain references: ${row.id}`)
+    for (const path of refs) references.set(path, row)
     for (const p of [...row.tests, ...fixtures]) {
       if (!/^[\w./@+-]+$/.test(p) || p.startsWith('/') || p.split('/').includes('..'))
         throw Error(`invalid test path: ${p}`)
@@ -82,15 +97,18 @@ export function makeIndex(definition, catalog) {
     for (const prefix of [group(file), '*']) {
       for (const rule of buckets.get(prefix) ?? []) {
         if (rule.score < best || !rule.pattern.test(file)) continue
-        if (rule.score === best && rule.id !== module) module = null
-        else module = rule.id
+        if (rule.score === best) {
+          if (rule.id !== module) module = null
+          continue
+        }
+        module = rule.id
         best = rule.score
       }
     }
     const entry = owners.get(module)
     return entry ? { module, entry } : null
   }
-  return { contracts, tests, locate, unowned, retired }
+  return { contracts, tests, references, locate, unowned, retired }
 }
 export function loadIndex(root = '.') {
   const read = (f) => JSON.parse(readFileSync(join(root, f), 'utf8'))
@@ -107,25 +125,33 @@ export function route(index, plan, { previous, intent = '' } = {}) {
   }
   for (const file of plan.unknown) {
     const now = index.locate(file)
-    const old = previous?.locate(file)
-    if (old && old.entry.id !== now?.entry.id) retired.add(old.entry.id)
     if (now) {
       attach(now.entry, file)
       hints.push({ file, module: now.module, domain: now.entry.id })
     } else if (index.tests.has(file)) {
       for (const test of index.tests.get(file)) attach(test, file)
       hints.push({ file, testOnly: true })
+    } else if (index.references.has(file)) {
+      const ref = index.references.get(file)
+      attach(ref, file)
+      hints.push({ file, domain: ref.id, referenceOnly: true })
     } else unmatched.push(file)
   }
   if (previous) {
     for (const file of plan.files) {
-      const earlier = previous.locate(file)?.entry
-      if (!earlier) continue
-      const current = index.locate(file)?.entry
-      if (current?.id !== earlier.id) retired.add(earlier.id)
-      else
-        for (const target of earlier.targets)
-          if (!current.targets.includes(target)) retired.add(`${earlier.id}:${target}`)
+      // Retiring a fixture, reference or test must not be hidden by a new
+      // source mapping. Former targets remain visible even after reclassification.
+      const owners = (ix) => [
+        ix.locate(file)?.entry, ix.references.get(file), ...(ix.tests.get(file) ?? []),
+      ].filter(Boolean)
+      const current = owners(index)
+      for (const earlier of owners(previous)) {
+        const kept = current.find((r) => r.id === earlier.id)
+        if (!kept) retired.add(earlier.id)
+        else
+          for (const target of earlier.targets)
+            if (!kept.targets.includes(target)) retired.add(`${earlier.id}:${target}`)
+      }
     }
   }
   if (intent && !plan.files.length && !plan.flows.length) {
