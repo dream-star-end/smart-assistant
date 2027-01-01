@@ -37,53 +37,81 @@ export function linkedTests(files, flows, couplings, incidents) {
   }
 }
 const ext = /\.(?:[cm]?[jt]sx?)$/
-const stem = (p) => p.replace(ext, '').replace(/\/index$/, '')
+const stem = (p) => p.replace(/\/$/, '').replace(ext, '').replace(/\/index$/, '')
 function resolve(source, spec) {
-  if (spec.startsWith('.')) return stem(posix.join(posix.dirname(source), spec))
+  if (/^\.{1,2}(?:\/|$)/.test(spec)) return stem(posix.join(posix.dirname(source), spec))
   const m = /^@openclaude\/([^/]+)(.*)$/.exec(spec)
   if (m) return stem(`packages/${m[1]}/src${m[2]}`)
 }
+
+// Directory index imports need not mention 'index', 'src' or even a directory name.
+function terms(files) {
+  const names = new Set()
+  for (const file of files) {
+    names.add(`/${posix.basename(stem(file))}`)
+    if (!file.replace(ext, '').endsWith('/index')) continue
+    const pkg = /^packages\/([^/]+)\/src$/.exec(stem(file))
+    if (pkg) names.add(`@openclaude/${pkg[1]}`)
+    for (const token of ['/index', ".'", '."', "./'", './"']) names.add(token)
+  }
+  return [...names].flatMap((n) => ['-e', n])
+}
+const sources = ['packages', 'apps'].flatMap((root) =>
+  ['[jt]s', '[jt]sx', '[cm][jt]s'].map((suffix) => `${root}/*/src/*.${suffix}`),
+)
+// Keep this an offline hint: no dependency installation, code evaluation or full AST scan.
+// Skip ordinary comments and quoted examples, but preserve JSDoc type imports such
+// as @returns {import('...').Type} on the desktop host.
+const literals = new RegExp([
+  /\/\/[^\n]*|\/\*(?!\*\s*@\w+\s+\{)[\s\S]*?(?:\*\/|$)/.source,
+  /(?:\bfrom|\bimport\s*\(?|\brequire\s*\()\s*(['"])([^'"\r\n]+)\1(?!\s*\+)/.source,
+  /"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\\r\n])*`/.source,
+].join('|'), 'g')
+
 // Look up direct value/type/import/export consumers on both sides of moves and deletions.
 // Bound the scan; the caller must surface omissions, never silently substitute "none".
 export function consumers(files, base) {
-  const targets = new Set(
-    files.filter((p) => ext.test(p) && /^(packages|apps)\//.test(p)).map(stem),
-  )
+  const changed = files.filter((p) => ext.test(p) && /^(packages|apps)\//.test(p))
+  const targets = new Set(changed.map(stem))
   if (files.some((p) => /[\r\n]/.test(p))) return { paths: [], coverage: 'index-unavailable' }
   if (!targets.size) return { paths: [], coverage: 'not-applicable' }
   if (targets.size > 64) return { paths: [], coverage: 'broad-diff-use-domain-tests' }
   const found = new Set()
-  const names = [...new Set([...targets].map((p) => posix.basename(p)))]
+  const patterns = terms(changed)
   for (const ref of base ? [base, null] : [null]) {
     let result
     try {
       result = git(
-        'grep',
-        '-I',
-        '--threads=2',
-        '-n',
-        '-F',
-        ...names.flatMap((n) => ['-e', `/${n}`]),
-        ...(ref ? [ref] : []),
-        '--',
-        'packages/*/src/*.ts',
-        'packages/*/src/*.tsx',
-        'apps/*/src/*.mjs',
-        'apps/*/src/*.js',
+        'grep', '-I', '--threads=2', '--no-color', '-z', '-n', '-B', '3', '-F',
+        ...patterns, ...(ref ? [ref] : []), '--', ...sources,
       )
     } catch (e) {
       if (e.status === 1) continue
       return { paths: [...found], coverage: 'index-unavailable' }
     }
-    for (const line of result.split('\n')) {
-      const m = /^([^:]+):\d+:(.*)$/.exec(ref ? line.slice(ref.length + 1) : line)
-      if (!m || files.includes(m[1])) continue
-      for (const match of m[2].matchAll(
-        /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]([^'"]+)['"]/g,
-      )) {
-        if (targets.has(resolve(m[1], match[1]))) found.add(m[1])
+    // NUL fields preserve Unicode and colons. Never join noncontiguous lines or two files.
+    let file
+    let last
+    let block = []
+    const flush = () => {
+      if (!block.length) return
+      for (const m of block.join('\n').matchAll(literals)) {
+        if (m[2] && targets.has(resolve(file, m[2]))) found.add(file)
       }
+      block = []
     }
+    for (const line of result.split('\n')) {
+      if (!line || line === '--') continue
+      const m = /^([^\0]+)\0(\d+)\0([\s\S]*)$/.exec(line)
+      if (!m) return { paths: [...found], coverage: 'index-unavailable' }
+      const path = ref ? m[1].slice(ref.length + 1) : m[1]
+      if (files.includes(path)) continue
+      if (path !== file || Number(m[2]) !== last + 1) flush()
+      file = path
+      last = Number(m[2])
+      block.push(m[3])
+    }
+    flush()
   }
   return { paths: [...found].sort(), coverage: 'direct-literal-hints' }
 }
