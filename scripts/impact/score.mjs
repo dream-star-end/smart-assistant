@@ -3,6 +3,7 @@
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { read } from './graph.mjs'
+import { utc } from './evidence.mjs'
 import { analyze, validate } from './plan.mjs'
 
 const p95 = (samples) =>
@@ -11,13 +12,6 @@ const p95 = (samples) =>
 const sampleId = (id) => typeof id === 'string'
   ? id.length > 0 && id === id.trim()
   : Number.isSafeInteger(id) && id > 0
-const utc = (value) => {
-  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value))
-    return Number.NaN
-  const ms = Date.parse(value)
-  const iso = value.includes('.') ? value : value.replace('Z', '.000Z')
-  return Number.isFinite(ms) && new Date(ms).toISOString() === iso ? ms : Number.NaN
-}
 
 // Independent of classifier scores. Missing reviews do not mean zero repairs.
 // This is an offline ledger, not a source of trust for supplied review evidence.
@@ -59,6 +53,7 @@ export function score(map, rows, now = Date.now()) {
   let suggested = 0
   let criticalMisses = 0
   let falsePasses = 0
+  let falsePassSamples = 0
   const latency = []
   const prior = []
   const current = []
@@ -99,15 +94,16 @@ export function score(map, rows, now = Date.now()) {
     extra += extras.length
     criticalMisses += misses.filter((x) => r.critical.includes(x)).length
     results.push({ id: r.id, misses, extras, pending, noiseIds, unknown: plan.unknown.length })
-    if (
-      [r.warmMs, r.previousWaitMs, r.waitMs].every((x) => Number.isFinite(x) && x >= 0) &&
-      Number.isSafeInteger(r.falsePasses) &&
-      r.falsePasses >= 0
-    ) {
+    // A known false pass does not disappear when one of the clocks is missing.
+    const checked = Number.isSafeInteger(r.falsePasses) && r.falsePasses >= 0
+    if (checked) {
+      falsePassSamples++
+      falsePasses += r.falsePasses
+    }
+    if (checked && [r.warmMs, r.previousWaitMs, r.waitMs].every((x) => Number.isFinite(x) && x >= 0)) {
       latency.push(r.warmMs)
       prior.push(r.previousWaitMs)
       current.push(r.waitMs)
-      falsePasses += r.falsePasses
     }
   }
   const recall = expected ? (expected - missed) / expected : null
@@ -126,7 +122,8 @@ export function score(map, rows, now = Date.now()) {
     recall,
     noise,
     timed: latency.length,
-    falsePasses: latency.length ? falsePasses : null,
+    falsePassSamples,
+    falsePasses: falsePasses || (ids.size && falsePassSamples === ids.size ? 0 : null),
     warmP95: p95(latency),
     beforeP95: p95(prior),
     afterP95: p95(current),

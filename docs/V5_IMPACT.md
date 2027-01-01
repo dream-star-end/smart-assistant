@@ -33,6 +33,7 @@ node --import tsx scripts/impact/replay.mjs > "$OUT/selection.json"
 
 - 完整分析会合并基准和当前版本的直接路径、一跳读端、字面引用命中。旧版存在但不再登记的业务链或目标会进入 `removed`。保留旧业务链不代表旧版证据能证明新版通过。
 - `flows[].basis` 区分直接命中（direct，含测试和读端）、写入带出的订阅端（consumer）、导入（import）和意图（intent）。显示优先级不改变验收目标、读写协调或原 CI。快选优先显示直接命中和领域，超过四条请查完整报告。PR 摘要优先展示缺口，并限定每链的参考测试数；**必须下载 impact.json 查完整清单**。
+- 领域可用 `sharedEntries` 保留共享入口的领域检查。必须是当前模块能匹配的精确源码路径，不能是目录、通配、测试或其他模块的路径。即使某一功能已精确命中，也保留该领域原有检查作为提示，例如聊天视口挂载岗位直报时仍须关注消息、审批与重连。它不新增写端、不替代验收；单独修改直报组件不会带出整个聊天域。
 - 领域的 `references` 是明确登记的说明或清单（精确 .md/.json 路径），不是测试、证据或写端。离线评测按领域独立建议，保留 unknown；删掉旧测试、参考文件或目标也要核实替代关系。
 
 ## 目标证据（仅供原任务核验）
@@ -41,7 +42,7 @@ node --import tsx scripts/impact/replay.mjs > "$OUT/selection.json"
 
 1. 在干净的目标树生成 plan.json，记录 tree 和 acceptance.results 中每个 key 与 proof。proof 绑定树、场景、端、业务断言及反例。人工对照制品来源，不得从“已成功”的记录倒填期望。
 2. manifest 为对象：task、environment、tree、notBefore 与 expiresAt（UTC ISO，末尾 Z）及 targets。targets 以 key 为键，内容为 artifact（预期实际制品 SHA-256）、fixture（夹具 SHA-256）、runner（验证器版本）。每个目标独立记录，不得用 Web 证明 Android。
-3. 每份原始 JSON 记录必须有 key、proof、receipt、tree、task、environment、artifact、fixture、runner、observedAt、exitCode、executed、skipped、actual、negativeControl。actual 是用户结果断言，negativeControl 是能否抓住故意放回的原错误；未执行不得设置为真。摘要为原始字节的 SHA-256，文件名为该摘要加 .json。索引 observations 是同一目录下由 key、receipt 与 evidenceDigest 组成的数组。跳过记录含 skipped=true 和 reason。仅摘要、无执行、旧版本、重复记录或过期均不能证明通过。
+3. 每份原始 JSON 记录必须有 key、proof、receipt、tree、task、environment、artifact、fixture、runner、observedAt、exitCode、executed、skipped、actual、negativeControl。actual 是用户结果断言，negativeControl 是能否抓住故意放回的原错误；未执行不得设置为真。摘要为原始字节的 SHA-256，文件名为该摘要加 .json。索引 observations 是同一目录下由 key、receipt 与 evidenceDigest 组成的数组。跳过记录含 skipped=true 和 reason。仅摘要、无执行、旧版本、重复记录或过期均不能证明通过。每份索引每个目标 key 只能有一条记录；即便重复条目损坏或缺失原件，也不能靠另一条有效记录判通过。不同目标分别验。时间必须为真实 UTC 日期（秒或三位毫秒、Z 结尾），禁止把不存在的日期顺延到下月。
 4. 在相同目标树用下列命令读取。该结果只针对列出的场景。未知、跳过或遗漏不能声称整项已验收，严禁回填虚构文件或修改普通测试来凑绿。
 
 ```sh
@@ -61,6 +62,7 @@ OC_CODEX_CANDIDATE_IMAGE="$IMAGE_ID" node --import tsx --test packages/gateway/s
 
 最低义务之外的建议不自动算误报。先冻结样本和必要义务，再用独立复核结果制作**新副本**，不得覆盖原始留出集。字段含义：
 
+- `falsePassSamples` 单列有有效假绿计数的样本数，不要求同时具有耗时。计数不全又没有已知假绿时 `falsePasses` 为 null；有已知假绿则如实累计，缺耗时不抹掉事实。仅全量有记录且未发生时才报 0。完整样本门槛不变。
 - `extraRatio` 是额外建议占比。每条样本可用 `extraReview` 对已核实的额外业务链分别标记 `relevant` 或 `irrelevant`，不确定则不填。非额外项或旧版失效 ID 一律拒绝。只要存在未判定项，`noise` 为 null；全判定后为无关建议数 / 全部建议数。未归属路径、无必要义务或另列的 `unknown` 数组非空都会阻止可评估结论。原阈值不变。评分仅复现路径与直接订阅，不计算依赖索引、同事分支或执行结果。
 - `followUp` 可记录每个 PR 的 `mergedAt`、`checkedAt`（UTC 秒或毫秒，Z 结尾）、`fixes`（同类补修非负整数）及 `evidence`（独立复核依据）。检查时刻不得超前。每条满 14×24 小时且至少 30 条，才将完整无补修的观察记为 observed；缺观察不填零，发现补修即标记 repairs-found。程序不轮询，不验证凭证来源、连续性或人工独立性；须另核连续首父清单、签字及实际证据。review-eligible 仅指评分条件，不替代该观察或业务验收。
 
