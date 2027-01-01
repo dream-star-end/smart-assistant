@@ -39,6 +39,7 @@ import {
 import { useBlobUrl } from "../../../hooks/useBlobUrl";
 import { useDeveloperMode } from "../../../lib/developerMode";
 import { isImeComposingKeyEvent } from "../../../lib/ime";
+import { filmNodePaused, pausedFilmNode } from "../../../lib/studio/filmState";
 import { formatModelPricing, workflowFailureText, workflowResultUncertain } from "../../../lib/studio/format";
 import { userFacingError } from "../../../lib/userErrorView";
 import type {
@@ -60,6 +61,7 @@ import {
 import type { AuthSession } from "../../../lib/types";
 import { isFlowVideo, selectedVideo, videoRange } from "../../../lib/studio/videoOptions";
 import { resolveNodeTakes, resolvePreviewTake } from "../../../lib/studio/workflowMedia";
+import { WorkflowMusicChoice } from "./WorkflowMusicChoice";
 import { NodeThumbnail } from "./WorkflowTakeViewer";
 import {
   FALLBACK_VOICES_BY_CHANNEL,
@@ -267,7 +269,7 @@ export function buildMusicChannelOptions(providers: ProvidersView | undefined): 
   }
   const c = providers.creative;
   const flowReady = Boolean(c?.subscriptionMusic && c?.sharedAudio);
-  const lyriaReady = Boolean(c && ((c.sharedAudio && (c.apiMusicReady ?? c.audioReady)) || c.engine));
+  const lyriaReady = Boolean(c && (c.sharedAudio ? (c.apiMusicReady ?? c.audioReady) : c.engine));
   const options: ChannelOption[] = [
     {
       value: "flow-music",
@@ -663,6 +665,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
 
   // Elapsed wait timer while node is queued or running
   const isBusy = node.status === "running" || node.status === "queued";
+  const paused = pausedFilmNode(node, allNodes, allEdges, providers);
   const [elapsedSec, setElapsedSec] = useState(0);
   useEffect(() => {
     if (!isBusy) {
@@ -694,7 +697,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   };
 
   const commitText = () => {
-    if (textDraft !== serverText) {
+    if (textDraft !== serverText && !(paused && node.kind === "qa_inspect")) {
       void patchConfig({ [textFieldKey]: textDraft });
     }
   };
@@ -735,6 +738,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   };
 
   const handleRunAction = async (mode: "single" | "downstream") => {
+    if (paused || mixedFrames || awaitingChoice) return;
     if (soundSelected && !soundReady) {
       setValidationError("请刷新服务状态，或手动选择其他服务。");
       return;
@@ -899,6 +903,13 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
       (node.config.mode === "r2v" || (node.config.mode === "i2v" && !ports.includes("image")) ||
         (node.config.mode === "extend" && !ports.includes("video")));
   const videoModel = video ? selectedVideo(providers, props.projectSettings, provider, model) : undefined;
+  const mixedFrames = video && isFlowVideo(videoModel, provider) &&
+    ports.includes("image_ref") && (endFrame || ports.includes("image"));
+  // Only a previously applied legacy choice may be displayed as selected.
+  const selectedCompareSlot = node.config.selectedSlot === undefined
+    ? asString(node.outputData?.selectedSlot) : asString(node.config.selectedSlot);
+  const awaitingChoice = node.kind === "compare_select" &&
+    !compareSlots.some(slot => slot.upstream && slot.slotId === selectedCompareSlot);
   const range = videoRange(videoModel, endFrame);
   const duration = asNumber(node.config.durationSec, range.defaultSec);
   const durationOptions = range.seconds.length <= 5 ? range.seconds :
@@ -925,7 +936,8 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   const ttsChannel = asString(node.config.channel, "minimax");
   const normalizedTtsChannel = normalizeVoiceChannel(ttsChannel);
   const ttsChannelState: ProviderState = ttsCatalog?.stateByValue.get(ttsChannel) ?? (soundSelected ? "offline" : "ready");
-  const musicChannel = asString(node.config.channel, "flow-music");
+  const [musicPickerOpen, setMusicPickerOpen] = useState(false);
+  const musicChannel = node.config.channel === "api" ? "lyria" : asString(node.config.channel, "flow-music");
   const musicChannelState: ProviderState = musicCatalog?.stateByValue.get(musicChannel) ?? (soundSelected ? "offline" : "ready");
 
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
@@ -1236,20 +1248,36 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
 
         {/* 3. source_music */}
         {node.kind === "source_music" && (
-          <div className="space-y-1.5">
-            <InlineAudioStrip
-              auth={auth}
-              blobSha={asString(node.config.blobSha) || previewTake?.blobSha}
-              label={asString(node.config.title, "未选择曲库配乐")}
-            />
-            <div className="flex items-center justify-between text-caption text-faint">
-              <span className="truncate">{asString(node.config.title) || "曲库音乐"}</span>
-              <span className="rounded bg-hover px-1.5 py-0.5 text-micro">
-                {developerMode
-                  ? asString(node.config.providerId, "music-catalog")
-                  : "曲库音乐"}
+          <div className="space-y-1">
+            {(!node.stale || asString(node.config.blobSha)) && (
+              <InlineAudioStrip auth={auth}
+                blobSha={asString(node.config.blobSha) || asString(node.outputData?.blobSha) || previewTake?.blobSha}
+                label={asString(node.config.title) || "尚未选曲"} />
+            )}
+            <div className="flex items-center justify-between gap-1 text-caption">
+              <span className="truncate text-muted">
+                {asString(node.config.title) || (node.config.optional ? "当前无配乐" : "未选择音乐")}
               </span>
+              {providers && (
+                <button type="button" className="min-h-11 shrink-0 rounded-lg px-2 font-medium text-accent hover:bg-accent-soft"
+                  disabled={isBusy} onClick={() => setMusicPickerOpen(true)}>选择音乐</button>
+              )}
             </div>
+            {asString(node.config.attribution) && (
+              <p className="break-words text-caption text-muted">发布时需署名：{asString(node.config.attribution)}</p>
+            )}
+            {providers && musicPickerOpen && (
+              <WorkflowMusicChoice key={auth.snapshot().epoch} auth={auth} providers={providers}
+                current={asString(node.config.trackId)} onClose={() => setMusicPickerOpen(false)}
+                onPick={(track, providerId) => {
+                  setMusicPickerOpen(false);
+                  void patchConfig({
+                    providerId, optional: true, trackId: track?.id ?? "", title: track?.title ?? "", blobSha: "",
+                    attribution: track?.attributionRequired ? track.attributionText : "",
+                  });
+                }}
+              />
+            )}
           </div>
         )}
 
@@ -1380,6 +1408,11 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               ) : <span className="ml-auto text-caption text-muted">{needsOriginal ? "缺少原图" : "文生图"}</span>)}
             </div>
 
+            {mixedFrames && (
+              <div role="alert" className="text-caption text-warning">
+                Flow 不能同时使用首尾帧和参考图。续拍请保留首帧，将角色图用于定妆或质检。
+              </div>
+            )}
             {needsOriginal && (
               <div className="flex flex-wrap items-center justify-between gap-1 text-caption">
                 <span className="text-muted">{node.config.mode === "extend" ? "请连接源视频" :
@@ -1976,6 +2009,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             <textarea
               rows={2}
               className={WF_TEXTAREA}
+              readOnly={paused}
               placeholder="视觉质检标准…"
               aria-label="质检标准"
               value={textDraft}
@@ -2013,13 +2047,18 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         {/* 9. compare_select */}
         {node.kind === "compare_select" && (
           <div className="space-y-1.5">
+            {awaitingChoice && !paused && (
+              <p role="status" className="text-caption text-muted">先看候选，采纳一版后再运行下游。</p>
+            )}
             <div className="grid grid-cols-2 gap-1.5">
               {compareSlots.map((slot) => {
-                const isSelected = asString(node.config.selectedSlot, "in_a") === slot.slotId;
+                const isSelected = !!slot.upstream && selectedCompareSlot === slot.slotId;
                 return (
                   <button
                     key={slot.slotId}
                     type="button"
+                    disabled={paused || isBusy || !slot.upstream || slot.upstream.stale || (!slot.take &&
+                      !slot.upstream.outputData && !slot.upstream.config.text)}
                     aria-pressed={isSelected}
                     aria-label={`采纳方案 ${slot.short}${slot.upstream ? ` ${slot.upstream.label}` : ""}`}
                     onClick={() => patchConfig({ selectedSlot: slot.slotId })}
@@ -2054,6 +2093,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     </div>
                     <div className="truncate px-1.5 py-1 text-micro text-muted">
                       {slot.upstream?.label ?? `方案 ${slot.short}`}
+                      {slot.take?.model ? ` · ${slot.take.model}` : ""}
                     </div>
                   </button>
                 );
@@ -2144,11 +2184,20 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         )}
       </div>
 
+      {paused && (
+        <p className="px-2 py-1 text-caption text-muted">
+          {node.kind === "compare_select" ? "候选选择已暂停，已采纳的结果仍可用于下游。" :
+            node.kind === "qa_inspect" ? "新审片已暂停，已有报告仍可查看。" :
+            node.kind === "compose_cut" ? "自动精剪或审片已暂停，已生成的成片仍可下载。" : "新增候选生成已暂停。"}
+        </p>
+      )}
       <WorkflowNodeFooter
         node={node}
+        paused={paused}
+        canDuplicate={!filmNodePaused(node.kind, providers?.filmFeatures)}
         upstreamCanceled={upstreamCanceled}
         hasVideoOutput={Boolean(previewTake?.blobSha || asString(node.outputData?.blobSha))}
-        isBusy={isBusy}
+        isBusy={paused || isBusy || mixedFrames || awaitingChoice}
         onRunAction={handleRunAction}
         onContinueFromLastFrame={onContinueFromLastFrame}
         onAskDirector={onAskDirector}
@@ -2173,7 +2222,7 @@ function WorkflowNodeStatusBanners({
   node: WorkflowNodeModel;
   upstreamCanceled?: boolean;
   hasVideoOutput: boolean;
-  onRunSingle: () => void;
+  onRunSingle?: () => void;
   onContinueFromLastFrame?: (nodeId: string) => void;
 }) {
   return (
@@ -2193,6 +2242,7 @@ function WorkflowNodeStatusBanners({
           </span>
           <button
             type="button"
+            disabled={!onRunSingle}
             onClick={onRunSingle}
             className="inline-flex flex-none items-center gap-1 rounded-md bg-danger px-2 py-1 text-caption font-semibold text-danger-fg hover:opacity-90"
           >
@@ -2223,6 +2273,8 @@ function WorkflowNodeStatusBanners({
 
 function WorkflowNodeFooter({
   node,
+  paused,
+  canDuplicate,
   upstreamCanceled,
   hasVideoOutput,
   isBusy,
@@ -2235,6 +2287,8 @@ function WorkflowNodeFooter({
   node: WorkflowNodeModel;
   upstreamCanceled?: boolean;
   hasVideoOutput: boolean;
+  paused: boolean;
+  canDuplicate: boolean;
   isBusy: boolean;
   onRunAction: (mode: "single" | "downstream") => void;
   onContinueFromLastFrame?: (nodeId: string) => void;
@@ -2248,7 +2302,7 @@ function WorkflowNodeFooter({
         node={node}
         upstreamCanceled={upstreamCanceled}
         hasVideoOutput={hasVideoOutput}
-        onRunSingle={() => onRunAction("single")}
+        onRunSingle={paused ? undefined : () => onRunAction("single")}
         onContinueFromLastFrame={onContinueFromLastFrame}
       />
       <div
@@ -2289,6 +2343,7 @@ function WorkflowNodeFooter({
         <div className="flex-1" />
         <button
           type="button"
+          disabled={!canDuplicate}
           onClick={() => onDuplicateNode(node.id)}
           title="复制节点"
           aria-label={`复制 ${node.label}`}

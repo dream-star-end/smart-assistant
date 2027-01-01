@@ -81,3 +81,5 @@ export const SysMediaJob = Type.Object({
   ts: Type.Number(),
 })
 export type SysMediaJob = Static<typeof SysMediaJob>
+
+export { studioTiming, studioVoiceStarts, studioAudioSchedule, studioTrackStart, studioClipGainDb } from './studioTiming.js'

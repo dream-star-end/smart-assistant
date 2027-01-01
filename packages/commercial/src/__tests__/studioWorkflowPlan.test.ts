@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { planCut, prepareCut } from '../media-studio/workflow/composeCutPlan.js'
-import { speechRequest, videoRequest, type CollectedInputs, type UpstreamMediaItem } from '../media-studio/workflow/nodeRequests.js'
-import type { WorkflowNode } from '../media-studio/workflow/types.js'
+import { type CollectedInputs, type UpstreamMediaItem, speechRequest, videoRequest } from '../media-studio/workflow/nodeRequests.js'
+import { type WorkflowNode, isUserLockedTimeline } from '../media-studio/workflow/types.js'
 
 function node(id: string, kind: WorkflowNode['kind'], config: WorkflowNode['config'] = {}): WorkflowNode {
   return {
@@ -86,6 +86,138 @@ describe('studio workflow plans', () => {
     const retry = planCut(input, prepared, takes)
     assert.deepEqual(retry, plan)
     assert.notEqual(retry.spec.clips[0], plan.spec.clips[0])
+  })
+
+  it('honors explicit export choices, empty tracks and source sound without changing legacy empty semantics', () => {
+    const input = scene({
+      exportMode: 'timeline', resolution: 'vertical', subtitles: 'none',
+      audioMode: 'manual', audioTracks: [], keepVideoAudio: false,
+    })
+    input.node.config = { resolution: '1080p', subtitles: 'burn', keepVideoAudio: true }
+    input.inputs.cues = [{ startSec: 0, endSec: 1, text: 'not burned' }]
+    const cut = planCut(input, prepareCut(input), new Map())
+    assert.equal(cut.spec.width, 1080)
+    assert.equal(cut.spec.height, 1920)
+    assert.equal(cut.spec.voice, undefined)
+    assert.equal(cut.spec.subtitles, undefined)
+    assert.equal(cut.clipAudioGainDb, undefined)
+    assert.equal(isUserLockedTimeline({ editedBy: 'user', audioMode: 'manual', audioTracks: [] }), true)
+    assert.equal(isUserLockedTimeline({ editedBy: 'user', audioTracks: [] }), false)
+    input.projectSettings.workflowTimeline = { clipMode: 'manual', clips: [] }
+    assert.throws(() => planCut(input, prepareCut(input), new Map()), { code: 'INVALID_INPUT' })
+    input.projectSettings.workflowTimeline = { audioTracks: [], resolution: 'vertical' }
+    const legacy = planCut(input, prepareCut(input), new Map())
+    assert.equal(legacy.spec.width, 1920)
+    assert.equal(legacy.spec.voice?.length, 2)
+    assert.equal(legacy.clipAudioGainDb, -18)
+  })
+
+  it('intersects source subtitles before shifting, and repeats them per occurrence in the actual cut', () => {
+    const input = scene({
+      exportMode: 'timeline', subtitles: 'srt', clipMode: 'manual',
+      clips: [
+        { id: 'a', nodeId: 'first', blobSha: 'first', inSec: 1, outSec: 3 },
+        { id: 'b', nodeId: 'first', blobSha: 'first', inSec: 1.5, outSec: 4, transition: 'fade' },
+      ],
+    })
+    input.node.config = { transition: 'cut', subtitles: 'burn' }
+    input.edges = [{ id: 'e', sourceNodeId: 'first', sourcePort: 'video', targetNodeId: 'stt', targetPort: 'video', projectId: 'p' }]
+    input.inputs.cueGroups = [{ nodeId: 'stt', cues: [
+      { startSec: 0, endSec: 0.7, text: 'removed' },
+      { startSec: 2, endSec: 2.5, text: 'twice' },
+      { startSec: 3.75, endSec: 4.25, text: 'tail' },
+    ] }]
+    const plan = planCut(input, prepareCut(input), new Map())
+    assert.equal(plan.expectedSec, 4.15)
+    assert.equal(plan.spec.subtitles, undefined)
+    assert.deepEqual(plan.clipMap.map(c => [c.clipId, c.startSec, c.endSec]), [['a', 0, 2], ['b', 1.65, 4.15]])
+    assert.doesNotMatch(plan.srt!, /removed/)
+    assert.equal(plan.srt?.match(/twice/g)?.length, 2)
+    assert.match(plan.srt!, /00:00:01,000 --> 00:00:01,500/)
+    assert.match(plan.srt!, /00:00:02,150 --> 00:00:02,650/)
+    assert.match(plan.srt!, /00:00:03,900 --> 00:00:04,150/)
+  })
+
+  it('honors voice take identity and the J-cut source trim for each repeated cue', () => {
+    const input = scene({
+      subtitles: 'srt',
+      audioTracks: [0, 2].map(startSec => ({
+        kind: 'voice', nodeId: 'v2', takeId: 'earlier-take', startSec, inSec: 0.4, outSec: 0.9,
+      })),
+    })
+    input.inputs.cueGroups = [{ nodeId: 'stt', cues: [{ startSec: 0.1, endSec: 0.7, text: 'word' }] }]
+    const prepared = prepareCut(input)
+    assert.ok(prepared.takeIds.includes('earlier-take'))
+    const plan = planCut(input, prepared, new Map([['earlier-take', 'earlier-media']]))
+    assert.equal(plan.files['a0.wav'], 'earlier-media')
+    assert.match(plan.srt!, /00:00:00,000 --> 00:00:00,300/)
+    assert.match(plan.srt!, /00:00:02,000 --> 00:00:02,300/)
+  })
+
+  it('does not give a narration slot to effects or music, and honors manual offsets and source gain after reorder', () => {
+    const input = scene()
+    input.inputs.audios.splice(1, 0, media('effect', 400, 'gen_sfx'), media('score', 8000, 'gen_music'))
+    const direct = planCut(input, prepareCut(input), new Map())
+    assert.deepEqual(direct.spec.voice?.map(v => v.startSec), [0.15, 0, 1.8])
+    assert.equal(direct.spec.music?.gainDb, -8)
+    input.projectSettings.workflowTimeline = {
+      clipMode: 'manual', keepVideoAudio: true, clipAudioGainDb: -7,
+      clips: [
+        { id: 'b', nodeId: 'second', blobSha: 'second', inSec: 0, outSec: 3 },
+        { id: 'a', nodeId: 'first', blobSha: 'first', inSec: 0, outSec: 2, transition: 'fade' },
+      ],
+      audioTracks: [
+        { nodeId: 'v1', kind: 'voice', startSec: 0.15, clipId: 'a', clipOffsetSec: -0.1 },
+        { nodeId: 'v2', kind: 'voice', startSec: 1.8, clipId: 'b', clipOffsetSec: 0.15 },
+        { nodeId: 'effect', kind: 'sfx', startSec: 1.2 },
+      ],
+    }
+    const after = planCut(input, prepareCut(input), new Map())
+    assert.deepEqual(after.spec.voice?.map(v => v.startSec), [2.55, 0.15, 1.2])
+    assert.equal(after.clipAudioGainDb, -7)
+    assert.equal(direct.clipAudioGainDb, undefined)
+  })
+
+  it('keeps an explicitly requested title at the end even when dialogue captions are disabled', () => {
+    const input = scene({ exportMode: 'timeline', subtitles: 'none' })
+    const projectSettings = { ...input.projectSettings, filmPlan: {
+      version: 1, titlePlacement: 'end', title: 'Final shot', titleDurationSec: 1.25, strategy: {}, shots: [],
+    } }
+    input.inputs.cues = [{ startSec: 1, endSec: 2, text: 'unwanted' }]
+    const args = { ...input, projectSettings }
+    const plan = planCut(args, prepareCut(args), new Map())
+    assert.match(plan.texts['subs.ass']!, /0:00:03\.40,0:00:04\.65.*Final shot/)
+    assert.doesNotMatch(plan.texts['subs.ass']!, /unwanted/)
+    assert.equal(plan.srt, null)
+  })
+
+  it('follows projected shot IDs across silent shots and orders two lines within one shot', () => {
+    const input = scene()
+    input.node.config.transition = 'cut'
+    input.inputs.videos = Array.from({ length: 8 }, (_, i) => media(`shot${i + 1}`, 5000))
+    input.nodes = input.inputs.videos.map((v, i) => node(v.nodeId, 'gen_video', { shotId: `s${i + 1}` }))
+    input.inputs.audios = [1, 3, 3, 8].map((n, i) => {
+      const id = `voice${i}`
+      input.nodes.push(node(id, 'gen_tts', { shotId: `s${n}` }))
+      return media(id, 1000, 'gen_tts')
+    })
+    const direct = planCut(input, prepareCut(input), new Map())
+    assert.deepEqual(direct.spec.voice?.map(t => t.startSec), [0.15, 10.15, 11.35, 35.15])
+    input.inputs.videos.reverse()
+    const reversed = planCut(input, prepareCut(input), new Map())
+    assert.deepEqual(reversed.spec.voice?.map(t => t.startSec), [35.15, 25.15, 26.35, 0.15])
+  })
+
+  it('never rebinds a lost video or voice take to the latest node output', () => {
+    const input = scene({
+      clips: [{ id: 'v', nodeId: 'first', takeId: 'old', inSec: 0, outSec: 1, blobSha: 'cached' }],
+    })
+    input.nodes = [{ ...node('first', 'gen_video'), activeTakeId: 'new', outputData: { blobSha: 'new-file' } }]
+    assert.throws(() => planCut(input, prepareCut(input), new Map()), /锁定的画面版本不可用/)
+    input.projectSettings.workflowTimeline = {
+      audioTracks: [{ id: 'voice', nodeId: 'v1', takeId: 'old-audio', kind: 'voice', startSec: 0 }],
+    }
+    assert.throws(() => planCut(input, prepareCut(input), new Map()), /锁定的音频版本不可用/)
   })
 
   it('never substitutes a missing video, an unready first frame, or a disabled speech channel', () => {

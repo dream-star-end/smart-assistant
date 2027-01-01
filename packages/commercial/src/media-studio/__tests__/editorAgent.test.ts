@@ -14,6 +14,7 @@ import type { ComposeOp } from '../compose/spec.js'
 import type { ComposeRunnerLike } from '../orchestrator/compose.js'
 import { pcmWave } from '../orchestrator/creativeRunner.js'
 import { LeaseLostError } from '../orchestrator/lease.js'
+import { executeDirectorTool } from '../workflow/directorStream.js'
 import { runStudioEditorAgent, sanitizeEditorDecision, verifyComposedFinalCut } from '../workflow/editorAgent.js'
 import type { EditorProjectAnalysis } from '../workflow/editorAnalyze.js'
 import { StudioWorkflowStore, normalizeTimeline } from '../workflow/store.js'
@@ -308,6 +309,58 @@ describe('runStudioEditorAgent & sanitizeEditorDecision', () => {
     assert.deepEqual(res.timeline, lockedTimeline)
   })
 
+  test('a model cannot bypass a non-head manual cut lock via the editor or a raw graph patch', async () => {
+    const a = randomUUID()
+    const b = randomUUID()
+    const locked: WorkflowTimeline = {
+      ...DEFAULT_TIMELINE, composeNodeId: a, revisionId: randomUUID(), editedBy: 'user', clipMode: 'manual',
+    }
+    const graph: WorkflowGraphView = {
+      nodes: [a, b].map(id => makeNode({ id, kind: 'compose_cut', label: id })),
+      edges: [], directorTurns: [],
+      timeline: { ...DEFAULT_TIMELINE, composeNodeId: b, revisionId: randomUUID() },
+      branchTimelines: { [a]: locked },
+    }
+    const writes: { timeline: WorkflowTimeline; expectedRevisionId: string }[] = []
+    const store = {
+      getGraph: async () => graph,
+      patchGraph: async (_u: string, _p: string, patch: typeof writes[number]) => {
+        writes.push(patch)
+        return { ...graph, timeline: patch.timeline }
+      },
+    } as unknown as StudioWorkflowStore
+    let calls = 0
+    const ctx = {
+      pool: { query: async () => ({ rows: [] }) } as unknown as Pool,
+      store, userId: '100', projectId: randomUUID(),
+      grok: async () => { calls++; throw new Error('unexpected call') },
+      kick: () => { calls++ },
+    }
+    const editor = await executeDirectorTool({
+      tool: 'run_editor_agent', args: { composeNodeId: 'n1', forceOverwriteManual: true },
+    }, ctx)
+    assert.equal(editor.ok, true)
+    assert.match(editor.summary, /手动精修/)
+    assert.equal(editor.costCredits, 0n)
+    assert.deepEqual(editor.targetNodeIds, [a])
+    const raw = await executeDirectorTool({
+      tool: 'apply_workflow_patch', args: { timeline: { ...DEFAULT_TIMELINE, composeNodeId: 'n1' } },
+    }, ctx)
+    assert.equal(raw.ok, false)
+    assert.match(raw.summary, /手动精修/)
+    assert.equal(writes.length, 0)
+    assert.equal(calls, 0)
+
+    // The adjacent unlocked branch remains editable, but cannot impersonate a user.
+    const allowed = await executeDirectorTool({
+      tool: 'apply_workflow_patch', args: { timeline: { ...DEFAULT_TIMELINE, composeNodeId: 'n2', editedBy: 'user' } },
+    }, ctx)
+    assert.equal(allowed.ok, true, allowed.summary)
+    assert.equal(writes[0]?.timeline.composeNodeId, b)
+    assert.equal(writes[0]?.timeline.editedBy, 'editor_agent')
+    assert.equal(writes[0]?.expectedRevisionId, graph.timeline.revisionId)
+  })
+
   test('executes full signal analysis + multimodal review + LLM decision + OTIO + billing + store persistence', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'oc-editor-agent-'))
     try {
@@ -460,10 +513,36 @@ describe('runStudioEditorAgent & sanitizeEditorDecision', () => {
       assert.equal(grokCalls[0]?.media?.video?.mediaType, 'video/mp4')
       assert.equal(res.data?.reviewSource, 'existing_final_cut')
       assert.equal(res.data?.reviewMode, 'native_video')
+      assert.match(grokCalls[0]!.prompt, /R1–R3 仅为另一个镜头/)
+      assert.equal(res.data?.audioInspected, false, 'a stream alone cannot prove the editor heard it')
+      assert.equal((patchedPayload as { expectedRevisionId: string | null }).expectedRevisionId, null)
       assert.equal((res.data?.otio as { OTIO_SCHEMA?: string })?.OTIO_SCHEMA, 'Timeline.1')
       assert.ok(compose.ops.some((o) => o.op === 'scene_detect'))
       assert.ok(compose.ops.some((o) => o.op === 'waveform_pcm'))
       assert.ok(compose.cleaned.length >= 4)
+
+      const head = randomUUID()
+      const branch: WorkflowTimeline = {
+        ...DEFAULT_TIMELINE, composeNodeId: composeId, revisionId: randomUUID(),
+        editSummary: 'A 分支精剪', exportMode: 'timeline', subtitles: 'none', resolution: 'vertical',
+      }
+      graph.timeline = { ...DEFAULT_TIMELINE, composeNodeId: randomUUID(), revisionId: head }
+      graph.branchTimelines = { [composeId]: branch }
+      for (const [preloadedGraph, expected] of [
+        [undefined, head],
+        [{ ...graph, timeline: branch, headRevisionId: head }, head],
+        [{ ...graph, timeline: branch, headRevisionId: null }, null],
+      ] as const) {
+        const edited = await runStudioEditorAgent({
+          pool, store, blobs, compose, grok, userId: '100', projectId, composeNodeId: composeId,
+          directorModel: 'antigravity-gemini-4-neon', preloadedGraph, preloadedProject: { title: '未来城市预告片' },
+        })
+        assert.equal(edited.ok, true, edited.summary)
+        assert.equal(edited.timeline?.resolution, 'vertical')
+        assert.equal(edited.timeline?.subtitles, 'none')
+        assert.match(grokCalls.at(-1)!.prompt, /A 分支精剪/)
+        assert.equal((patchedPayload as { expectedRevisionId: string | null }).expectedRevisionId, expected)
+      }
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -544,6 +623,21 @@ describe('runStudioEditorAgent & sanitizeEditorDecision', () => {
     assert.equal(clamped.timeline.audioTracks[0]?.gain, 2)
     assert.equal(clamped.timeline.audioTracks[0]?.fadeInSec, 5)
 
+    // Recutting the clips is not permission to change explicit output or source audio choices.
+    const retained = sanitizeEditorDecision(JSON.stringify({
+      clips: [{ nodeId: v1, inSec: 0, outSec: 3 }],
+      composeSettings: { subtitles: 'burn', resolution: '720p', keepVideoAudio: true },
+    }), analysis, {
+      ...DEFAULT_TIMELINE, exportMode: 'timeline', resolution: 'vertical', subtitles: 'none',
+      keepVideoAudio: false, clipAudioGainDb: -7,
+    }, { resolution: '1080p' })
+    assert.equal(retained.timeline.exportMode, 'timeline')
+    assert.equal(retained.timeline.resolution, 'vertical')
+    assert.equal(retained.timeline.subtitles, 'none')
+    assert.equal(retained.timeline.keepVideoAudio, false)
+    assert.equal(retained.timeline.clipAudioGainDb, -7)
+    assert.equal(retained.composeConfigPatch?.keepVideoAudio, undefined)
+
     // 2. Malformed JSON -> deterministic signal fallback with beat snap + J-cut + micro-fades
     const fallback = sanitizeEditorDecision('NOT VALID JSON {{{', analysis, DEFAULT_TIMELINE, {})
     assert.equal(fallback.usedFallback, true)
@@ -559,8 +653,8 @@ describe('runStudioEditorAgent & sanitizeEditorDecision', () => {
     assert.equal(voices[0]?.inSec, 0.22)
     assert.equal(voices[0]?.fadeInSec, 0.08)
     assert.equal(voices[0]?.fadeOutSec, 0.08)
-    // Clip 2 starts at 4.0s -> J-cut lead of 0.15s => 3.85s (after voice 1 ends around 3.16s)
-    assert.equal(voices[1]?.startSec, 3.85)
+    // The 0.35s dissolve moves the second shot to 3.65s, before applying the J-cut.
+    assert.equal(voices[1]?.startSec, 3.5)
   })
 })
 
@@ -578,6 +672,7 @@ describe('verifyComposedFinalCut', () => {
           text: JSON.stringify({
             verdict: 'fail',
             summary: '第 1 镜片头存在 0.4s 静止废帧',
+            audioInspected: true,
             issues: ['片头冻结帧', '字幕略晚'],
             suggestedClipTrims: [{ clipIndex: 0, inSec: 0.4, outSec: 4.8, reason: '裁掉片头冻结' }],
           }),
@@ -600,9 +695,47 @@ describe('verifyComposedFinalCut', () => {
       assert.equal(res.verdict, 'fail')
       assert.equal(res.reviewMode, 'native_video')
       assert.equal(res.audioInspected, true)
+      assert.deepEqual(res.coverage, { durationSec: 10, videoDurationSec: 5, audioDurationSec: 5 })
       assert.equal(res.costCredits, 15n)
       assert.equal(res.suggestedClipTrims?.[0]?.clipIndex, 0)
       assert.equal(res.suggestedClipTrims?.[0]?.inSec, 0.4)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('review includes actual cut map, declines trims for unseen clips and distinguishes audio presence from listening', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-editor-qa-map-'))
+    try {
+      const finalVideoPath = join(dir, 'final.mp4')
+      await writeFile(finalVideoPath, FAKE_MP4)
+      const calls: GrokRunInput[] = []
+      const result = await verifyComposedFinalCut({
+        pool: { query: async () => ({ rows: [] }) } as unknown as Pool,
+        compose: new FakeEditorCompose(dir), userId: '100', projectId: randomUUID(), modelId: 'antigravity-gemini-4-neon',
+        finalVideoPath, durationSec: 10, brief: '保留片尾', targetSec: 10,
+        clipMap: [
+          { clipId: 'first', nodeId: 'same', inSec: 0, outSec: 5, startSec: 0, endSec: 5 },
+          { clipId: 'last', nodeId: 'same', inSec: 0, outSec: 5, startSec: 5, endSec: 10 },
+        ],
+        grok: async input => {
+          calls.push(input)
+          return {
+            text: JSON.stringify({
+              verdict: 'fail', summary: '可见首帧有黑场', issues: ['第 1 镜黑场'],
+              suggestedClipTrims: [{ clipIndex: 1, inSec: 1 }, { nodeId: 'same', inSec: 1 }, { clipIndex: 0, inSec: 0.4 }],
+            }),
+            model: 'antigravity-gemini-4-neon', requestId: input.requestId,
+            usage: { input_tokens: 30, output_tokens: 30, reasoning_output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          }
+        },
+      })
+      assert.equal(calls.length, 1)
+      assert.match(calls[0]!.prompt, /保留片尾/)
+      assert.match(calls[0]!.prompt, /"clipId":"last"/)
+      assert.equal(result.audioInspected, false)
+      assert.equal(result.coverage?.audioDurationSec, undefined)
+      assert.deepEqual(result.suggestedClipTrims?.map(t => t.clipIndex), [0])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

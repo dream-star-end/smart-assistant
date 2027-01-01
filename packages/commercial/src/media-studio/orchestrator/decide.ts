@@ -44,6 +44,7 @@ export interface DQa {
 }
 
 export interface DShot {
+  references?: string[]
   id: string
   ordinal: number
   status: 'planned' | 'generating' | 'qa' | 'needs_user' | 'ready' | 'failed'
@@ -55,6 +56,8 @@ export interface DShot {
 }
 
 export interface DLine {
+  shotId?: string | null
+  voiceId?: string
   id: string
   status: 'planned' | 'generating' | 'needs_user' | 'ready' | 'failed'
   activeTakeId: string | null
@@ -238,6 +241,42 @@ export function shotDone(s: DState, shot: DShot): boolean {
   return !!t && t.ownerKind === 'shot_video' && ok(t)
 }
 
+/**
+ * Approval is for the whole remaining plan, not just the first admissible wave:
+ * don't buy a frame or voice if no service can turn the frame into the requested video.
+ * Only inspect reusable takes from the current redo window. In-flight work and QA
+ * are not new requests, and optional music isn't a prerequisite for a film.
+ */
+export function missingPlanMedia(
+  s: DState,
+  available: (op: MediaOp, exclude: string[], shotId?: string) => boolean,
+): 'image' | 'video' | 'voice' | null {
+  for (const asset of s.assets) {
+    if (!BIBLE_KINDS.has(asset.kind) || (asset.locked && asset.blobSha)) continue
+    const takes = ownerTakes(s, 'bible', asset.id)
+    if (takes.some(t => live(t) || (qaOn(s, 'bible') && (accepted(s, t) || awaitingQa(s, t))))) continue
+    if (!available('image.generate', failedProviders(takes))) return 'image'
+  }
+  for (const shot of s.shots) {
+    if (shotDone(s, shot) || shot.status === 'needs_user' || shot.status === 'failed') continue
+    const videos = windowTakes(s, shot, 'shot_video')
+    if (videos.some(t => live(t) || (!shot.frameTakeId && (accepted(s, t) || awaitingQa(s, t))))) continue
+    const frames = windowTakes(s, shot, 'shot_frame')
+    const hasFrame = frames.some(t =>
+      live(t) || (t.id === shot.frameTakeId && ok(t)) || accepted(s, t) || awaitingQa(s, t),
+    )
+    if (!hasFrame && !available('image.generate', failedProviders(frames), shot.id)) return 'image'
+    if (!available('video.from_image', failedProviders(videos), shot.id)) return 'video'
+  }
+  for (const line of s.lines) {
+    if ((line.status === 'ready' && line.activeTakeId) || line.status === 'failed' || line.status === 'needs_user') continue
+    const takes = ownerTakes(s, 'line', line.id)
+    if (takes.some(live)) continue
+    if (!s.narrationVoiceId || !available('voice.tts', failedProviders(takes))) return 'voice'
+  }
+  return null
+}
+
 export function decide(s: DState): Action[] {
   if (s.status === 'planning') return s.hasPlanTask ? [] : [{ type: 'enqueue_plan' }]
   // A2-1c: composing without its task (e.g. it ended while the project was paused) re-queues one.
@@ -410,7 +449,7 @@ export function decide(s: DState): Action[] {
           ownerId: shot.id,
           op: 'image.generate',
           exclude: failedProviders(frames),
-          inputs: refs,
+          inputs: shot.references?.map(blobSha => ({ role: 'reference' as const, blobSha })) ?? refs,
           ...avoidOf(frames),
         })
       ) {
@@ -429,6 +468,9 @@ export function decide(s: DState): Action[] {
       adopted.add(shot.id)
       continue
     }
+    // Only wait for this shot's measured speech. Establishing shots and
+    // image generation can continue independently.
+    if (s.lines.some(l => l.shotId === shot.id && !(l.status === 'ready' && l.activeTakeId))) continue
     if (!s.canDispatch.video) {
       blocked = true
       continue
@@ -452,13 +494,21 @@ export function decide(s: DState): Action[] {
     }
   }
 
-  // 3) lines: text-to-speech with the plan's system voice.
+  // 3) A new voice is tried on one real line, never a paid throwaway sample.
+  // Dispatch the rest only after the first usable result, or the user can
+  // change the voice once without a burst of identical access errors.
+  const firstByVoice = new Map<string, DLine>()
+  for (const line of s.lines) {
+    if (line.voiceId && !firstByVoice.has(line.voiceId)) firstByVoice.set(line.voiceId, line)
+  }
   for (const line of s.lines) {
     if (line.status === 'ready' && line.activeTakeId) continue
     if (line.status === 'failed' || line.status === 'needs_user') {
       blocked = true
       continue
     }
+    const first = line.voiceId ? firstByVoice.get(line.voiceId) : undefined
+    if (first && line !== first && !(first.status === 'ready' && first.activeTakeId)) continue
     const ts = ownerTakes(s, 'line', line.id)
     if (ts.some(live)) continue
     if (!s.canDispatch.voice || !s.narrationVoiceId) {

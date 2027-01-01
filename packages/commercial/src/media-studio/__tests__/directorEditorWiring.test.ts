@@ -34,9 +34,10 @@ const TAKE2_ID = 'bbbbbbbb-0002-4000-8000-000000000002'
 const FAKE_MP4 = Buffer.from([
   0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0x00, 0x00, 0x00, 0x00,
 ])
-const FAKE_PNG = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-])
+const FAKE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+)
 const TEST_USAGE = {
   input_tokens: 100,
   output_tokens: 50,
@@ -312,6 +313,14 @@ async function createWiringHarness(opts?: {
     if (sql.startsWith('UPDATE studio_projects SET spent_credits =')) {
       return { rows: [], rowCount: 1 }
     }
+    if (sql.startsWith('SELECT COUNT(*)::int AS n FROM studio_workflow_nodes')) {
+      return { rows: [{ n: nodes.size }], rowCount: 1 }
+    }
+    if (sql.startsWith('SELECT id FROM studio_takes WHERE project_id=$1 AND id=ANY')) {
+      const rows = [...takes.values()].filter(t => t.project_id === params[0] && t.status === 'succeeded' &&
+        t.blob_sha && (params[1] as string[]).includes(t.id)).map(t => ({ id: t.id }))
+      return { rows, rowCount: rows.length }
+    }
     if (sql.startsWith('SELECT * FROM studio_workflow_nodes WHERE project_id = $1')) {
       return {
         rows: [...nodes.values()].sort((a, b) => a.created_at.getTime() - b.created_at.getTime()),
@@ -448,31 +457,32 @@ async function createWiringHarness(opts?: {
       return { rows: [{ next: takes.size + 1 }], rowCount: 1 }
     }
     if (sql.startsWith('INSERT INTO studio_takes(')) {
-      const id = randomUUID()
+      // The runner supplies the take id in $1 and uses it again at settlement.
+      const id = String(params[0])
       takes.set(id, {
         id,
-        project_id: PROJECT_ID,
-        owner_kind: String(params[1]),
-        owner_id: String(params[2]),
-        version: Number(params[3]) || 1,
-        provider: String(params[4]),
-        model: String(params[5]),
-        op: String(params[6]),
+        project_id: String(params[1]),
+        owner_kind: String(params[2]),
+        owner_id: String(params[3]),
+        version: Number(params[4]) || 1,
+        provider: String(params[5]),
+        model: String(params[6]),
+        op: String(params[7]),
         status: 'running',
         blob_sha: null,
         cost_credits: '0',
-        meta: {},
+        meta: JSON.parse(String(params[10])),
         created_at: new Date(),
       })
       return { rows: [{ id }], rowCount: 1 }
     }
     if (sql.startsWith('UPDATE studio_takes SET status =')) {
       const t = takes.get(String(params[0]))
-      if (t) {
-        t.status = 'succeeded'
-        t.blob_sha = (params[1] as string | null) ?? null
-        t.cost_credits = String(params[2] ?? '0')
-      }
+      assert.ok(t, 'settlement must reference the same take id used on insert')
+      t.status = 'succeeded'
+      t.blob_sha = (params[1] as string | null) ?? null
+      t.cost_credits = String(params[2] ?? '0')
+      t.meta = { ...t.meta, ...JSON.parse(String(params[5] ?? '{}')) }
       return { rows: [], rowCount: 1 }
     }
     if (sql.startsWith('SELECT id::text AS id, payload->>\'nodeId\' AS node_id FROM studio_tasks')) {
@@ -620,6 +630,7 @@ async function createWiringHarness(opts?: {
     providers,
     project,
     nodes,
+    takes,
     enqueuedTasks,
     composeSpecs,
     composeOps,
@@ -891,6 +902,10 @@ describe('P0 Studio Editor Agent wiring', () => {
         'pass',
       )
       assert.equal((out.finalAvReview as Record<string, unknown>)?.autoPolished, false)
+      assert.match(prompts[0]!, /双镜科技短片/)
+      assert.match(prompts[1]!, /镜头时间表/)
+      assert.equal((out.finalAvReview as Record<string, unknown>).takeId, out.takeId)
+      assert.equal((out.finalAvReview as Record<string, unknown>).blobSha, out.blobSha)
     } finally {
       await h1.cleanup()
     }
@@ -1073,10 +1088,19 @@ describe('P0 Studio Editor Agent wiring', () => {
 
       const out = h.nodes.get(CUT_ID)?.output_data as Record<string, unknown>
       const review = out.finalAvReview as Record<string, unknown>
-      assert.equal(review.verdict, 'fail')
+      assert.equal(review.verdict, 'unverified', 'the original fail verdict does not belong to the re-rendered take')
       assert.equal(review.autoPolished, true)
+      assert.equal(review.audioInspected, false)
+      assert.deepEqual(review.changedClips, [1], 'proxy covers only the first 5 seconds')
+      assert.deepEqual(review.recheckSpans, [{ number: 1, startSec: 0, endSec: 4.7 }])
+      assert.deepEqual(h.takes.get(String(out.takeId))?.meta.finalAvReview, review)
+      assert.equal(review.blobSha, out.blobSha)
+      assert.equal(review.takeId, out.takeId)
+      assert.match(String(review.summary), /待复核/)
 
       const persistedTimeline = h.project.settings.workflowTimeline as WorkflowTimeline
+      assert.ok(persistedTimeline.revisionId)
+      assert.equal(review.revisionId, persistedTimeline.revisionId)
       assert.equal(persistedTimeline.clips[0]?.inSec, 0.6)
     } finally {
       await h.cleanup()

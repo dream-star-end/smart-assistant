@@ -257,6 +257,9 @@ describe('media-studio internalHttp (/internal/v3/studio/*)', () => {
       assert.equal(statusRes.status, 200)
       const statusJson = (await statusRes.json()) as { enabled: boolean; creative: { sound?: unknown }; nodeKinds: unknown[]; templates: { builtins: unknown[] } }
       assert.equal(statusJson.enabled, true)
+      assert.deepEqual((statusJson as Record<string, unknown>).filmFeatures, {
+        preview: true, revisions: true, candidates: true, review: true, works: true,
+      })
       assert.deepEqual(statusJson.creative.sound, { voice: true })
       assert.ok(statusJson.nodeKinds.length >= 10)
       assert.equal(statusJson.templates.builtins.length, 1)

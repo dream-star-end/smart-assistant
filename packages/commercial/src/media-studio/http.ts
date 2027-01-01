@@ -44,6 +44,7 @@ import {
   notFound,
 } from './httpContext.js'
 import { uploadMusic, uploadProjectAsset } from './httpUploads.js'
+import { studioFilmFeatures } from './workflow/filmFeatures.js'
 import { matchWorkflowRoute } from './httpWorkflow.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS } from './providers/types.js'
 import {
@@ -101,6 +102,7 @@ async function describeProvidersResponse(
   const creative = enrichCreativeCapabilities(studio, user.id)
   return {
     ...base,
+    filmFeatures: studioFilmFeatures(user.id),
     ...(directorModels ? { directorModels } : {}),
     ...(creative ? { creative } : {}),
   }
@@ -140,17 +142,22 @@ async function handleProjectCollection({
   url,
   user: { id: uid },
   method,
-}: StudioRequest): Promise<void> {
+}: StudioRequest, jwtSecret: string | Uint8Array): Promise<void> {
   if (method === 'GET') {
     const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined
-    sendJson(
-      res,
-      200,
-      await studio.store.listProjects(uid, {
-        before: url.searchParams.get('before') ?? undefined,
-        limit,
-      }),
-    )
+    const page = await studio.store.listProjects(uid, {
+      before: url.searchParams.get('before') ?? undefined,
+      limit,
+    })
+    // Only the browser list carries short-lived image tickets. The projection checks
+    // blob ownership and MIME; the existing ticketed GET rechecks access on every read.
+    for (const { summary } of page.projects) {
+      if (summary?.coverSha) {
+        const ticket = createBlobTicket(jwtSecret, uid, summary.coverSha)
+        summary.coverUrl = `${STUDIO_BROWSER_PREFIX}/blobs/${summary.coverSha}?ticket=${encodeURIComponent(ticket)}`
+      }
+    }
+    sendJson(res, 200, page)
     return
   }
   if (method === 'POST') {
@@ -353,7 +360,7 @@ async function handleMediaRoute(ctx: StudioRequest): Promise<void> {
   return handleProjectAction(ctx, project[1]!, project[2])
 }
 
-async function handleAdmittedRoute(ctx: StudioRequest): Promise<void> {
+async function handleAdmittedRoute(ctx: StudioRequest, jwtSecret: string | Uint8Array): Promise<void> {
   const { method, path, res, studio, url, user } = ctx
   if (path === '/providers' && method === 'GET') {
     sendJson(res, 200, await describeProvidersResponse(studio, user))
@@ -368,7 +375,7 @@ async function handleAdmittedRoute(ctx: StudioRequest): Promise<void> {
   }
   const workflow = matchWorkflowRoute(ctx)
   if (workflow) return workflow
-  if (path === '/projects') return handleProjectCollection(ctx)
+  if (path === '/projects') return handleProjectCollection(ctx, jwtSecret)
   return handleMediaRoute(ctx)
 }
 
@@ -429,5 +436,5 @@ export async function dispatchStudioRoute(
   if (!studio.access.allows(user)) throw notFound()
   const ctx = { req, res, studio, tracker, url, path, method, user }
   if (blob?.[2] && method === 'POST') return issueBlobTicket(ctx, deps.jwtSecret, blob[1]!)
-  return handleAdmittedRoute(ctx)
+  return handleAdmittedRoute(ctx, deps.jwtSecret)
 }

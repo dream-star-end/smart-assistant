@@ -15,8 +15,9 @@ import { reserveBudget } from './budget.js'
 import { DEFAULT_VARIANT } from './composeJob.js'
 import { type Action, type DQa, type DState, type Dispatch, decide } from './decide.js'
 import { reserveDirectorStep } from './directorBudget.js'
+import { readFilmPlan } from './filmPlan.js'
 import { selectProjectMedia } from './mediaSelection.js'
-import { type BibleEntry, biblePrompt, framePrompt, videoPrompt, withAvoid } from './prompts.js'
+import { type BibleEntry, biblePrompt, framePrompt, shotBible, videoPrompt, withAvoid } from './prompts.js'
 import { providerPauseMessage } from './providerFailure.js'
 import { type StudioQaDeps, qaGates } from './qa.js'
 
@@ -83,6 +84,7 @@ export async function loadState(
   bible: Array<BibleEntry & { id: string; blobSha: string | null }>
   specs: Map<string, Record<string, unknown>>
   lineText: Map<string, string>
+  lineSettings: Map<string, { voiceId: string; speed?: number; emotion?: string }>
 } | null> {
   const p = await client.query<ProjectRow>(
     `SELECT id::text AS id, user_id::text AS user_id, status, aspect, settings
@@ -103,9 +105,13 @@ export async function loadState(
          FROM studio_shots WHERE project_id = $1`,
       [projectId],
     ),
-    client.query<{ id: string; status: string; active_take_id: string | null; text: string }>(
-      `SELECT id::text AS id, status, active_take_id::text AS active_take_id, text
-         FROM studio_lines WHERE project_id = $1`,
+    client.query<{
+      id: string; status: string; active_take_id: string | null; text: string
+      shot_id: string | null; speed: number | null; emotion: string | null
+    }>(
+      `SELECT id::text AS id, status, active_take_id::text AS active_take_id, text,
+              shot_id::text AS shot_id, speed::float8 AS speed, emotion
+         FROM studio_lines WHERE project_id = $1 ORDER BY ordinal`,
       [projectId],
     ),
     client.query<{
@@ -168,6 +174,27 @@ export async function loadState(
   const gen = tasks.rows.find(t => t.kind === 'gen')
   const settings = project.settings ?? {}
   const narration = settings.narration as { voiceId?: unknown } | null | undefined
+  const bible = assets.rows
+    .filter((a) => a.kind === 'character' || a.kind === 'scene' || a.kind === 'style')
+    .map((a) => ({
+      id: a.id,
+      kind: a.kind as BibleEntry['kind'],
+      name: a.name,
+      descriptor: a.descriptor,
+      blobSha: a.blob_sha,
+    }))
+  const film = readFilmPlan(settings)
+  const defaultVoice = typeof narration?.voiceId === 'string' ? narration.voiceId : ''
+  const lineSettings = new Map(lines.rows.map(line => {
+    const cue = film?.shots.find(s => s.shotId === line.shot_id)
+    // A later human voice choice wins over the role in the original plan.
+    const voiceId = defaultVoice === film?.narration?.voiceId ? cue?.voiceId ?? defaultVoice : defaultVoice
+    return [line.id, {
+      voiceId,
+      ...(line.speed != null ? { speed: line.speed } : {}),
+      ...(line.emotion ? { emotion: line.emotion } : {}),
+    }]
+  }))
   const state: DState = {
     status: project.status,
     hasPlanTask: tasks.rows.some((t) => t.kind === 'plan'),
@@ -179,10 +206,14 @@ export async function loadState(
       status: s.status as DState['shots'][number]['status'],
       activeTakeId: s.active_take_id,
       frameTakeId: typeof s.spec?.frameTakeId === 'string' ? s.spec.frameTakeId : null,
+      ...(Array.isArray(s.spec?.anchors) ? {
+        references: shotBible(s.spec, bible).flatMap(a => a.blobSha ? [a.blobSha] : []),
+      } : {}),
       ...redoOf(s.spec),
     })),
     lines: lines.rows.map((l) => ({
       id: l.id,
+      ...(film ? { shotId: l.shot_id, voiceId: lineSettings.get(l.id)?.voiceId } : {}),
       status: l.status as DState['lines'][number]['status'],
       activeTakeId: l.active_take_id,
     })),
@@ -222,20 +253,12 @@ export async function loadState(
     },
     providerIds,
   }
-  const bible = assets.rows
-    .filter((a) => a.kind === 'character' || a.kind === 'scene' || a.kind === 'style')
-    .map((a) => ({
-      id: a.id,
-      kind: a.kind as BibleEntry['kind'],
-      name: a.name,
-      descriptor: a.descriptor,
-      blobSha: a.blob_sha,
-    }))
   return {
     project,
     state,
     bible,
     specs: new Map(shots.rows.map((s) => [s.id, s.spec ?? {}])),
+    lineSettings,
     lineText: new Map(lines.rows.map((l) => [l.id, l.text])),
   }
 }
@@ -299,7 +322,7 @@ function buildRequest(
   return {
     op: d.op,
     text: ctx.lineText.get(d.ownerId) ?? '',
-    voiceId: ctx.state.narrationVoiceId ?? '',
+    ...ctx.lineSettings.get(d.ownerId),
   }
 }
 
@@ -639,7 +662,10 @@ async function applyBatch(
         projectId: id,
         kind: 'compose',
         idempotencyKey: `compose:${id}:auto:${rev.rows[0]!.rev}`,
-        payload: { reason: 'auto', variant: DEFAULT_VARIANT },
+        payload: {
+          reason: 'auto',
+          variant: { ...DEFAULT_VARIANT, subtitles: readFilmPlan(ctx.project.settings)?.subtitles ?? DEFAULT_VARIANT.subtitles },
+        },
       })
     } else if (a.type === 'note_music_skipped') {
       await client.query(

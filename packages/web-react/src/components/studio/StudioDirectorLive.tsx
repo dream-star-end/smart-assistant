@@ -161,7 +161,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
       nodeId: n.id,
     }));
     references.push(...attached);
-    if (fromComposer) setDraft("");
+    if (fromComposer) showDraft("");
     if (feed) stick.jumpToBottom(feed);
     try {
       await onSend({
@@ -170,16 +170,16 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
         references,
         autoExecute: project.autonomy === "max",
       });
+      if (fromComposer && draftRef.current === rawText) setDraft("");
       if (attached.length) files.remove(attached.map(file => file.key));
       return true;
-    } catch (err) {
-      const aborted = err instanceof DOMException && err.name === "AbortError";
-      if (fromComposer && !aborted) setDraft(cur => cur || rawText);
+    } catch {
+      if (fromComposer) showDraft(draftRef.current);
       return false;
     } finally {
       sending.current = false;
     }
-  }, [streaming, closed, studioIui.actionsPending, selectedNodes, setDraft, feed, onSend, project.autonomy, stick, files]);
+  }, [streaming, closed, studioIui.actionsPending, selectedNodes, setDraft, feed, onSend, project.autonomy, stick, files, draftRef]);
 
   const reuse = files.reuse;
   const reuseFile = useCallback((file: DirectorReference, sha?: string) => {

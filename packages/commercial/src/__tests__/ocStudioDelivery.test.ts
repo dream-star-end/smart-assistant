@@ -246,3 +246,41 @@ test('delivery: DAG export waits for its cut, not an unrelated completed take', 
   }
   assert.deepEqual(state.downloads, [])
 })
+
+test('delivery: a pinned branch or revision cannot be fulfilled by a different cached film', async t => {
+  const { state, invoke } = await harness(t)
+  const node = '23232323-2323-4323-8323-232323232323'
+  const revision = '34343434-3434-4434-8434-343434343434'
+  const request = () => invoke('export', 'p', '--compose-node', node, '--revision', revision, '--download')
+  state.exportReply = { queued: true, nodeId: 'B', runId: 'now' }
+  assert.equal((await request()).code, 1)
+  const selected = view('succeeded')
+  const cut = selected.workflow.nodes[1]!
+  cut.id = node
+  cut.kind = 'compose_cut'
+  Object.assign(cut.outputData!, { resolution: '1080p', subtitles: 'burn', revisionId: 'other' })
+  state.exportReply = { queued: true, nodeId: node, runId: 'now' }
+  state.views = [selected]
+  assert.equal((await request()).code, 1)
+  assert.deepEqual(state.downloads, [])
+  Object.assign(cut.outputData!, { revisionId: revision })
+  const done = await request()
+  assert.equal(done.code, 0, JSON.stringify(done.json))
+  assert.deepEqual(state.downloads, [sha('current')])
+})
+
+test('delivery: exact cached export keeps the requested revision and compose identity', async t => {
+  const { state, invoke } = await harness(t)
+  const nodeId = '23232323-2323-4323-8323-232323232323'
+  const revisionId = '34343434-3434-4434-8434-343434343434'
+  const request = () => invoke('export', 'p', '--compose-node', nodeId, '--revision', revisionId, '--download')
+  const film = { id: 'picked', ownerKind: 'final', status: 'succeeded', blobSha: sha('current') }
+  state.views = [{ project: { id: 'p', status: 'done' }, takes: [film] }]
+  state.exportReply = { reused: true, takeId: film.id }
+  assert.equal((await request()).code, 1, 'an unbound receipt cannot prove the revision')
+  assert.deepEqual(state.downloads, [])
+  state.exportReply = { reused: true, takeId: film.id, nodeId, revisionId }
+  const done = await request()
+  assert.equal(done.code, 0, JSON.stringify(done.json))
+  assert.deepEqual(state.downloads, [sha('current')])
+})

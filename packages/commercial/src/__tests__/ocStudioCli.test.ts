@@ -211,7 +211,8 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
         return
       }
       if (method === 'GET' && url === `/internal/v3/studio/projects/${PROJECT_ID}/workflow`) {
-        send(200, { nodes: [], edges: [], timeline: currentTimeline })
+        send(200, { nodes: [], edges: [], timeline: currentTimeline,
+          cutHistory: [{ revisionId: REVIEW_TAKE, composeNodeId: REVIEW_NODE, createdAt: '2026-01-01', label: '第一版' }] })
         return
       }
       if (method === 'PATCH' && url === `/internal/v3/studio/projects/${PROJECT_ID}/workflow`) {
@@ -219,14 +220,22 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
           upsertNodes?: Array<{ id: string; kind: string }>
           upsertEdges?: unknown[]
           timeline?: Record<string, unknown>
+          restoreRevisionId?: string
         }
         const nodes = patchObj.upsertNodes ?? []
         const target = nodes.find((n) => n.kind !== 'source_asset')
         if (target) lastPatchedNodeId = target.id
+        if (patchObj.restoreRevisionId) {
+          currentTimeline = { ...currentTimeline, revisionId: REVIEW_PROJECT }
+        }
         if (patchObj.timeline && typeof patchObj.timeline === 'object') {
           currentTimeline = patchObj.timeline
         }
         send(200, { nodes, edges: patchObj.upsertEdges ?? [], timeline: currentTimeline })
+        return
+      }
+      if (method === 'POST' && url === `/internal/v3/studio/projects/${PROJECT_ID}/workflow/receipt`) {
+        send(200, { runId: 'lookup-only', queuedNodeIds: [] })
         return
       }
       if (method === 'POST' && url === `/internal/v3/studio/projects/${PROJECT_ID}/workflow/run`) {
@@ -832,5 +841,66 @@ exit 9
     assert.match(resHuman.stdout, /Chinese \(Mandarin\)_Radio_Host/)
     assert.match(resHuman.stdout, /Charon/)
     assert.match(resHuman.stdout, /minimax:ready\(327\)/)
+  })
+
+  test('revision-bound timeline, restore, manual empty tracks and bounded operation IDs', async () => {
+    const env = { OPENCLAUDE_V3_MASTER_BASE_URL: baseUrl, OPENCLAUDE_V3_CONTAINER_TOKEN: 'test-token' }
+    const invoke = (...args: string[]) => runCli([...args, '--json'], env)
+    const previous = currentTimeline
+    const timeline = { clips: [], audioTracks: [], clipMode: 'manual', audioMode: 'manual',
+      exportMode: 'timeline', keepVideoAudio: false, composeNodeId: REVIEW_NODE }
+    try {
+      currentTimeline = { ...timeline, revisionId: REVIEW_ASSET }
+      const read = await invoke('timeline', 'get', PROJECT_ID)
+      assert.equal(read.code, 0, read.stderr)
+      const snap = JSON.parse(read.stdout)
+      assert.equal(snap.cutHistory[0].revisionId, REVIEW_TAKE)
+      assert.equal(snap.timeline.revisionId, REVIEW_ASSET)
+      const write = await invoke('timeline', 'set', PROJECT_ID, '--timeline-json', JSON.stringify(timeline),
+        '--expected-revision', REVIEW_ASSET)
+      assert.equal(write.code, 0, write.stderr)
+      assert.deepEqual(recorded.at(-1)?.body, { timeline, expectedRevisionId: REVIEW_ASSET })
+      const inline = await invoke('timeline', 'set', PROJECT_ID, '--timeline-json', JSON.stringify(snap.timeline))
+      assert.equal(inline.code, 0, inline.stderr)
+      assert.deepEqual(recorded.at(-1)?.body, { timeline: snap.timeline })
+      const restore = await invoke('timeline', 'restore', PROJECT_ID, '--revision', REVIEW_TAKE,
+        '--expected-revision', REVIEW_ASSET)
+      assert.equal(restore.code, 0, restore.stderr)
+      assert.deepEqual(recorded.at(-1)?.body, { restoreRevisionId: REVIEW_TAKE, expectedRevisionId: REVIEW_ASSET })
+      assert.equal(JSON.parse(restore.stdout).timeline.revisionId, REVIEW_PROJECT)
+      const run = await invoke('workflow', 'run', PROJECT_ID, '--nodes', REVIEW_NODE,
+        '--restrict-to-node-ids', '--operation-id', REVIEW_ASSET)
+      assert.equal(run.code, 0, run.stderr)
+      assert.deepEqual(recorded.at(-1)?.body, { mode: 'dirty', nodeIds: [REVIEW_NODE],
+        operationId: REVIEW_ASSET, restrictToNodeIds: true })
+      const lookup = await invoke('workflow', 'run', PROJECT_ID, '--mode', 'single', '--node', REVIEW_NODE,
+        '--operation-id', REVIEW_ASSET, '--expected-revision', REVIEW_PROJECT, '--receipt-only')
+      assert.equal(lookup.code, 0, lookup.stderr)
+      assert.equal(JSON.parse(lookup.stdout).run.runId, 'lookup-only')
+      assert.deepEqual(recorded.at(-1)?.body, { mode: 'single', nodeId: REVIEW_NODE,
+        operationId: REVIEW_ASSET, expectedRevisionId: REVIEW_PROJECT })
+      const exp = await invoke('export', PROJECT_ID, '--compose-node', REVIEW_NODE, '--revision', REVIEW_PROJECT)
+      assert.equal(exp.code, 0, exp.stderr)
+      assert.deepEqual(recorded.at(-1)?.body, { resolution: '1080p', subtitles: 'burn', deliveryReceiptVersion: 1,
+        composeNodeId: REVIEW_NODE, revisionId: REVIEW_PROJECT })
+      const calls = recorded.length
+      for (const args of [
+        ['workflow','run',PROJECT_ID,'--nodes',' , ','--restrict-to-node-ids'],
+        ['workflow','run',PROJECT_ID,'--operation-id','not-a-uuid'],
+        ['workflow','run',PROJECT_ID,'--receipt-only'],
+        ['workflow','run',PROJECT_ID,'--expected-revision',REVIEW_PROJECT],
+        ['workflow','run',PROJECT_ID,'--mode','downstream','--node', REVIEW_NODE,'--restrict-to-node-ids'],
+        ['timeline','set',PROJECT_ID,'--timeline-json',JSON.stringify(snap.timeline),'--expected-revision', REVIEW_TAKE],
+        ['timeline','set',PROJECT_ID,'--timeline-json','{"keepVideoAudio":"false"}'],
+        ['timeline','restore',PROJECT_ID,'--revision','old','--expected-revision',REVIEW_ASSET],
+      ]) {
+        const bad = await invoke(...args)
+        assert.equal(bad.code, 1)
+        assert.equal(JSON.parse(bad.stderr).code, 'STUDIO_INVALID_INPUT')
+      }
+      assert.equal(recorded.length, calls)
+    } finally {
+      currentTimeline = previous
+    }
   })
 })

@@ -32,6 +32,7 @@ import type { AuthSession } from "../../../lib/types";
 import { useConfirm } from "../../ui/ConfirmDialog";
 import { MediaThumb } from "../MediaThumb";
 import { recommendedNodesForPort } from "./graphLayout";
+import { filmNodePaused } from "../../../lib/studio/filmState";
 import { getNodeKindAvailability, nodeKindIcon } from "./WorkflowNode";
 
 const ASSET_KIND_LABELS: Record<string, string> = {
@@ -47,6 +48,7 @@ const ASSET_KIND_LABELS: Record<string, string> = {
 const UPLOAD_ACCEPT = [...UPLOAD_IMAGE_TYPES, ...UPLOAD_AUDIO_TYPES].join(",");
 
 export interface WorkflowPortDropMenuProps {
+  filmFeatures?: ProvidersView["filmFeatures"];
   sourcePortType: WorkflowPortType;
   screenPosition: { x: number; y: number };
   viewport?: { width: number; height: number };
@@ -57,7 +59,8 @@ export interface WorkflowPortDropMenuProps {
 export function WorkflowPortDropMenu(props: WorkflowPortDropMenuProps) {
   const { sourcePortType, screenPosition, viewport, onPick, onClose } = props;
   const menuRef = useRef<HTMLDivElement>(null);
-  const options = useMemo(() => recommendedNodesForPort(sourcePortType), [sourcePortType]);
+  const options = useMemo(() => recommendedNodesForPort(sourcePortType)
+    .filter(item => !filmNodePaused(item.kind, props.filmFeatures)), [sourcePortType, props.filmFeatures]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -234,10 +237,10 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
       CATEGORY_GROUPS.map((g) => ({
         ...g,
         items: WORKFLOW_NODE_KINDS.map((k) => WORKFLOW_NODE_SPECS[k]).filter(
-          (spec) => spec.category === g.key,
+          (spec) => spec.category === g.key && !filmNodePaused(spec.kind, providers?.filmFeatures),
         ),
-      })),
-    [],
+      })).filter(g => g.items.length > 0),
+    [providers?.filmFeatures],
   );
 
   if (collapsed) {

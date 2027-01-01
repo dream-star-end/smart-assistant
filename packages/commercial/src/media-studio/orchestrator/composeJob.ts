@@ -68,7 +68,7 @@ export interface JobMusic {
 
 export interface ComposeJob {
   score?: Score
-  finish?: { intro: boolean; score: boolean; adjusted: number }
+  finish?: { intro: boolean; score: boolean; adjusted: number; endingSec?: number }
   spec: ComposeSpec
   /** Basename in the sandbox's /work/in → blob sha. */
   files: Record<string, string>
@@ -127,6 +127,10 @@ export function buildComposeJob(input: {
     t += len
   }
   const total = round2(t)
+  const target = input.finish?.strictTargetSec
+  if (target !== undefined && Math.abs(total - target) > 1 / 24) {
+    throw new ComposeJobError(`成片将为 ${total} 秒，不满足锁定的 ${target} 秒。请调整有余量的镜头或改用更长版本，片尾不动。`)
+  }
 
   // Narration: each shot's lines one after another by their real length (plan r1 P1): the first
   // Keep natural timing unless a small overrun fits pitch-preserving time compression.
@@ -134,7 +138,7 @@ export function buildComposeJob(input: {
   const voice: NonNullable<ComposeSpec['voice']> = []
   let cues: SubtitleCue[] = []
   const byShot = new Map<string, JobLine[]>()
-  for (const l of [...input.lines].sort((a, b) => a.ordinal - b.ordinal)) {
+  for (const l of (input.finish?.noVoice || input.finish?.silent ? [] : [...input.lines]).sort((a, b) => a.ordinal - b.ordinal)) {
     if (!l.shotId || !span.has(l.shotId)) continue
     byShot.set(l.shotId, [...(byShot.get(l.shotId) ?? []), l])
   }
@@ -174,7 +178,7 @@ export function buildComposeJob(input: {
     }
   }
 
-  if (input.finish) {
+  if (input.finish && !input.finish.plain) {
     const short = cues.flatMap((c) =>
       phrases(c, input.variant.resolution === 'vertical' || input.aspect === '9:16' ? 10 : 15),
     )
@@ -195,6 +199,9 @@ export function buildComposeJob(input: {
       }
       continue
     }
+    if (input.finish?.silent ||
+        (input.finish?.noMusic && l.kind === 'music') ||
+        (input.finish?.noVoice && (l.kind === 'voice' || l.kind === 'dialogue' || l.kind === 'edge'))) continue
     if (!l.sha || !EXT[l.mime]) throw new ComposeJobError('创作音轨不可用', l.shotId)
     const file = `layer${idx}.${EXT[l.mime]}`
     files[file] = l.sha
@@ -204,22 +211,22 @@ export function buildComposeJob(input: {
   const { width, height } = canvasFor(input.aspect, input.variant.resolution)
   let subtitles: ComposeSpec['subtitles']
   let srt: string | null = null
-  const title = input.variant.subtitles === 'burn' ? input.finish?.title : undefined
-  if ((cues.length || title) && input.variant.subtitles === 'burn') {
-    texts['subs.ass'] = toAss(
-      cues,
-      width,
-      height,
-      input.finish ? { title, duration: Math.min(total, 2.8) } : undefined,
-    )
+  // Explicit end titles are independent of dialogue subtitles. Keep old
+  // optional intros off clean and sidecar exports.
+  const endingSec = input.finish?.endingSec
+  const burn = input.variant.subtitles === 'burn'
+  const title = burn || endingSec ? input.finish?.title : undefined
+  if ((burn && cues.length) || title) {
+    const duration = Math.min(total, endingSec ?? 2.8)
+    texts['subs.ass'] = toAss(burn ? cues : [], width, height,
+      input.finish && (!input.finish.plain || title) ? { title, duration, startSec: endingSec ? total - duration : 0 } : undefined)
     subtitles = { file: 'subs.ass', burn: true }
-  } else if (cues.length && input.variant.subtitles === 'srt') {
-    srt = toSrt(cues)
   }
+  if (cues.length && input.variant.subtitles === 'srt') srt = toSrt(cues)
 
   let music: ComposeSpec['music']
   const credits: ComposeJob['credits'] = []
-  if (input.music) {
+  if (input.music && !input.finish?.noMusic && !input.finish?.silent) {
     const name = `m.${EXT[input.music.mime] ?? 'mp3'}`
     files[name] = input.music.sha
     music = { file: name, ...input.music.edit }
@@ -234,7 +241,7 @@ export function buildComposeJob(input: {
     }
   }
 
-  const score = music ? undefined : input.finish?.score
+  const score = music || input.finish?.silent || input.finish?.noMusic ? undefined : input.finish?.score
   if (score)
     music = {
       file: 'score.wav',
@@ -248,7 +255,7 @@ export function buildComposeJob(input: {
   const adjusted = voice.filter((v) => v.tempo).length
   const finish =
     input.finish || adjusted
-      ? { intro: Boolean(title), score: Boolean(score), adjusted }
+      ? { intro: Boolean(title && !endingSec), score: Boolean(score), adjusted, ...(title && endingSec ? { endingSec } : {}) }
       : undefined
   const spec: ComposeSpec = {
     width,
@@ -277,6 +284,7 @@ export function buildComposeJob(input: {
 export function finalQa(
   probe: unknown,
   expectedSec: number,
+  policy?: { targetSec?: number; requireAudio?: boolean },
 ): {
   durationSec: number | null
   expectedSec: number
@@ -293,7 +301,9 @@ export function finalQa(
   const streams = Array.isArray(p.streams) ? p.streams : []
   const hasVideo = streams.some((s) => s.codec_type === 'video')
   const hasAudio = streams.some((s) => s.codec_type === 'audio')
-  const passed = hasVideo && durationSec !== null && Math.abs(durationSec - expectedSec) <= 0.5
+  const passed = hasVideo && durationSec !== null && Math.abs(durationSec - expectedSec) <= 0.5 &&
+    (policy?.targetSec === undefined || Math.abs(durationSec - policy.targetSec) <= 1 / 24) &&
+    (!policy?.requireAudio || hasAudio)
   return { durationSec, expectedSec, hasVideo, hasAudio, passed }
 }
 

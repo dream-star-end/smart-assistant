@@ -176,6 +176,134 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     vi.unstubAllGlobals();
   });
 
+  test("works surface shows the pending plan and price without running draft nodes", async () => {
+    const view = makeWorkflowView();
+    view.project.status = "awaiting_user";
+    view.project.settings = { awaitingReason: "approve_plan", estimateCredits: "456" };
+    view.shots = [{ id: "shot", ordinal: 0, spec: { title: "看向窗外", durationSec: 4 }, status: "planned", activeTakeId: null }];
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(view)));
+    render(<StudioWorkspace auth={auth} projectId={PROJ_ID} view={view} page="board" film providers={PROVIDERS}
+      navigate={vi.fn()} onEdit={vi.fn()} onProject={vi.fn()} onCycleTheme={vi.fn()} dark={false}
+      reload={async () => {}} refresh={vi.fn()} />);
+    expect(screen.getByRole("region", { name: "作品预览" })).toBeVisible();
+    expect(screen.queryByTestId("studio-canvas")).toBeNull();
+    expect(screen.queryByText(/运行待更新/)).toBeNull();
+    expect(screen.getByText("预估 456 积分")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "看分镜与预估" }));
+    const dialog = screen.getByRole("dialog", { name: "分镜与预估" });
+    const approve = within(dialog).getByRole("button", { name: "确认方案，继续生成" });
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/approve"))).toBe(false);
+    fireEvent.click(approve);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/approve"))).toHaveLength(1));
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/workflow/run"))).toBe(false);
+  });
+
+  test("T25: closing the works entry keeps the project on its canvas; reopening never starts a job", () => {
+    const view = makeWorkflowView();
+    const props = {
+      auth, projectId: PROJ_ID, view, page: "board" as const, film: true,
+      navigate: vi.fn(), onEdit: vi.fn(), onProject: vi.fn(), onCycleTheme: vi.fn(), dark: false,
+      reload: async () => {}, refresh: vi.fn(),
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(view)));
+    const { rerender } = render(<StudioWorkspace {...props} providers={PROVIDERS} />);
+    expect(screen.getByRole("region", { name: "作品预览" })).toBeVisible();
+    rerender(<StudioWorkspace {...props} providers={{ ...PROVIDERS, filmFeatures: { works: false } }} />);
+    expect(screen.getByTestId("studio-canvas")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "作品" })).toBeNull();
+    rerender(<StudioWorkspace {...props} providers={PROVIDERS} />);
+    expect(screen.getByRole("region", { name: "作品预览" })).toBeVisible();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/workflow/run"))).toBe(false);
+  });
+
+  test("T05: first direct render of an unedited branch never receives the other branch's revision", async () => {
+    const view = makeWorkflowView();
+    const graph = view.workflow!;
+    const other = "dddddddd-1111-4111-8111-111111111111";
+    graph.nodes = [
+      { ...graph.nodes[0]!, kind: "gen_video", config: { durationSec: 5 } },
+      { ...graph.nodes[1]!, kind: "compose_cut", config: {} },
+      { ...graph.nodes[1]!, id: other, kind: "compose_cut", config: {} },
+    ];
+    graph.edges = [{ ...graph.edges[0]!, sourcePort: "video", targetPort: "video" }];
+    graph.timeline = { ...graph.timeline, composeNodeId: other, revisionId: "cccccccc-1111-4111-8111-111111111111" };
+    const calls: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH" || url.endsWith("/workflow/run")) {
+        calls.push(JSON.parse(String(init?.body)));
+        return Response.json(init?.method === "PATCH" ? { ...graph, staleNodeIds: [] } :
+          { runId: "first", queuedNodeIds: [NODE_IMG], immediateNodeIds: [] });
+      }
+      return Response.json(view);
+    }));
+    render(<StudioWorkspace auth={auth} projectId={PROJ_ID} view={view} page="final" providers={PROVIDERS}
+      navigate={vi.fn()} onEdit={vi.fn()} onProject={vi.fn()} onCycleTheme={vi.fn()} dark={false}
+      reload={async () => {}} refresh={vi.fn()} />);
+    fireEvent.change(screen.getByRole("combobox", { name: "成片分支" }), { target: { value: NODE_IMG } });
+    fireEvent.click(await screen.findByTestId("final-export"));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0]).not.toHaveProperty("timeline");
+    expect(calls[0]).toHaveProperty("expectedRevisionId", graph.timeline.revisionId);
+    expect(calls[1]).toMatchObject({ nodeId: NODE_IMG, expectedRevisionId: null });
+  });
+
+  test("精剪按保存回执中的新版本导出，断线后查回执不重提", async () => {
+    const view = makeWorkflowView();
+    const graph = view.workflow!;
+    const previous = "10101010-1111-4111-8111-111111111111";
+    const next = "20202020-2222-4222-8222-222222222222";
+    graph.nodes = [
+      { ...graph.nodes[0]!, kind: "gen_video", config: { durationSec: 5 } },
+      { ...graph.nodes[1]!, kind: "compose_cut", config: { resolution: "1080p" } },
+    ];
+    graph.edges = [{ ...graph.edges[0]!, targetPort: "video", sourcePort: "video" }];
+    graph.timeline = { ...graph.timeline, composeNodeId: NODE_IMG, revisionId: previous };
+    const runs: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/workflow") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        patchCalls.push(body);
+        return Response.json({ ...graph, timeline: { ...body.timeline, revisionId: next }, staleNodeIds: [] });
+      }
+      if (url.endsWith("/workflow/run") || url.endsWith("/workflow/receipt")) {
+        const body = JSON.parse(String(init?.body));
+        runs.push(body);
+        if (url.endsWith("/workflow/run")) throw new TypeError("connection lost");
+        expect(body.receiptOnly).toBe(true);
+        return Response.json({ runId: "accepted", queuedNodeIds: [NODE_IMG], immediateNodeIds: [] });
+      }
+      return Response.json(view);
+    }));
+    render(<StudioWorkspace auth={auth} projectId={PROJ_ID} view={view} page="timeline" providers={PROVIDERS}
+      navigate={vi.fn()} onEdit={vi.fn()} onProject={vi.fn()} onCycleTheme={vi.fn()} dark={false}
+      reload={async () => {}} refresh={vi.fn()} />);
+    fireEvent.click(screen.getByText("合成导出成片"));
+    const check = await screen.findByRole("button", { name: "查回执" });
+    expect(patchCalls).toHaveLength(1);
+    expect(patchCalls[0]).toMatchObject({ expectedRevisionId: previous });
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ nodeId: NODE_IMG, expectedRevisionId: next, operationId: expect.any(String) });
+    fireEvent.click(check);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "查回执" })).toBeNull());
+    expect(runs).toEqual([runs[0], { ...runs[0], receiptOnly: true }]);
+    expect(patchCalls).toHaveLength(1);
+  });
+
+  test("leaving a dirty cut for the legacy storyboard or ordinary film view requires consent", () => {
+    const view = makeWorkflowView();
+    view.shots = [{ id: "shot", ordinal: 0, spec: { title: "看向窗外" }, status: "planned", activeTakeId: null }];
+    render(<StudioWorkspace auth={auth} projectId={PROJ_ID} view={view} page="timeline" providers={PROVIDERS}
+      navigate={vi.fn()} onEdit={vi.fn()} onProject={vi.fn()} onCycleTheme={vi.fn()} dark={false}
+      reload={async () => {}} refresh={vi.fn()} />);
+    fireEvent.click(within(screen.getByTestId("studio-timeline-editor")).getByRole("button", { name: "720p" }));
+    fireEvent.click(screen.getByTitle("切换到旧版分镜看板视图"));
+    const modal = screen.getByRole("dialog", { name: "放弃未保存的剪辑？" });
+    fireEvent.click(within(modal).getByRole("button", { name: "继续编辑" }));
+    expect(screen.getByRole("button", { name: "720p" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "作品" }));
+    expect(screen.getByRole("dialog", { name: "放弃未保存的剪辑？" })).toBeVisible();
+  });
+
   test("OCV5-1581: attach an image and a script, remove a failed file, preview nodes before graph commit", async () => {
     const view = makeWorkflowView();
     view.workflow!.nodes = [];
@@ -313,7 +441,9 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
           return new Response(
             JSON.stringify({
               nodes: [...view.workflow!.nodes, ...body.upsertNodes.map((n: object) => ({ ...view.workflow!.nodes[1]!, ...n }))],
-              edges: [...view.workflow!.edges, ...body.upsertEdges],
+              edges: [...view.workflow!.edges, ...body.upsertEdges.map((edge: object, i: number) => ({
+                id: `edge-${i}`, projectId: PROJ_ID, ...edge,
+              }))],
               timeline: view.workflow!.timeline,
               staleNodeIds: [],
             }),
@@ -481,7 +611,12 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     } else {
       expect(screen.queryByRole("dialog", { name: /确认运行/ })).toBeNull();
     }
-    await waitFor(() => expect(runs).toEqual([{ mode: "dirty", nodeIds: [NODE_P, NODE_IMG], restrictToNodeIds: true }]));
+    await waitFor(() => expect(runs).toEqual([{
+      mode: "dirty",
+      nodeIds: [NODE_P, NODE_IMG],
+      restrictToNodeIds: true,
+      operationId: expect.stringMatching(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i),
+    }]));
   });
 
   test("OCV5-1590: batch action stays disabled while distinguishing waiting nodes from running ones", () => {
@@ -664,13 +799,16 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     expect(await screen.findByTestId("studio-container-director")).toBeInTheDocument();
     expect(screen.queryByTestId("studio-director-live")).toBeNull();
 
+    fireEvent.change(screen.getByLabelText("对话输入框"), { target: { value: "第 2 镜推近一点" } });
     fireEvent.click(screen.getByRole("button", { name: "切换轻量画布导演" }));
     expect(await screen.findByTestId("studio-director-live")).toBeInTheDocument();
+    expect(screen.getByLabelText("导演指令")).toHaveValue("第 2 镜推近一点");
     expect(screen.queryByTestId("studio-container-director")).toBeNull();
 
     fireEvent.click(await screen.findByRole("button", { name: "切换容器引擎" }));
     expect(await screen.findByTestId("studio-container-director")).toBeInTheDocument();
     expect(screen.queryByTestId("studio-director-live")).toBeNull();
+    expect(screen.getByLabelText("对话输入框")).toHaveValue("第 2 镜推近一点");
   });
 
   test("dual-engine director: silently degrades to StudioDirectorLive when runtime_ready is false", async () => {

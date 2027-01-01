@@ -63,10 +63,16 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
 
 通过 `oc-studio timeline get <pid> --json` 读取、编辑后通过 `oc-studio timeline set <pid> --timeline-file timeline.json --json` 写回。
 
+**版本保护**：`timeline get` 同时返回 `timeline` 与 `cutHistory[]`（版本、可选合成节点、时间和标签）。`timeline set` 仅传嵌套的完整 `timeline`，不是整个返回对象。保留原 revisionId 或带 `--expected-revision <当前版本UUID>`，二者不能冲突。恢复只用 `oc-studio timeline restore <pid> --revision <历史版本UUID> --expected-revision <当前版本UUID> --json`。用户没有选定历史版本、或基线已经变化时，不猜、不替用户确认。保存、重压、复核分别核对回执。
+
 ### 2.1 顶层结构（`WorkflowTimeline`）
 
 | 字段 | 类型 | 必填 | 契约说明 |
 |---|---|---|---|
+| `revisionId` | UUID | 有版本时保留 | 当前剪辑基线，禁止臆造或覆盖冲突 |
+| `clipMode` / `audioMode` | `auto` 或 `manual` | 可选 | 明确移除全部片段/音轨时使用对应 manual 与空数组，避免回灌上游 |
+| `exportMode` | `timeline` | 可选 | 时间轴分辨率和字幕模式优先 |
+| `keepVideoAudio` | boolean | 可选 | 是否保留片段自带音轨，清空外加音轨不等于静音 |
 | `composeNodeId` | `string`（UUID） | 推荐 | 绑定的目标 `compose_cut` 节点完整 UUID（画布存在 `compose_cut` 时填入其真实 `id`） |
 | `clips` | `TimelineClip[]` | 是 | 视频主轨道片段序列（最多 40 段；非空时 `compose_cut` 严格按此顺序、入出点与逐段转场合成） |
 | `audioTracks` | `TimelineAudioTrack[]` | 是 | 多轨音频编排列表（人声/配乐/音效，最多 60 条；非空时按各轨 `startSec` 与裁剪/淡入淡出参数混音） |

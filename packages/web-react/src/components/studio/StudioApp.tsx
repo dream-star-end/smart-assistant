@@ -178,6 +178,7 @@ export function StudioApp({
           />
         ) : route.kind === "home" ? (
           <StudioHome
+            key={auth.snapshot().epoch}
             auth={auth}
             providers={availability.providers}
             navigate={navigate}
@@ -192,6 +193,7 @@ export function StudioApp({
             dark={dark}
             onCycleTheme={handleToggleTheme}
             shot={route.shot}
+            film={route.film}
             auth={auth}
             user={user}
             laneReady={laneReady}

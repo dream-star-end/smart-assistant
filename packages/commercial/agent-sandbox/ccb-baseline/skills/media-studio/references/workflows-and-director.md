@@ -24,7 +24,7 @@
 | `process` | `proc_stt`<br>字幕与节奏识别 | `audio:audio`<br>`video:video` | `cues:cues*`<br>`text:text*` | `{ language: "zh" }` | STT 生成带时间码的字幕轨（需私有识别引擎）；Codex 可用时只校对句内文字，结果见 `outputData.captionProof`，不是独立端口 |
 | `process` | `proc_extract_frame`<br>视频抽帧 | `video:video` | `image:image*` | `{ position: "last", offsetSec: 0.08, timeSec: 0 }` | 提取指定时间点画面帧（尾帧接力推荐 `offsetSec: 0.08`） |
 | `process` | `qa_inspect`<br>视觉质检打分 | `image:image`<br>`video:video`<br>`image_ref:image*`<br>`text:text` | `cues:cues*`（报告）<br>`image:image*`（透传）<br>`video:video*`（透传） | `{ criteria: "检查画面一致性、畸变与文字错误" }` | 输出报告并透传原片。按实际 `reviewMode`、`audioInspected` 和覆盖范围区分原生视频、抽帧带音轨和仅抽帧 |
-| `branch` | `compare_select`<br>多模型分支对比 | `in_a:any`<br>`in_b:any`<br>`in_c:any`<br>`in_d:any` | `out:any*` | `{ selectedSlot: "in_a", mediaKind: "image" }` | 最多 4 路同类型候选槽择优透传 |
+| `branch` | `compare_select`<br>多模型分支对比 | `in_a:any`<br>`in_b:any`<br>`in_c:any`<br>`in_d:any` | `out:any*` | `{ selectedSlot: "", mediaKind: "image" }` | 最多 4 路同类型候选槽择优透传 |
 | `compose` | `compose_cut`<br>多轨合成与导出 | `video:video*`<br>`audio:audio*`<br>`cues:cues*` | `video:video*` | `{ resolution: "1080p", subtitles: "burn", ducking: true, grade: "none", seamTrimSec: 0, transition: "auto", transitionDurSec: 0.35, keepVideoAudio: false, editMode: "direct" }` | FFmpeg 沙箱多轨剪辑、分段配音/字幕自动对齐、智能转场、侧链闪避、影调统一、字幕压制，可选 `editMode: "ai_first_cut"` 首次自动 AI 精剪与双遍响度精压 |
 
 ### 1.2 绝对禁连与校验铁律（违反即触发服务端拒绝或成片事故）
@@ -191,7 +191,7 @@
 - **适用需求**：美术风格未定稿、带字海报 `gpt-image-2` vs 氛围写真 `nano3` 对比、或两款视频模型（`veo-lite` vs `omni-1.2-flash`）动态表现盲测（覆盖并扩展内置模板 `builtin-ab-compare`）。
 - **核心工程铁律**：
   1. **分支必须显式指定不同 `provider` + `model`**：严禁两个候选分支都留空走默认自动路由（否则跑出同一模型毫无对比价值）。
-  2. **两段式分步择优**：风格未定稿时先运行上游候选节点（`imgA`、`imgB`、`cmp`），出图后推送 `studio_take_compare` 或让用户在画布查看，拍板后再将 `compare_select.config.selectedSlot` 设为胜出槽位（`"in_a"`..`"in_d"`）并触发下游 `gen_video`。
+  2. **两段式分步择优**：风格未定稿时先运行上游提示和候选（`p1`、`imgA`、`imgB`），跨节点在画布比较（`studio_take_compare` 仅限同节点多版本），用户明确采纳后再将 `compare_select.config.selectedSlot` 设为胜出槽位（`"in_a"`..`"in_d"`）并触发下游 `gen_video`。
 - **ASCII 拓扑**：
   ```text
                         ┌─► text.[imgA: gen_image (provider="gpt-image")] ──────────────► in_a.┐
@@ -201,15 +201,15 @@
 - **关键节点 `config` 参数**：
   - `imgA`：`{ "prompt": "", "provider": "gpt-image", "model": "gpt-image-2", "aspect": "16:9", "mode": "t2i" }`
   - `imgB`：`{ "prompt": "", "provider": "flow-image", "model": "nano3", "aspect": "16:9", "mode": "t2i" }`
-  - `cmp`：`{ "selectedSlot": "in_a", "mediaKind": "image" }`
+  - `cmp`：`{ "selectedSlot": "", "mediaKind": "image" }`（待选择；不得预填 A 代替采纳）
 - **`oc-studio` 命令示例**：
   ```bash
-  # 第一阶段：先跑上游两个图像候选与对比节点
-  oc-studio workflow run <pid> --mode dirty --nodes <imgA_id>,<imgB_id>,<cmp_id> --wait --download --json
+  # 第一阶段：仅运行确认过的提示与两张候选，未选不拍摄
+  oc-studio workflow run <pid> --mode dirty --nodes <p1_id>,<imgA_id>,<imgB_id> --restrict-to-node-ids --operation-id <首次操作UUID> --wait --download --json
 
   # 第二阶段：用户选定方案 B 后，切换 selectedSlot 并触发下游视频
   oc-studio workflow patch <pid> --patch-json '{"upsertNodes":[{"id":"<cmp_id>","kind":"compare_select","label":"A/B 对比","config":{"selectedSlot":"in_b","mediaKind":"image"}}]}' --json
-  oc-studio workflow run <pid> --mode dirty --wait --download --json
+  oc-studio workflow run <pid> --mode dirty --nodes <cmp_id>,<vid1_id> --restrict-to-node-ids --operation-id <采纳后新操作UUID> --wait --download --json
   ```
 
 ---
@@ -320,7 +320,7 @@
 
 ### 4.3 纯效果最优选型、声音授权与通道红线
 
-- **效果最优直出，无积分预算与配额束缚**：媒体工坊不设项目积分预算与次数配额限制，正式跑多镜视频、大图、配音或配乐前**无需报预算审批，绝不压低画质或音质妥协选型**，直接按画面排版、时长运镜与听感表现选用最优模型开拍。仅在用户主动要求先审分镜或风格未决需 A/B 对比时才分阶段先出静图/候选；涉及声音复刻（`voice-create --mode clone`）时，必须由本人确认拥有音源合法授权并显式传 `--consent`。
+- **效果最优直出，无积分预算与配额束缚**：媒体工坊不设项目积分预算与次数配额限制，正式跑多镜视频、大图、配音或配乐前**在用户已授权范围内选型；不代替用户确认开拍、选片或超出范围的执行**，直接按画面排版、时长运镜与听感表现选用最优模型开拍。仅在用户主动要求先审分镜或风格未决需 A/B 对比时才分阶段先出静图/候选；涉及声音复刻（`voice-create --mode clone`）时，必须由本人确认拥有音源合法授权并显式传 `--consent`。
 - **精确填写模型 ID，绝不静默暗换通道**：`config.provider` 与 `config.model` 必须成对填写 `ready` 通道中的精确 ID（禁止填中文展示名）。当用户或项目指定的通道/本人订阅（如 `OpenAI Sound`、`Muse` 或特定模型）未开通、离线（`offline`）或报错时，**必须如实告知原因并询问替代方案，严禁静默跨通道替换模型**。
 - **结果不明不盲目重交**：长任务超时或状态不明时，先用 `inspect` / `wait` 核实任务真实状态，说明已保留的已完成节点成果与下一步建议，防止重复提交打乱画布状态。
 
@@ -357,3 +357,9 @@
 - **连贯接力防劣化**：连续动作接力用 `proc_extract_frame(position="last", offsetSec=0.08)` + 增量动作提示词 + `compose_cut(transition="auto", grade="film")`（自动识别接力硬切+0.08s 微裁，独立切镜自动淡化）；连续接力超过 3–4 镜用定妆锚点经 `gen_image(mode="i2i")` 重校准首帧。
 - **局部返修精准复用**：先读图锁原 `nodeId`/`assetId` 原位 `patch` 并跑 `--mode dirty` 复用已完成成果；单镜抽卡用 `--mode single` + `select-take`；仅换画幅或字幕变体直接走 `oc-studio export`。
 
+
+### 已保存的剪辑与未知回执
+
+单个分支导出前使用刚刚保存的修订号。例：`oc-studio workflow run <pid> --mode single --node <合成节点> --expected-revision <保存返回的修订UUID> --operation-id <本次操作UUID> --json`。版本冲突时先对比最新时间轴，不要去掉版本限制重试。
+
+响应丢失时，保持原命令的项目、模式、节点顺序、范围、版本和操作号不变，仅追加 `--receipt-only`。这是独立查询，不会派发任务；有回执不等于生成成功。查无回执也可能是原请求尚未到达，禁止换新操作号自动补发。旧服务不支持查询时，检查项目和账单，不能改用生成接口代查。

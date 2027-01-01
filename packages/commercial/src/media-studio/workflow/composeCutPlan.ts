@@ -1,9 +1,11 @@
 // Plan a workflow cut without querying storage, reserving a take or invoking the sandbox.
 // Only fresh spec objects are mutated: saved timeline and upstream inputs stay reusable.
+import { studioAudioSchedule, studioClipGainDb, studioTiming, studioTrackStart } from '@openclaude/protocol/mediaGeneration'
 import { type SubtitleCue, toAss, toSrt } from '../compose/ass.js'
 import { phrases } from '../compose/finish.js'
 import type { ComposeSpec } from '../compose/spec.js'
-import { canvasFor, type ExportResolution, type ExportSubtitles } from '../orchestrator/composeJob.js'
+import { type ExportResolution, type ExportSubtitles, canvasFor } from '../orchestrator/composeJob.js'
+import { readFilmPlan } from '../orchestrator/filmPlan.js'
 import { MediaProviderError } from '../providers/types.js'
 import type { CollectedInputs, UpstreamMediaItem } from './nodeRequests.js'
 import {
@@ -30,6 +32,7 @@ type Voice = NonNullable<ComposeSpec['voice']>[number]
 type Files = Record<string, string>
 type Video = {
   clip: Clip
+  clipId?: string
   nodeId?: string
   hasAudio?: boolean
   transition?: TimelineClip['transition']
@@ -97,8 +100,12 @@ function savedClip(
   files: Files,
   index: number,
 ): Video | undefined {
-  const sha = str(raw.blobSha) || (raw.takeId && shaByTake.get(raw.takeId)) ||
+  // Pinned edits must never borrow today's active take (or its audio flags).
+  const sha = raw.takeId ? shaByTake.get(raw.takeId) : str(raw.blobSha) ||
     (ref?.activeTakeId && shaByTake.get(ref.activeTakeId)) || str(ref?.outputData?.blobSha)
+  if (!sha && raw.takeId && (raw.nodeId || raw.blobSha)) {
+    throw new MediaProviderError('INVALID_INPUT', false, `第 ${index + 1} 段锁定的画面版本不可用，请重新选择素材`)
+  }
   if (!sha) return
   const inSec = Math.max(0, round2(Number(raw.inSec) || 0))
   const outSec = Math.max(inSec + 0.5, round2(Number(raw.outSec) || Number(raw.durationSec) || 5))
@@ -108,8 +115,10 @@ function savedClip(
   const recorded = typeof qa?.hasAudio === 'boolean' ? qa.hasAudio : ref?.outputData?.hasAudio
   return {
     clip: { file, inSec, outSec },
+    clipId: raw.id,
     nodeId: raw.nodeId,
-    hasAudio: upstream?.hasAudio ?? (typeof recorded === 'boolean' ? recorded : undefined),
+    hasAudio: raw.takeId && raw.takeId !== ref?.activeTakeId ? undefined :
+      upstream?.hasAudio ?? (typeof recorded === 'boolean' ? recorded : undefined),
     transition: validTransition(raw.transition),
   }
 }
@@ -136,6 +145,9 @@ function resolveVideos(
     }
   }
   if (videos.length) return { videos, saved: true }
+  if (timeline.some(c => c.takeId)) {
+    throw new MediaProviderError('INVALID_INPUT', false, '保存的画面版本已失效，请重新选择素材')
+  }
   if (!upstream.length) {
     throw new MediaProviderError(
       'INVALID_INPUT',
@@ -152,99 +164,16 @@ function resolveVideos(
   return { videos, saved: false }
 }
 
-// A gen_video whose first frame came from the previous shot is a continuation.
-function relaySeam(graph: Graph, origin: string | undefined, previous?: Set<string>) {
-  if (!previous || !origin || graph.nodes.get(origin)?.kind !== 'gen_video') return false
-  const image = graph.source(origin, 'image')
-  const extract = image && graph.nodes.get(image.sourceNodeId)
-  if (extract?.kind !== 'proc_extract_frame') return false
-  const video = graph.source(extract.id, 'video')
-  if (!video) return false
-  const id = graph.trace(video.sourceNodeId, 'video').origin
-  return previous.has(video.sourceNodeId) || Boolean(id && previous.has(id))
-}
+type Placement = { startSec: number; inSec?: number; outSec?: number }
+type Placements = Map<string, Placement[]>
 
-function trimSeams(clips: Clip[], relays: boolean[], setting: unknown) {
-  const raw = Number(setting)
-  const explicit = Number.isFinite(raw) && raw > 0 ? round2(Math.min(0.25, raw)) : 0
-  const auto = 0.08
-  let applied = explicit
-  let total = clips.reduce((sum, c) => sum + (c.outSec - c.inSec), 0)
-  for (let i = 1; i < clips.length; i++) {
-    const trim = explicit || (relays[i] ? auto : 0)
-    if (!trim) continue
-    const c = clips[i]!
-    const next = round2(c.inSec + trim)
-    if (c.outSec - next >= 0.5) {
-      total -= next - c.inSec
-      c.inSec = next
-      applied = trim
-    }
+// A node may be used more than once or passed through an upscale / compare.
+function placeSource(graph: Graph, offsets: Placements, id: string | undefined, kind: 'audio' | 'video', span: Placement) {
+  for (const source of graph.trace(id, kind).chain) {
+    const placed = offsets.get(source)
+    if (placed) placed.push(span)
+    else offsets.set(source, [span])
   }
-  return { total: clips.length > 1 ? round2(Math.max(0.5, total)) : total, seamTrimSec: applied }
-}
-
-function applyClipSeams(videos: Video[], relays: boolean[], fromTimeline: boolean) {
-  let anyFade = false
-  for (let i = 1; i < videos.length; i++) {
-    const v = videos[i]!
-    const blend = fromTimeline ? v.transition === 'fade' || v.transition === 'dissolve' : !relays[i]
-    v.clip.seam = blend ? 'fade' : 'cut'
-    if (blend) anyFade = true
-  }
-  return anyFade
-}
-
-function transitionFor(
-  config: WorkflowNode['config'],
-  videos: Video[],
-  relays: boolean[],
-  saved: boolean,
-): { transitions: Transition; mode: 'cut' | 'fade' | 'auto' } {
-  const raw = str(config.transition)
-  const mode = raw === 'auto' || raw === 'fade' || raw === 'cut' ? raw : null
-  const dur = Number(config.transitionDurSec)
-  const fade: Transition = { kind: 'fade', durSec: Number.isFinite(dur) ? round2(Math.max(0.2, Math.min(1, dur))) : 0.35 }
-  const cut: Transition = { kind: 'cut' }
-  if (videos.length === 1) return { transitions: cut, mode: mode ?? 'cut' }
-  if (mode === 'fade' || mode === 'cut') return { transitions: mode === 'fade' ? fade : cut, mode }
-
-  // Legacy timelines may only set transition on clip 0, applying it to every seam.
-  const perClip = videos.slice(1).some((v) => v.transition !== undefined)
-  const first = videos[0]!.transition
-  const globalFade = first === 'fade' || first === 'dissolve'
-  const fromTimeline = saved && (mode === null || perClip || globalFade)
-  if (fromTimeline && !perClip) {
-    return globalFade ? { transitions: fade, mode: 'fade' } : { transitions: cut, mode: 'cut' }
-  }
-  const anyFade = applyClipSeams(videos, relays, fromTimeline)
-  const transitions = anyFade ? fade : cut
-  return { transitions, mode: fromTimeline ? transitions.kind : 'auto' }
-}
-
-// Match the sandbox: clamp all crossfades by the shortest half-clip, round
-// recorded offsets but never round the running cursor between shots.
-function videoOffsets(clips: Clip[], transitions: Transition, total: number, chains: Set<string>[]) {
-  const durations = clips.map((c) => c.outSec - c.inSec)
-  const fade = transitions.kind === 'fade'
-    ? Math.min(transitions.durSec ?? 0.4, ...durations.map((d) => d / 2))
-    : 0
-  let fadeCount = 0
-  let cursor = 0
-  const starts: number[] = []
-  const offsets = new Map<string, number>()
-  for (const [i, c] of clips.entries()) {
-    if (i && (c.seam ?? transitions.kind) === 'fade') {
-      cursor = Math.max(0, cursor - fade)
-      fadeCount++
-    }
-    const start = round2(cursor)
-    starts.push(start)
-    const offset = round2(Math.max(0, start - c.inSec))
-    for (const id of chains[i]!) if (!offsets.has(id)) offsets.set(id, offset)
-    cursor += durations[i]!
-  }
-  return { starts, offsets, expectedSec: round2(Math.max(0.5, total - fade * fadeCount)) }
 }
 
 function editedVoiceDuration(track: TimelineAudioTrack, media?: UpstreamMediaItem, ref?: WorkflowNode) {
@@ -281,42 +210,49 @@ function editedVoice(file: string, t: TimelineAudioTrack, durationSec?: number):
 }
 
 function editedMusic(file: string, t: TimelineAudioTrack, duck: boolean): ComposeSpec['music'] {
+  const inSec = editedTime(t.inSec, 600, true)
+  const out = editedTime(t.outSec, 600)
   return {
     file,
+    ...(inSec !== undefined ? { inSec } : {}),
+    ...(out !== undefined && out > (inSec ?? 0) ? { outSec: out } : {}),
     gainDb: gainToDb(typeof t.gain === 'number' ? t.gain : 0.45),
     duckDb: t.ducking !== false && duck ? 12 : 0,
-    fadeInSec: Math.max(0, Math.min(5, Number(t.fadeInSec) || 0.8)),
-    fadeOutSec: Math.max(0, Math.min(5, Number(t.fadeOutSec) || 1.5)),
+    fadeInSec: Math.max(0, Math.min(5, Number(t.fadeInSec ?? 0.8))),
+    fadeOutSec: Math.max(0, Math.min(5, Number(t.fadeOutSec ?? 1.5))),
     ...(t.startSec > 0 ? { startSec: round2(t.startSec) } : {}),
   }
 }
 
 function placeVoice(
   graph: Graph,
-  offsets: Map<string, number>,
+  offsets: Placements,
   voice: Voice[],
   item: Voice,
   nodeId?: string,
 ) {
   voice.push(item)
   if (!nodeId) return
-  offsets.set(nodeId, item.startSec)
-  const id = graph.trace(nodeId, 'audio').origin
-  if (id && !offsets.has(id)) offsets.set(id, item.startSec)
+  placeSource(graph, offsets, nodeId, 'audio', item)
 }
 
 function editedAudio(
   graph: Graph, tracks: TimelineAudioTrack[], audios: UpstreamMediaItem[], files: Files, duck: boolean,
+  shaByTake: ReadonlyMap<string, string>,
 ) {
   const voice: Voice[] = []
-  const offsets = new Map<string, number>()
+  const offsets: Placements = new Map()
   let music: ComposeSpec['music']
   const connected = new Map(audios.map((a) => [a.nodeId, a]))
   for (const t of tracks) {
     if (t.muted || (typeof t.gain === 'number' && t.gain <= 0.01)) continue
     const media = t.nodeId ? connected.get(t.nodeId) : undefined
     const ref = t.nodeId ? graph.nodes.get(t.nodeId) : undefined
-    const sha = media?.blobSha || str(ref?.outputData?.blobSha)
+    const sha = t.takeId ? shaByTake.get(t.takeId) : media?.blobSha || str(ref?.outputData?.blobSha) ||
+      ((ref?.kind === 'source_asset' || ref?.kind === 'source_music') && str(ref.config.blobSha))
+    if (!sha && t.takeId) {
+      throw new MediaProviderError('INVALID_INPUT', false, `「${t.label || '音轨'}」锁定的音频版本不可用，请重新选择素材`)
+    }
     if (!sha) continue
     const ext = AUDIO_EXT[media?.mime ?? str(ref?.outputData?.mime)] ?? 'mp3'
     if (t.kind === 'music' && !music) {
@@ -333,10 +269,10 @@ function editedAudio(
 }
 
 function connectedAudio(
-  graph: Graph, audios: UpstreamMediaItem[], starts: number[], files: Files, duck: boolean,
+  graph: Graph, audios: UpstreamMediaItem[], shots: { clipId: string; startSec: number; nodeId?: string }[], files: Files, duck: boolean,
 ) {
   const voice: Voice[] = []
-  const offsets = new Map<string, number>()
+  const offsets: Placements = new Map()
   let music: ComposeSpec['music']
   const sources: UpstreamMediaItem[] = []
   for (const a of audios) {
@@ -346,35 +282,38 @@ function connectedAudio(
       music = { file, gainDb: -8, duckDb: duck ? 12 : 0, fadeInSec: 0.8, fadeOutSec: 1.5 }
     } else sources.push(a)
   }
-  const aligned = sources.length > 1 && sources.length === starts.length
-  let end = 0
+  const times = studioAudioSchedule(shots, sources.map(a => ({
+    kind: a.nodeKind === 'gen_tts' ? 'voice' : 'sfx',
+    nodeId: a.nodeId,
+    durationSec: (a.durationMs ?? 0) / 1000,
+  })), graph.nodes)
   for (const [i, a] of sources.entries()) {
     const file = `a${i}.${AUDIO_EXT[a.mime ?? ''] ?? 'mp3'}`
-    const shot = (starts[i] ?? end) + 0.15
-    const start = aligned ? Math.max(shot, i ? end + 0.2 : 0) : i ? end + 0.25 : 0
-    const startSec = Math.min(600, round2(start))
+    const { startSec } = times[i]!
     files[file] = a.blobSha
     placeVoice(graph, offsets, voice, { file, startSec }, a.nodeId)
-    const ms = a.durationMs
-    end = startSec + (ms !== null && Number.isFinite(ms) && ms > 0 ? ms / 1000 : 4)
   }
   return { voice, music, offsets }
 }
 
-function cueOffset(graph: Graph, id: string, audio: Map<string, number>, video: Map<string, number>) {
-  if (!id) return 0
+function cuePlacements(graph: Graph, id: string, audio: Placements, video: Placements, input: CutInput): Placement[] {
   const edge = graph.source(id, 'audio') ?? graph.source(id, 'video')
-  if (!edge) return 0
+  if (!edge) return [{ startSec: 0 }] // Already in film time.
   const kind = edge.targetPort === 'audio' ? 'audio' : 'video'
   const offsets = kind === 'audio' ? audio : video
-  const direct = offsets.get(edge.sourceNodeId)
-  if (direct !== undefined) return direct
-  const origin = graph.trace(edge.sourceNodeId, kind).origin
-  return origin === undefined ? 0 : offsets.get(origin) ?? 0
+  for (const source of graph.trace(edge.sourceNodeId, kind).chain) {
+    const placements = offsets.get(source)
+    if (placements) return placements
+  }
+  // An imported standalone caption source is already in film time. Conversely,
+  // never resurrect deleted lanes as unshifted text at the head of the film.
+  const connected = kind === 'audio' ? input.inputs.audios : input.inputs.videos
+  const removed = connected.some(item => graph.trace(item.nodeId, kind).chain.has(edge.sourceNodeId))
+  return removed ? [] : [{ startSec: 0 }]
 }
 
 function planSubtitles(
-  graph: Graph, input: CutInput, audio: Map<string, number>, video: Map<string, number>,
+  graph: Graph, input: CutInput, audio: Placements, video: Placements,
   expectedSec: number, phraseLimit: number,
 ) {
   const groups = input.inputs.cueGroups?.length
@@ -382,13 +321,18 @@ function planSubtitles(
     : [{ nodeId: '', cues: input.inputs.cues }]
   const mergedCues: SubtitleCue[] = []
   for (const group of groups) {
-    const offset = cueOffset(graph, group.nodeId, audio, video)
-    for (const c of group.cues) {
-      mergedCues.push({
-        startSec: round2(Math.max(0, c.startSec + offset)),
-        endSec: round2(Math.max(0, c.endSec + offset)),
-        text: c.text,
-      })
+    for (const placement of cuePlacements(graph, group.nodeId, audio, video, input)) {
+      const { startSec, inSec = 0, outSec = Number.POSITIVE_INFINITY } = placement
+      for (const c of group.cues) {
+        const from = Math.max(c.startSec, inSec)
+        const to = Math.min(c.endSec, outSec)
+        if (to <= from) continue
+        mergedCues.push({
+          startSec: round2(startSec + from - inSec),
+          endSec: round2(startSec + to - inSec),
+          text: c.text,
+        })
+      }
     }
   }
   mergedCues.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
@@ -413,12 +357,6 @@ function planSubtitles(
     .slice(0, 400)
 }
 
-function clipAudioGain(value: unknown) {
-  if (value === undefined || value === null || value === '') return -18
-  const gain = Number(value)
-  return Number.isFinite(gain) ? round2(Math.max(-30, Math.min(0, gain))) : -18
-}
-
 export function prepareCut(input: CutInput) {
   const saved = (input.projectSettings.workflowTimeline ?? DEFAULT_TIMELINE) as Partial<WorkflowTimeline>
   // A new branch must not render a previous branch's saved clips or voice.
@@ -427,14 +365,16 @@ export function prepareCut(input: CutInput) {
   const tracks = Array.isArray(timeline.audioTracks) ? timeline.audioTracks : []
   const graph = cutGraph(input)
   const takeIds = clips.map((c) => c.takeId || (c.nodeId ? graph.nodes.get(c.nodeId)?.activeTakeId : undefined))
+  for (const t of tracks) if (t.takeId && !t.muted) takeIds.push(t.takeId)
   return { timeline, clips, tracks, graph, takeIds }
 }
 
 function exportSettings(input: CutInput, timeline: Partial<WorkflowTimeline>) {
   const config = input.node.config
-  const rawRes = config.resolution ?? timeline.resolution
+  const explicit = timeline.exportMode === 'timeline'
+  const rawRes = explicit ? timeline.resolution : config.resolution ?? timeline.resolution
   const resolution: ExportResolution = rawRes === '720p' || rawRes === 'vertical' ? rawRes : '1080p'
-  const rawSubs = config.subtitles ?? timeline.subtitles
+  const rawSubs = explicit ? timeline.subtitles : config.subtitles ?? timeline.subtitles
   const subtitlesMode: ExportSubtitles = rawSubs === 'srt' || rawSubs === 'none' ? rawSubs : 'burn'
   const g = str(config.grade)
   const grade: NonNullable<ComposeSpec['grade']> = g === 'warm' || g === 'cool' || g === 'film' ? g : 'none'
@@ -446,28 +386,52 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
   const { config } = input.node
   const files: Files = {}
   const texts: Files = {}
+  if (timeline.clipMode === 'manual' && !cut.clips.length) {
+    throw new MediaProviderError('INVALID_INPUT', false, '视频主轨已清空，请先加入要导出的片段')
+  }
   const { videos, saved } = resolveVideos(graph, cut.clips, input.inputs.videos, shaByTake, files)
+  if (timeline.clipMode === 'manual' && (!saved || videos.length !== cut.clips.length)) {
+    throw new MediaProviderError('INVALID_INPUT', false, '部分剪辑片段暂时不可用，请补齐素材或移除缺失片段')
+  }
   const clips = videos.map((v) => v.clip)
-  const traces = videos.map((v) => graph.trace(v.nodeId, 'video'))
-  const relays = traces.map((t, i) => relaySeam(graph, t.origin, traces[i - 1]?.chain))
-  const { total, seamTrimSec } = trimSeams(clips, relays, config.seamTrimSec)
-  const { transitions, mode: transitionMode } = transitionFor(config, videos, relays, saved)
-  const video = videoOffsets(clips, transitions, total, traces.map((t) => t.chain))
+  const clock = studioTiming(
+    videos.map(v => ({ ...v.clip, nodeId: v.nodeId, transition: v.transition })),
+    config, input.nodes, input.edges, saved ? timeline.clipMode ?? 'legacy' : 'auto',
+  )
+  const { seamTrimSec, transitionMode, expectedSec } = clock
+  const transitions: Transition = clock.kind === 'fade' ? { kind: 'fade', durSec: clock.durSec } : { kind: 'cut' }
+  const offsets: Placements = new Map()
+  const clipMap = clock.spans.map(({ startSec, endSec, inSec, outSec, seam }, i) => {
+    const video = videos[i]!
+    const nodeId = video.nodeId
+    const clipId = video.clipId || `clip-${nodeId ?? i + 1}`
+    video.clip.inSec = inSec
+    if (i && clock.useSeams) video.clip.seam = seam
+    placeSource(graph, offsets, nodeId, 'video', { startSec, inSec, outSec })
+    return { clipId, nodeId, startSec, endSec, inSec, outSec }
+  })
   const duck = config.ducking !== false
-  const audio = tracks.length
-    ? editedAudio(graph, tracks, input.inputs.audios, files, duck)
-    : connectedAudio(graph, input.inputs.audios, video.starts, files, duck)
+  const starts = new Map(clipMap.map(c => [c.clipId, c.startSec]))
+  const placed = tracks.map(t => ({ ...t, startSec: studioTrackStart(t, starts) }))
+  const audio = tracks.length || timeline.audioMode === 'manual'
+    ? editedAudio(graph, placed, input.inputs.audios, files, duck, shaByTake)
+    : connectedAudio(graph, input.inputs.audios, clipMap, files, duck)
   const { resolution, subtitlesMode, grade, width, height } = exportSettings(input, timeline)
-  const cues = planSubtitles(graph, input, audio.offsets, video.offsets, video.expectedSec, width < height ? 10 : 16)
+  const cues = planSubtitles(graph, input, audio.offsets, offsets, expectedSec, width < height ? 10 : 16)
   let subtitles: ComposeSpec['subtitles']
   let srt: string | null = null
-  if (cues.length && subtitlesMode === 'burn') {
-    texts['subs.ass'] = toAss(cues, width, height)
+  // A requested title is not a caption: it remains visible with external SRT or captions off.
+  const film = readFilmPlan(input.projectSettings)
+  const tail = film?.titlePlacement === 'end' ? str(film.title) : ''
+  const burn = subtitlesMode === 'burn' ? cues : []
+  if (burn.length || tail) {
+    const duration = Math.min(expectedSec, Math.max(0.1, Number(film?.titleDurationSec) || 3))
+    texts['subs.ass'] = toAss(burn, width, height,
+      tail ? { title: tail, duration, startSec: expectedSec - duration } : undefined)
     subtitles = { file: 'subs.ass', burn: true }
-  } else if (cues.length && subtitlesMode === 'srt') {
-    srt = toSrt(cues)
   }
-  const keepVideoAudio = config.keepVideoAudio === true
+  if (cues.length && subtitlesMode === 'srt') srt = toSrt(cues)
+  const keepVideoAudio = timeline.keepVideoAudio ?? (config.keepVideoAudio === true)
   const rawEditMode = str(config.editMode)
   const editMode = rawEditMode === 'ai_first_cut' || rawEditMode === 'ai_always' ? rawEditMode : undefined
   const loudnormTwoPass = config.loudnormTwoPass === true ? true : undefined
@@ -492,8 +456,8 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
   }
   return {
     spec, files, texts, srt, request,
-    expectedSec: video.expectedSec,
-    clipAudioGainDb: keepVideoAudio ? clipAudioGain(config.clipAudioGainDb) : undefined,
+    expectedSec, clipMap,
+    clipAudioGainDb: keepVideoAudio ? studioClipGainDb(timeline.clipAudioGainDb ?? config.clipAudioGainDb) : undefined,
     clipKnownHasAudio: videos.map((v) => v.hasAudio),
   }
 }

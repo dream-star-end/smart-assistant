@@ -125,7 +125,7 @@ export function validateVisual(
   const flowVideo = !image && studioFlowChannel(picked?.provider.adapter)?.kind === 'video'
   // Flow selects r2v as soon as it sees any reference; mixing it with a frame
   // silently loses the requested starting/ending pose. Correct the proposal before saving.
-  if (director && first && refs && (flowVideo || studioFlowChannel(config.provider)?.kind === 'video' ||
+  if (first && refs && (flowVideo || studioFlowChannel(config.provider)?.kind === 'video' ||
       flowVideoControls(config.model))) {
     error('Flow 的首尾帧与 image_ref 不能混接。要固定起点，请先用参考图制作首帧，只接 image；仅锁定身份请用 r2v。')
   }

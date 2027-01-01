@@ -5,8 +5,9 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { after, before, test } from 'node:test'
 import { resolveBrowserExecutable } from '../../../scripts/lib/resolve-browser.mjs'
+import { filmJourneys } from './studio-film-journeys.mjs'
 import { buildHarnessPage, serveHarnessPage } from './harness-page.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
@@ -65,9 +66,13 @@ function currentStep(page, label) {
   return page.locator(`[data-testid="studio-workspace"][data-stage="${stages[label]}"]`)
 }
 
-test('#1260: real StudioApp preserves form drafts while progress remains live', { timeout: 180000 }, async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'oc-studio-step-follow-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+// Compile once. The two independent journeys share the loopback server and
+// browser binary, but never a storage or auth context, or a timeout budget.
+let browser
+let server
+let dir
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'oc-studio-step-follow-'))
   let swapped = 0
   const plugins = redRef ? [{
     name: 'studio-step-follow-from-ref',
@@ -95,12 +100,21 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
   for (const sheet of ['components/studio/workflow/WorkflowCanvas', 'components/iui/iui', 'styles/prose']) {
     appendFileSync(join(dir, 'styles.css'), '\n' + readFileSync(new URL(`../src/${sheet}.css`, import.meta.url), 'utf8'))
   }
-  const server = await serveHarnessPage(dir)
-  t.after(() => server.close())
-  const browser = await chromium.launch({
+  server = await serveHarnessPage(dir)
+  browser = await chromium.launch({
     executablePath: resolveBrowserExecutable(), headless: true, args: ['--no-sandbox'],
   })
-  t.after(() => browser.close())
+}, { timeout: 90000 })
+
+after(() => browser?.close())
+after(() => server?.close())
+after(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
+
+test('Studio film journeys: client-only review, annotation and rollback', { timeout: 90000 }, async (t) => {
+  await filmJourneys(t, { browser, server, providers: PROVIDERS, view, shot })
+})
+
+test('#1260: real StudioApp preserves form drafts while progress remains live', { timeout: 180000 }, async (t) => {
   const origin = new URL(server.url).origin
 
   async function scenario(stage, firstPage, run, providers = PROVIDERS) {

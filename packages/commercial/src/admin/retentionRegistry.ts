@@ -220,6 +220,8 @@ export const DURABLE_TABLES: readonly string[] = [
   "studio_charges",
   // OCV5-1378 media studio workflow graph & live director turns: project/user-owned (FK cascade on
   // studio_projects(id) / users(id)), deleted with the project or user.
+  // Immutable edits and operation acknowledgements share the project's cascade lifetime.
+  "studio_cut_revisions",
   "studio_director_turns",
   "studio_lines",
   // OCV5-591 M1 (0329): the curated music catalog is site data kept as licence evidence (rows are
@@ -227,6 +229,7 @@ export const DURABLE_TABLES: readonly string[] = [
   "studio_music_catalog",
   "studio_projects",
   "studio_quota",
+  "studio_run_receipts",
   "studio_shots",
   "studio_step_results",
   "studio_takes",

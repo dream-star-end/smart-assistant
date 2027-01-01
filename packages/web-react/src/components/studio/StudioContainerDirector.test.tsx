@@ -21,6 +21,7 @@ import type { WorkflowNode } from '../../lib/studio/workflowTypes'
 import type { PublicModel } from '../../lib/types'
 import {
   StudioContainerDirector,
+  createStudioAttachmentDraft,
   type StudioContainerDirectorProps,
 } from './StudioContainerDirector'
 
@@ -320,6 +321,27 @@ describe('containerContext pure functions', () => {
     expect(prefix.length).toBeLessThanOrEqual(2200)
   })
 
+  test('a new session inherits the cut, constraints and voice without embedding full dialogue', () => {
+    const project = makeProject({
+      brief: '30 秒冬日红狐纪录片，结尾出片名',
+      settings: {
+        filmPlan: { id: 'plan-a', version: 1, genre: 'documentary', strictDuration: true,
+          titlePlacement: 'end', titleDurationSec: 3, locks: ['duration', 'ending'],
+          shots: [{ dialogue: 'private transcript' }] },
+        narration: { voiceId: 'v1', emotion: '沉稳' },
+        workflowTimeline: { editedBy: 'user' },
+      },
+    })
+    const prefix = buildStudioCanvasContextPrefix({ project, nodes: [], selectedNodes: [] })
+    expect(prefix).toContain('"titlePlacement":"end"')
+    expect(prefix).toContain('"targetSec":30')
+    expect(prefix).toContain('"timelineBy":"user"')
+    expect(prefix).toContain('沉稳')
+    expect(prefix).toContain(`oc-studio inspect ${project.id} --json`)
+    expect(prefix).not.toContain('private transcript')
+    expect(prefix.length).toBeLessThanOrEqual(2200)
+  })
+
   test('director context carries only a current caption proof status, not notes or transcript data', () => {
     const project = makeProject()
     const proof = { status: 'checked', listening: 'private audio', highlights: [{ index: 0, note: 'private note' }] }
@@ -373,6 +395,36 @@ describe('StudioContainerDirector component', () => {
     expect(sendArg.displayText).toBe('把开场改成金色逆光')
     expect(sendArg.text).toContain('[媒体工坊画布实时对话上下文]')
     expect(sendArg.text).toContain('把开场改成金色逆光')
+  })
+
+  test('a failed send keeps text and temporary references across drawer remount and session switch', async () => {
+    const key = 'studio:test:owner:project:session'
+    const draftRef = { current: '', key, restored: false }
+    const attachmentDraft = createStudioAttachmentDraft(key + ':attachments')
+    const sendMessage = vi.fn(async () => false)
+    const props = makeFixture({ containerChat: { sendMessage }, props: { draftRef, attachmentDraft } })
+    attachmentDraft.update(() => [{ key: 'a', filename: '风景.mp4', kind: 'video', uploading: false,
+      media: { kind: 'video', localSrc: 'blob:temporary' } as MediaRef }])
+    const { unmount } = render(<StudioContainerDirector {...props} />)
+    const input = screen.getByRole('textbox', { name: '对话输入框' })
+    fireEvent.change(input, { target: { value: '只改第 2 镜' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+    unmount()
+    expect(sessionStorage.getItem(key)).toBe('只改第 2 镜')
+    expect(sessionStorage.getItem(key + ':attachments')).toBe('1')
+    const other = render(<StudioContainerDirector {...makeFixture()} />)
+    expect(screen.getByRole('textbox', { name: '对话输入框' })).toHaveValue('')
+    expect(screen.queryByText('风景.mp4')).toBeNull()
+    other.unmount()
+    render(<StudioContainerDirector {...props} />)
+    expect(screen.getByRole('textbox', { name: '对话输入框' })).toHaveValue('只改第 2 镜')
+    expect(screen.getByText('风景.mp4')).toBeVisible()
+    sendMessage.mockResolvedValueOnce(true)
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '对话输入框' }), { key: 'Enter' })
+    await waitFor(() => expect(screen.queryByText('风景.mp4')).toBeNull())
+    expect(sessionStorage.getItem(key)).toBeNull()
+    expect(sessionStorage.getItem(key + ':attachments')).toBeNull()
   })
 
   test('supports agent switching, model switching, swarm toggle, master fallback, open-in-chat, and new session', async () => {

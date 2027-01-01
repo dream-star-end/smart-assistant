@@ -70,6 +70,8 @@ export async function runStudioGc(deps: {
         AND NOT EXISTS (SELECT 1 FROM studio_shots s WHERE s.active_take_id=t.id)
         AND NOT EXISTS (SELECT 1 FROM studio_lines l WHERE l.active_take_id=t.id)
         AND NOT EXISTS (SELECT 1 FROM studio_workflow_nodes n WHERE n.active_take_id=t.id)
+        AND NOT EXISTS (SELECT 1 FROM studio_cut_revisions r
+                         WHERE r.project_id=t.project_id AND r.take_ids @> ARRAY[t.id])
         AND NOT (t.owner_kind = 'music' AND p.settings->>'musicTakeId' = t.id::text)
         AND NOT EXISTS (SELECT 1 FROM studio_assets a
                          WHERE a.project_id=t.project_id AND a.blob_sha=t.blob_sha)

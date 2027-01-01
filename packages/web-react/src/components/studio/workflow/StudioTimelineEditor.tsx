@@ -2,7 +2,7 @@
 // live clip/final preview monitor, video clip reorder/trim/transition/add-remove,
 // voice/music/sfx audio mixer (0~200% gain, mute, voice ducking), and export controls.
 
-import { useConfirm } from "../../ui/ConfirmDialog";
+import { studioAudioSchedule, studioClipGainDb, studioTiming, studioTrackStart } from "@openclaude/protocol/mediaGeneration";
 import {
   AlertCircle,
   ArrowLeft,
@@ -27,8 +27,8 @@ import {
   X,
 } from "lucide-react";
 import {
-  type KeyboardEvent as ReactKeyboardEvent,
   type MutableRefObject,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   memo,
   useCallback,
@@ -49,6 +49,7 @@ import type {
   WorkflowTimeline,
 } from "../../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../../lib/types";
+import { useConfirm } from "../../ui/ConfirmDialog";
 import { MediaThumb } from "../MediaThumb";
 
 const TL_ICON_BTN =
@@ -72,6 +73,8 @@ export interface StudioTimelineEditorProps {
   edges: readonly WorkflowEdge[];
   timeline: WorkflowTimeline;
   preferredComposeId?: string;
+  revisionsEnabled?: boolean;
+  onRestoreRevision?: (revisionId: string) => Promise<WorkflowTimeline>;
   onSaveTimeline: (timeline: WorkflowTimeline) => unknown;
   onExportCompose: (
     composeNodeId?: string,
@@ -107,8 +110,7 @@ function resolveTakeForNode(
   takes: readonly StudioTake[],
 ): StudioTake | null {
   if (node.activeTakeId) {
-    const found = takes.find((t) => t.id === node.activeTakeId);
-    if (found) return found;
+    return takes.find(t => t.id === node.activeTakeId && t.status === "succeeded" && t.blobSha) ?? null;
   }
   const byOwner = takes
     .filter((t) => t.ownerId === node.id && t.status === "succeeded" && t.blobSha)
@@ -150,11 +152,12 @@ function audioKindOfNode(node: WorkflowNode): "voice" | "music" | "sfx" | null {
 }
 
 function buildClipFromNode(node: WorkflowNode, take: StudioTake | null): TimelineClip {
+  const measured = take?.durationMs || Number(node.outputData?.durationMs);
   const durationSec = round2(
     Math.max(
-      1,
-      take?.durationMs
-        ? take.durationMs / 1000
+      0.5,
+      measured > 0
+        ? measured / 1000
         : typeof node.config.durationSec === "number" && Number.isFinite(node.config.durationSec)
           ? node.config.durationSec
           : 5,
@@ -167,7 +170,7 @@ function buildClipFromNode(node: WorkflowNode, take: StudioTake | null): Timelin
   return {
     id: `clip-${node.id}`,
     nodeId: node.id,
-    ...(take ? { takeId: take.id } : {}),
+    takeId: take?.id ?? node.activeTakeId ?? undefined,
     ...(blobSha ? { blobSha } : {}),
     label: node.label,
     inSec: 0,
@@ -183,32 +186,50 @@ function buildAudioTrackFromNode(
   kind: "voice" | "music" | "sfx",
   take: StudioTake | null,
 ): TimelineAudioTrack {
+  const measured = take?.durationMs || Number(node.outputData?.durationMs);
   const durationSec = round2(
     Math.max(
-      1,
-      take?.durationMs
-        ? take.durationMs / 1000
+      0.5,
+      measured > 0
+        ? measured / 1000
         : typeof node.config.seconds === "number" && Number.isFinite(node.config.seconds)
           ? node.config.seconds
           : kind === "music"
             ? 15
-            : 5,
+            : 4,
     ),
   );
   return {
     id: `audio-${node.id}`,
     kind,
     nodeId: node.id,
-    ...(take ? { takeId: take.id } : {}),
+    takeId: take?.id ?? node.activeTakeId ?? undefined,
     label: node.label,
     startSec: 0,
     durationSec,
-    gain: kind === "music" ? 0.7 : 1,
+    gain: kind === "music" ? 10 ** (-8 / 20) : 1,
     ducking: kind === "music",
     muted: false,
-    fadeInSec: kind === "music" ? 0.5 : 0,
-    fadeOutSec: kind === "music" ? 1 : 0,
+    fadeInSec: kind === "music" ? 0.8 : 0,
+    fadeOutSec: kind === "music" ? 1.5 : 0,
   };
+}
+
+function audioNodeSha(node?: WorkflowNode) {
+  const sha = node?.outputData?.blobSha ?? node?.config.blobSha;
+  return typeof sha === "string" ? sha : null;
+}
+
+function trackLength(track: TimelineAudioTrack) {
+  return Math.max(0, (track.outSec ?? track.durationSec) - (track.inSec ?? 0));
+}
+
+function trackEnvelope(track: TimelineAudioTrack, elapsed: number, total: number) {
+  const len = Math.min(trackLength(track), total - track.startSec);
+  if (elapsed < 0 || elapsed >= len) return 0;
+  const fadeIn = track.fadeInSec ?? 0;
+  const fadeOut = track.fadeOutSec ?? 0;
+  return Math.min(1, fadeIn ? elapsed / fadeIn : 1, fadeOut ? (len - elapsed) / fadeOut : 1);
 }
 
 function syntheticClipTake(
@@ -256,7 +277,7 @@ const TrackAudioMonitor = memo(function TrackAudioMonitor(props: {
   // Explicit seek sync only (not fired on every rAF frame)
   useEffect(() => {
     const el = ref.current;
-    if (!el || !url) return;
+    if (!el || !url || seekSeq < 0) return;
     const offset = Math.max(0, playheadRef.current - startSec);
     if (Number.isFinite(offset) && Math.abs(el.currentTime - offset) > 0.15) {
       el.currentTime = offset;
@@ -283,6 +304,7 @@ const TrackAudioMonitor = memo(function TrackAudioMonitor(props: {
   }, [url, playing, muted, volume, startSec, playheadRef]);
 
   if (!url) return null;
+  // biome-ignore lint/a11y/useMediaCaption: Internal synchronized mixer channel, not an independently presented player.
   return <audio ref={ref} src={url} preload="metadata" />;
 });
 
@@ -295,6 +317,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     edges,
     timeline,
     preferredComposeId,
+    revisionsEnabled = true,
     onSaveTimeline,
     onExportCompose,
     onFocusNode,
@@ -314,7 +337,12 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   });
   const composeNode = nodes.find(n => n.kind === "compose_cut" && n.id === composeId);
   const differentCut = !!timeline.composeNodeId && timeline.composeNodeId !== composeId;
-  const needsOverwrite = differentCut && (timeline.clips.length > 0 || timeline.audioTracks.length > 0);
+  // The displayed branch owns its content. PATCH uses the project head, not
+  // that branch's older revision, as the optimistic concurrency token.
+  const sourceTimeline = differentCut
+    ? (composeId ? view.workflow?.branchTimelines?.[composeId] : undefined)
+    : timeline;
+  const needsOverwrite = differentCut && !timeline.revisionId && (timeline.clips.length > 0 || timeline.audioTracks.length > 0);
   const confirmOverwrite = () => confirm({
     title: "替换项目时间轴？",
     body: "项目已保存另一组成片的剪辑。这次保存会替换项目时间轴，但不会删除已生成的成片。",
@@ -341,7 +369,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
           videoList.push(src);
         }
         if (e.targetPort === "audio" && !wiredAudioIds.has(src.id)) {
-          const ak = audioKindOfNode(src) ?? "music";
+          const ak = audioKindOfNode(src) ?? "sfx";
           wiredAudioIds.add(src.id);
           audioList.push({ node: src, kind: ak });
         }
@@ -380,33 +408,71 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     };
   }, [composeNode, edges, nodeById, nodes, view.takes]);
 
-  const buildInitialTimeline = useCallback((): WorkflowTimeline => {
-    const clips =
-      !differentCut && timeline.clips.length > 0
-        ? timeline.clips
-        : initialVideos.map((n) => buildClipFromNode(n, resolveTakeForNode(n, view.takes)));
-    const audioTracks =
-      !differentCut && timeline.audioTracks.length > 0
-        ? timeline.audioTracks
-        : initialAudio.map(({ node, kind }) =>
-            buildAudioTrackFromNode(node, kind, resolveTakeForNode(node, view.takes)),
-          );
+  const buildInitialTimeline = useCallback((restoredCut?: WorkflowTimeline): WorkflowTimeline => {
+    const saved = restoredCut ?? sourceTimeline;
+    const config = composeNode?.config ?? {};
+    const hasClips = saved && (saved.clips.length > 0 || saved.clipMode === "manual");
+    const hasAudio = saved && (saved.audioTracks.length > 0 || saved.audioMode === "manual");
+    const rawClips = hasClips
+      ? saved.clips
+      : initialVideos.map(n => buildClipFromNode(n, resolveTakeForNode(n, view.takes)));
+    // Materialize effective (including legacy) seams once, not the trimmed source
+    // times. The clock applies relay trims exactly once, even on repeated saves.
+    const clock = studioTiming(rawClips, config, nodes, edges, hasClips ? saved.clipMode ?? "legacy" : "auto");
+    const clips = rawClips.map((c, i) => ({
+      ...c,
+      transition: (!i && c.transition) || (clock.spans[i]!.seam === "fade" && c.transition === "dissolve"
+        ? c.transition : clock.spans[i]!.seam),
+    }));
+    const tracks = hasAudio ? saved.audioTracks : initialAudio.map(({ node, kind }) => {
+      const track = buildAudioTrackFromNode(node, kind, resolveTakeForNode(node, view.takes));
+      if (config.ducking === false) track.ducking = false;
+      return track;
+    });
+    const schedule = studioAudioSchedule(clock.spans.map((span, i) => ({
+      clipId: clips[i]!.id, startSec: span.startSec, nodeId: clips[i]!.nodeId,
+    })), tracks, nodeById);
+    const audioTracks = hasAudio ? tracks : tracks.map((t, i) => ({ ...t, ...schedule[i] }));
+    const explicit = saved?.exportMode === "timeline";
+    const res = explicit ? saved.resolution : config.resolution ?? saved?.resolution;
+    const subs = explicit ? saved.subtitles : config.subtitles ?? saved?.subtitles;
     return {
+      revisionId: restoredCut?.revisionId ?? timeline.revisionId,
       clips,
       audioTracks,
+      clipMode: hasClips || clips.length > 0 ? "manual" : "auto",
+      audioMode: hasAudio ? "manual" : "auto",
+      keepVideoAudio: saved?.keepVideoAudio ?? (config.keepVideoAudio === true),
+      clipAudioGainDb: studioClipGainDb(saved?.clipAudioGainDb ?? config.clipAudioGainDb),
       ...(composeId ? { composeNodeId: composeId } : {}),
-      resolution: timeline.resolution ?? "1080p",
-      subtitles: timeline.subtitles ?? "burn",
+      resolution: res === "720p" || res === "vertical" ? res : "1080p",
+      subtitles: subs === "none" || subs === "srt" ? subs : "burn",
+      exportMode: "timeline",
     };
-  }, [initialAudio, initialVideos, composeId, differentCut, timeline, view.takes]);
+  }, [initialAudio, initialVideos, composeId, composeNode, nodes, edges, nodeById, sourceTimeline, timeline.revisionId, view.takes]);
 
-  const [draft, setDraft] = useState<WorkflowTimeline>(buildInitialTimeline);
+  const [draft, setDraft] = useState<WorkflowTimeline>(() => buildInitialTimeline());
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const acknowledged = useRef<{ previous?: string } | null>(null);
+  const requestSeq = useRef(0);
+  const draftGeneration = useRef(0);
+  const writesEnabled = useRef(revisionsEnabled);
+  useEffect(() => { writesEnabled.current = revisionsEnabled; }, [revisionsEnabled]);
+  const owner = `${auth.snapshot().epoch}:${view.project.id}`;
+  const activeOwner = useRef(owner);
+  useEffect(() => {
+    activeOwner.current = owner;
+    return () => { requestSeq.current++; };
+  }, [owner]);
+  const revisions = (view.workflow?.cutHistory ?? []).filter(item =>
+    item.revisionId !== sourceTimeline?.revisionId && item.composeNodeId === composeId);
+
 
   // Notify parent when dirty state changes (reset on unmount)
   useEffect(() => {
@@ -418,13 +484,24 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     };
   }, [onDirtyChange]);
 
-  // Sync external timeline updates when user has no unsaved edits
-  const externalKey = useMemo(() => JSON.stringify(timeline), [timeline]);
+  // Only new project data may rehydrate the draft. Completing a save/export
+  // alone does not make the old parent snapshot authoritative again.
+  const lastHydrated = useRef(buildInitialTimeline);
   useEffect(() => {
-    if (!dirty) {
-      setDraft(buildInitialTimeline());
-    }
-  }, [externalKey, dirty, buildInitialTimeline]);
+    if (dirty || restoring || saving || exporting || lastHydrated.current === buildInitialTimeline) return;
+    // The mutation response can precede the next project snapshot.
+    if (acknowledged.current && timeline.revisionId === acknowledged.current.previous) return;
+    acknowledged.current = null;
+    lastHydrated.current = buildInitialTimeline;
+    setDraft(buildInitialTimeline());
+  }, [timeline.revisionId, dirty, restoring, saving, exporting, buildInitialTimeline]);
+
+  const acceptSave = (result: unknown) => {
+    const saved = result as WorkflowTimeline | undefined;
+    if (!saved?.revisionId || saved.composeNodeId !== composeId) return;
+    acknowledged.current = saved.revisionId === timeline.revisionId ? null : { previous: timeline.revisionId };
+    setDraft(prev => ({ ...prev, revisionId: saved.revisionId }));
+  };
 
   const [selectedClipId, setSelectedClipId] = useState<string | null>(
     () => draft.clips[0]?.id ?? null,
@@ -454,21 +531,35 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     return finals[0] ?? null;
   }, [composeNode, nodes, view.takes]);
 
-  // Compute clip timeline spans and total duration
-  const clipSpans = useMemo(() => {
-    let cursor = 0;
-    return draft.clips.map((clip) => {
-      const len = Math.max(0.2, round2(clip.outSec - clip.inSec));
-      const span = { clip, startSec: round2(cursor), endSec: round2(cursor + len), len };
-      cursor += len;
-      return span;
-    });
-  }, [draft.clips]);
-
-  const totalDurationSec = useMemo(
-    () => round2(clipSpans.reduce((sum, s) => sum + s.len, 0)),
-    [clipSpans],
+  const clock = useMemo(
+    () => studioTiming(draft.clips, composeNode?.config ?? {}, nodes, edges, "manual"),
+    [draft.clips, composeNode, nodes, edges],
   );
+  const clipSpans = useMemo(
+    () => clock.spans.map((s, i) => ({ ...s, clip: draft.clips[i]! })),
+    [clock, draft.clips],
+  );
+  const totalDurationSec = clock.expectedSec;
+  const [renderedDuration, setRenderedDuration] = useState<{ sha: string; seconds: number }>();
+  const monitorDuration = previewMode === "final" && finalTake?.blobSha
+    ? renderedDuration?.sha === finalTake.blobSha
+      ? renderedDuration.seconds
+      : (finalTake.durationMs ?? 0) / 1000 || totalDurationSec
+    : totalDurationSec;
+  const keepSource = previewMode === "final" || draft.keepVideoAudio;
+  const sourceDb = studioClipGainDb(draft.clipAudioGainDb ?? composeNode?.config.clipAudioGainDb);
+  const sourceGain = previewMode === "final" ? 1 : 10 ** (sourceDb / 20);
+  const starts = useMemo(() => new Map(clipSpans.map(s => [s.clip.id, s.startSec])), [clipSpans]);
+  const audioTracks = useMemo(() => draft.audioTracks.map(t => ({
+    ...t, startSec: studioTrackStart(t, starts),
+  })), [draft.audioTracks, starts]);
+  const snapshot = (): WorkflowTimeline => ({
+    ...draft,
+    // Never turn an untouched, unconnected lane into an explicit deletion.
+    audioMode: audioTracks.length || draft.audioMode === "manual" ? "manual" : "auto",
+    clipMode: draft.clips.length || draft.clipMode === "manual" ? "manual" : "auto",
+    audioTracks,
+  });
 
   // Ensure selectedClipId stays valid
   useEffect(() => {
@@ -524,18 +615,19 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   const activeVideoSha =
     previewMode === "final" && finalTake?.blobSha
       ? finalTake.blobSha
-      : activeSpan?.clip.blobSha ??
-        activeClipTake?.blobSha ??
+      : activeClipTake?.blobSha ??
+        activeSpan?.clip.blobSha ??
         null;
   const activeVideoUrl = useBlobUrl(auth, activeVideoSha);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const seekTo = useCallback(
     (nextSec: number) => {
-      const clamped = round2(Math.max(0, Math.min(totalDurationSec, nextSec)));
+      const clamped = round2(Math.max(0, Math.min(monitorDuration, nextSec)));
       playheadRef.current = clamped;
       setPlayheadSec(clamped);
       setSeekSeq((s) => s + 1);
+      if (previewMode === "final") return;
       const hit =
         clipSpansRef.current.find((s) => clamped >= s.startSec && clamped < s.endSec) ??
         clipSpansRef.current[clipSpansRef.current.length - 1];
@@ -544,7 +636,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
         setActivePlayClipId(hit.clip.id);
       }
     },
-    [totalDurationSec],
+    [monitorDuration, previewMode],
   );
 
   // Playback timer for sequential clip preview (throttled ~100ms UI sync; zero 60fps re-renders)
@@ -602,9 +694,11 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   useEffect(() => {
     const el = videoRef.current;
     if (seekSeq < 0 || !el || !activeVideoUrl || activeIsImageClip) return;
-    if (previewMode === "clips" && activeSpanRef.current) {
+    if (previewMode === "final") {
+      if (Math.abs(el.currentTime - playheadRef.current) > 0.01) el.currentTime = playheadRef.current;
+    } else if (activeSpanRef.current) {
       const span = activeSpanRef.current;
-      const targetTime = span.clip.inSec + Math.max(0, playheadRef.current - span.startSec);
+      const targetTime = span.inSec + Math.max(0, playheadRef.current - span.startSec);
       if (Number.isFinite(targetTime) && Math.abs(el.currentTime - targetTime) > 0.15) {
         el.currentTime = Math.max(0, targetTime);
       }
@@ -615,10 +709,11 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !activeVideoUrl || activeIsImageClip) return;
-    el.muted = mutedAll;
+    el.muted = mutedAll || !keepSource;
+    el.volume = sourceGain;
     if (previewMode === "clips" && activeSpanRef.current && activeSpanRef.current.clip.id === activeSpanId) {
       const span = activeSpanRef.current;
-      const targetTime = span.clip.inSec + Math.max(0, playheadRef.current - span.startSec);
+      const targetTime = span.inSec + Math.max(0, playheadRef.current - span.startSec);
       if (Number.isFinite(targetTime) && Math.abs(el.currentTime - targetTime) > 0.35) {
         el.currentTime = Math.max(0, targetTime);
       }
@@ -628,9 +723,11 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     } else if (!el.paused) {
       el.pause();
     }
-  }, [activeVideoUrl, activeSpanId, activeIsImageClip, mutedAll, playing, previewMode]);
+  }, [activeVideoUrl, activeSpanId, activeIsImageClip, mutedAll, keepSource, sourceGain, playing, previewMode]);
 
   const updateDraft = useCallback((updater: (prev: WorkflowTimeline) => WorkflowTimeline) => {
+    if (!writesEnabled.current) return;
+    draftGeneration.current++;
     setDraft((prev) => updater(prev));
     setDirty(true);
     setSavedFeedback(false);
@@ -667,8 +764,8 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
         if (c.id !== clipId) return c;
         const merged = { ...c, ...patch };
         const duration = Math.max(0.5, merged.durationSec);
-        const inSec = round2(Math.max(0, Math.min(duration - 0.2, merged.inSec)));
-        const outSec = round2(Math.max(inSec + 0.2, Math.min(duration, merged.outSec)));
+        const inSec = round2(Math.max(0, Math.min(duration - 0.5, merged.inSec)));
+        const outSec = round2(Math.max(inSec + 0.5, Math.min(duration, merged.outSec)));
         return { ...merged, inSec, outSec };
       }),
     }));
@@ -677,8 +774,19 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   const removeClip = (clipId: string) => {
     updateDraft((prev) => ({
       ...prev,
+      clipMode: "manual",
       clips: prev.clips.filter((c) => c.id !== clipId),
     }));
+  };
+
+  const duplicateClip = (clip: TimelineClip) => {
+    const copy = { ...clip, id: `clip-${crypto.randomUUID()}` };
+    updateDraft(prev => {
+      const clips = prev.clips.slice();
+      clips.splice(selectedClipIndex + 1, 0, copy);
+      return { ...prev, clips };
+    });
+    setSelectedClipId(copy.id);
   };
 
   const addVideoNodeClip = (node: WorkflowNode) => {
@@ -690,20 +798,30 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   const updateAudioTrack = (trackId: string, patch: Partial<TimelineAudioTrack>) => {
     updateDraft((prev) => ({
       ...prev,
-      audioTracks: prev.audioTracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t)),
+      audioMode: "manual",
+      audioTracks: audioTracks.map(t => {
+        if (t.id !== trackId) return t;
+        const clipStart = t.clipId ? starts.get(t.clipId) : undefined;
+        if (patch.startSec !== undefined && clipStart !== undefined) {
+          return { ...t, ...patch, clipOffsetSec: round2(patch.startSec - clipStart) };
+        }
+        return { ...t, ...patch };
+      }),
     }));
   };
 
   const removeAudioTrack = (trackId: string) => {
     updateDraft((prev) => ({
       ...prev,
-      audioTracks: prev.audioTracks.filter((t) => t.id !== trackId),
+      audioMode: "manual",
+      audioTracks: audioTracks.filter((t) => t.id !== trackId),
     }));
   };
 
   const addAudioNodeTrack = (node: WorkflowNode, kind: "voice" | "music" | "sfx") => {
     const track = buildAudioTrackFromNode(node, kind, resolveTakeForNode(node, view.takes));
-    updateDraft((prev) => ({ ...prev, audioTracks: [...prev.audioTracks, track] }));
+    track.startSec = round2(playheadRef.current);
+    updateDraft((prev) => ({ ...prev, audioMode: "manual", audioTracks: [...audioTracks, track] }));
   };
 
   const unaddedVisualNodes = useMemo(() => {
@@ -718,14 +836,14 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
   const hasActiveVoiceAtPlayhead = useMemo(
     () =>
-      draft.audioTracks.some(
+      audioTracks.some(
         (t) =>
           t.kind === "voice" &&
-          !t.muted &&
+          !t.muted && t.gain > 0.01 &&
           playheadSec >= t.startSec &&
-          playheadSec < t.startSec + t.durationSec,
+          playheadSec < t.startSec + trackLength(t),
       ),
-    [draft.audioTracks, playheadSec],
+    [audioTracks, playheadSec],
   );
 
   const reportError = useCallback(
@@ -739,40 +857,95 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     [onError],
   );
 
+  const restoreRevision = async (revisionId: string) => {
+    const revision = revisions.find(item => item.revisionId === revisionId);
+    if (!revisionsEnabled || !revision || !props.onRestoreRevision || restoring || saving || exporting) return;
+    const generation = draftGeneration.current;
+    const seq = ++requestSeq.current;
+    const accepted = await confirm({
+      title: "恢复这版剪辑？",
+      body: `${dirty ? "未保存的剪辑将丢失。" : ""}恢复「${revision.label}」会另存为新版本，不会删除已有成片或自动重新生成。`,
+      confirmText: "恢复剪辑",
+      danger: dirty,
+    });
+    if (!accepted || seq !== requestSeq.current || !writesEnabled.current ||
+        generation !== draftGeneration.current) return;
+    setRestoring(true);
+    setPlaying(false);
+    try {
+      const next = await props.onRestoreRevision(revisionId);
+      if (seq !== requestSeq.current) return;
+      if (generation !== draftGeneration.current) {
+        acceptSave(next);
+        return;
+      }
+      acknowledged.current = { previous: timeline.revisionId };
+      setDraft(buildInitialTimeline(next));
+      setPreviewMode("clips");
+      setSelectedClipId(next.clips[0]?.id ?? null);
+      playheadRef.current = 0;
+      setPlayheadSec(0);
+      setSeekSeq(s => s + 1);
+      setDirty(false);
+      setConfirmLeave(false);
+      setSavedFeedback(true);
+      setErrorMsg(null);
+    } catch (err) {
+      if (seq === requestSeq.current) reportError(err);
+    } finally {
+      if (seq === requestSeq.current) setRestoring(false);
+    }
+  };
+
   const handleSave = async (): Promise<boolean> => {
-    if (saving) return false;
+    if (!revisionsEnabled || saving || restoring || exporting) return false;
+    const generation = draftGeneration.current;
+    const seq = ++requestSeq.current;
     if (needsOverwrite && !(await confirmOverwrite())) return false;
+    if (seq !== requestSeq.current || activeOwner.current !== owner || !writesEnabled.current ||
+        generation !== draftGeneration.current) return false;
     setSaving(true);
     setErrorMsg(null);
     try {
-      await onSaveTimeline(draft);
+      const result = await onSaveTimeline(snapshot());
+      if (seq !== requestSeq.current) return false;
+      acceptSave(result);
+      if (generation !== draftGeneration.current) return false;
       setDirty(false);
       setSavedFeedback(true);
       setConfirmLeave(false);
       return true;
     } catch (err) {
-      reportError(err);
+      if (seq === requestSeq.current) reportError(err);
       return false;
     } finally {
-      setSaving(false);
+      if (seq === requestSeq.current) setSaving(false);
     }
   };
 
   const handleExport = async () => {
-    if (exporting) return;
+    if (!revisionsEnabled || exporting || saving || restoring) return;
+    const generation = draftGeneration.current;
+    const seq = ++requestSeq.current;
     if (needsOverwrite && !(await confirmOverwrite())) return;
+    if (seq !== requestSeq.current || activeOwner.current !== owner || !writesEnabled.current ||
+        generation !== draftGeneration.current) return;
     setExporting(true);
     setErrorMsg(null);
     try {
       // Pass draft directly to onExportCompose so parent performs a single PATCH + compose run
-      await onExportCompose(composeNode?.id, draft);
+      const result = await onExportCompose(composeNode?.id, snapshot());
+      if (seq !== requestSeq.current) return;
+      acceptSave(result);
+      // A late export acknowledges the submitted edit, never a subsequent one.
+      if (generation !== draftGeneration.current) return;
       setDirty(false);
       setSavedFeedback(true);
       setConfirmLeave(false);
     } catch (err) {
-      reportError(err);
+      if (seq === requestSeq.current) reportError(err);
     } finally {
-      setExporting(false);
+      if (seq === requestSeq.current) setExporting(false);
     }
   };
 
@@ -787,15 +960,15 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
   const scrubFromClientX = (clientX: number) => {
     const el = scrubberRef.current;
-    if (!el || totalDurationSec <= 0) return;
+    if (!el || monitorDuration <= 0) return;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    seekTo(ratio * totalDurationSec);
+    seekTo(ratio * monitorDuration);
   };
 
   const handleScrubPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (totalDurationSec <= 0) return;
+    if (monitorDuration <= 0) return;
     e.preventDefault();
     scrubbingRef.current = true;
     try {
@@ -803,7 +976,6 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     } catch {
       // jsdom does not implement pointer capture
     }
-    setPreviewMode("clips");
     scrubFromClientX(e.clientX);
   };
 
@@ -823,7 +995,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   };
 
   const handleScrubKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (totalDurationSec <= 0) return;
+    if (monitorDuration <= 0) return;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       seekTo(playheadRef.current - 0.5);
@@ -835,13 +1007,15 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
       seekTo(0);
     } else if (e.key === "End") {
       e.preventDefault();
-      seekTo(totalDurationSec);
+      seekTo(monitorDuration);
     }
   };
 
   const playheadPct =
-    totalDurationSec > 0 ? Math.max(0, Math.min(100, (playheadSec / totalDurationSec) * 100)) : 0;
+    monitorDuration > 0 ? Math.max(0, Math.min(100, (playheadSec / monitorDuration) * 100)) : 0;
 
+  const overCount = draft.clips.length > 40 || audioTracks.length > 60;
+  const overDuration = clock.spans.some(s => s.len > 60) || clock.spans.reduce((sum, s) => sum + s.len, 0) > 600;
   const isComposing =
     exporting || composeNode?.status === "running" || composeNode?.status === "queued";
 
@@ -899,7 +1073,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                   : "text-muted hover:text-fg"
               }`}
             >
-              逐段预览
+              素材预览
             </button>
             <button
               type="button"
@@ -920,6 +1094,11 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
           </div>
         </div>
 
+        {!revisionsEnabled && (
+          <output className="px-3.5 py-1 text-meta text-muted">
+            {dirty ? "精剪暂时只读。未保存的修改仍在本页，请勿刷新。" : "精剪暂时只读，已有成片仍可查看和下载。"}
+          </output>
+        )}
         {/* Unsaved Leave Confirmation / Inline Error Banner */}
         {confirmLeave && onBackToCanvas && (
           <div
@@ -931,7 +1110,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={saving}
+                disabled={!revisionsEnabled || saving}
                 onClick={async () => {
                   const ok = await handleSave();
                   if (ok) onBackToCanvas();
@@ -986,7 +1165,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
         <div className="flex-1 min-h-0 grid place-items-center px-4 py-2.5">
           <div
             className="relative grid place-items-center w-[min(100%,560px)] max-h-full aspect-video rounded-lg overflow-hidden border border-border-strong bg-sidebar shadow-soft data-[vertical=true]:w-auto data-[vertical=true]:h-full data-[vertical=true]:aspect-[9/16]"
-            data-vertical={draft.resolution === "vertical" ? "true" : "false"}
+            data-vertical={draft.resolution === "vertical" || view.project.aspect === "9:16" ? "true" : "false"}
           >
             {activeVideoUrl ? (
               activeIsImageClip ? (
@@ -1001,7 +1180,18 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                   key={previewMode === "final" ? "final" : (activeSpan?.clip.id ?? "empty")}
                   src={activeVideoUrl}
                   playsInline
-                  muted={mutedAll}
+                  muted={mutedAll || !keepSource}
+                  onLoadedMetadata={e => {
+                    const el = e.currentTarget;
+                    if (previewMode === "final" && finalTake?.blobSha && Number.isFinite(el.duration)) {
+                      setRenderedDuration({ sha: finalTake.blobSha, seconds: el.duration });
+                    }
+                  }}
+                  onTimeUpdate={e => {
+                    if (previewMode !== "final" || scrubbingRef.current) return;
+                    playheadRef.current = e.currentTarget.currentTime;
+                    setPlayheadSec(playheadRef.current);
+                  }}
                   className="h-full w-full object-contain"
                   onEnded={() => {
                     if (previewMode === "final") setPlaying(false);
@@ -1019,10 +1209,13 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               </div>
             )}
 
+            {previewMode === "final" && (dirty || composeNode?.stale) && (
+              <span className="absolute left-2 top-2 rounded-md bg-surface px-2 py-1 text-caption text-muted">上次成片 · 未包含本次修改</span>
+            )}
             {activeSpan && previewMode === "clips" && (
               <div className="absolute left-2.5 bottom-2.5 px-[9px] py-[3px] rounded-sm bg-surface/88 border border-border text-fg text-caption font-mono backdrop-blur-sm">
-                {activeSpan.clip.label} · {activeSpan.clip.inSec.toFixed(1)}s ~{" "}
-                {activeSpan.clip.outSec.toFixed(1)}s
+                {activeSpan.clip.label} · {activeSpan.inSec.toFixed(2)}s ~{" "}
+                {activeSpan.outSec.toFixed(2)}s · 转场与混音以成片为准
               </div>
             )}
           </div>
@@ -1030,26 +1223,25 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
         {/* Hidden synced audio monitors for clip preview mode */}
         {previewMode === "clips" &&
-          draft.audioTracks.map((track) => {
+          audioTracks.map((track) => {
+            const source = track.nodeId ? nodeById.get(track.nodeId) : undefined;
             const take = track.takeId
-              ? view.takes.find((t) => t.id === track.takeId)
-              : track.nodeId
-                ? view.takes.find((t) => t.ownerId === track.nodeId && t.blobSha)
-                : null;
+              ? view.takes.find(t => t.id === track.takeId && t.status === "succeeded")
+              : source ? resolveTakeForNode(source, view.takes) : null;
             const inRange =
               playheadSec >= track.startSec &&
-              playheadSec < track.startSec + track.durationSec;
+              playheadSec < track.startSec + trackLength(track);
             const duckFactor =
-              track.ducking && track.kind !== "voice" && hasActiveVoiceAtPlayhead ? 0.35 : 1;
+              track.ducking && track.kind === "music" && composeNode?.config.ducking !== false && hasActiveVoiceAtPlayhead ? 0.25 : 1;
             return (
               <TrackAudioMonitor
                 key={track.id}
                 auth={auth}
-                blobSha={take?.blobSha}
+                blobSha={take?.blobSha ?? (!track.takeId || source?.activeTakeId === track.takeId ? audioNodeSha(source) : null)}
                 playing={playing && inRange}
-                muted={mutedAll || Boolean(track.muted)}
-                volume={track.gain * duckFactor}
-                startSec={track.startSec}
+                muted={mutedAll || Boolean(track.muted) || track.gain <= 0.01}
+                volume={track.gain * duckFactor * trackEnvelope(track, playheadSec - track.startSec, totalDurationSec)}
+                startSec={track.startSec - (track.inSec ?? 0)}
                 seekSeq={seekSeq}
                 playheadRef={playheadRef}
               />
@@ -1058,7 +1250,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
         {/* Interactive Scrubber + Transport Bar */}
         <div className="flex flex-col border-t border-border bg-surface">
-          {totalDurationSec > 0 && (
+          {monitorDuration > 0 && (
             <div className="px-3.5 pt-2 pb-0.5">
               <div
                 ref={scrubberRef}
@@ -1066,9 +1258,9 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 tabIndex={0}
                 aria-label="时间轴播放进度"
                 aria-valuemin={0}
-                aria-valuemax={totalDurationSec}
+                aria-valuemax={monitorDuration}
                 aria-valuenow={round2(playheadSec)}
-                aria-valuetext={`${formatTimecode(playheadSec)} / ${formatTimecode(totalDurationSec)}`}
+                aria-valuetext={`${formatTimecode(playheadSec)} / ${formatTimecode(monitorDuration)}`}
                 onPointerDown={handleScrubPointerDown}
                 onPointerMove={handleScrubPointerMove}
                 onPointerUp={handleScrubPointerUp}
@@ -1080,12 +1272,12 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                     className="h-full bg-accent rounded-full"
                     style={{ width: `${playheadPct}%` }}
                   />
-                  {clipSpans.slice(1).map((s) => (
+                  {previewMode === "clips" && clipSpans.slice(1).map((s) => (
                     <span
                       key={s.clip.id}
                       aria-hidden="true"
                       className="absolute top-0 bottom-0 w-px bg-surface/90"
-                      style={{ left: `${(s.startSec / totalDurationSec) * 100}%` }}
+                      style={{ left: `${(s.startSec / monitorDuration) * 100}%` }}
                     />
                   ))}
                 </div>
@@ -1148,7 +1340,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
           <span className="font-mono text-meta text-fg">
             {formatTimecode(playheadSec)}{" "}
-            <span className="text-faint">/ {formatTimecode(totalDurationSec)}</span>
+            <span className="text-faint">/ {formatTimecode(monitorDuration)}</span>
           </span>
 
           <div className="text-meta text-muted">
@@ -1159,7 +1351,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
       </div>
 
       {/* Lower Multi-Track Editor */}
-      <div className="flex flex-col flex-[1_1_54%] min-h-[240px] overflow-y-auto bg-surface">
+      <div className="flex flex-col flex-[1_1_54%] min-h-[240px] overflow-y-auto bg-surface" inert={restoring || saving || exporting}>
         {/* Video Track Section */}
         <section className="flex flex-col gap-2 px-3.5 py-2.5 border-b border-border" aria-label="视频主轨">
           <div className="flex items-center justify-between gap-2">
@@ -1167,11 +1359,11 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               <Film size={14} className="text-accent" />
               <span>视频主轨</span>
               <span className="font-mono text-caption font-normal text-faint">
-                总计 {formatDuration(totalDurationSec)} ({totalDurationSec.toFixed(1)}s)
+                总计 {totalDurationSec.toFixed(2)}s
               </span>
             </div>
 
-            {unaddedVisualNodes.length > 0 && (
+            {revisionsEnabled && unaddedVisualNodes.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
                 <span className="text-caption text-faint">可加入：</span>
                 {unaddedVisualNodes.map((n) => (
@@ -1191,25 +1383,23 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
           {draft.clips.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border-strong bg-bg/50 px-4 py-5 text-center text-meta text-faint">
-              {unaddedVisualNodes.length > 0
+              {!revisionsEnabled ? "当前视频轨为空。" : unaddedVisualNodes.length > 0
                 ? "当前视频轨为空，可点击上方「可加入」按钮加入画布片段。"
                 : "当前视频轨为空，请先在画布中生成画面或视频节点后再加入时间轴。"}
             </div>
           ) : (
-            <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1" role="list" aria-label="视频片段列表">
+            <ul className="flex list-none items-stretch gap-1.5 overflow-x-auto pb-1" aria-label="视频片段列表">
               {clipSpans.map(({ clip, len }, idx) => {
                 const isSelected = clip.id === selectedClipId;
                 const srcNode = clip.nodeId ? nodeById.get(clip.nodeId) : null;
                 const take = syntheticClipTake(clip, view.takes, srcNode ? isImageNode(srcNode) : false);
                 return (
-                  <div
+                  <li
                     key={clip.id}
-                    role="listitem"
                     data-clip-id={clip.id}
                     data-selected={isSelected ? "true" : "false"}
-                    className="min-w-[142px] basis-0 rounded-lg border-[1.5px] border-border-strong bg-bg cursor-pointer overflow-hidden transition-[border-color,box-shadow] duration-150 hover:border-accent/50 data-[selected=true]:border-accent data-[selected=true]:shadow-[0_0_0_2px_var(--accent-soft)]"
+                    className="relative min-w-[142px] basis-0 rounded-lg border-[1.5px] border-border-strong bg-bg cursor-pointer overflow-hidden transition-[border-color,box-shadow] duration-150 hover:border-accent/50 data-[selected=true]:border-accent data-[selected=true]:shadow-[0_0_0_2px_var(--accent-soft)]"
                     style={{ flexGrow: Math.max(1, Math.round(len * 10)) }}
-                    onClick={() => selectClipAndSeek(clip.id)}
                   >
                     <div className="relative h-[66px] bg-sidebar overflow-hidden [&_.st-media-fill]:size-full [&_.st-media-fill]:object-cover">
                       {take ? (
@@ -1230,13 +1420,17 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                       <span className="truncate text-caption font-medium text-fg">
                         {idx + 1}. {clip.label}
                       </span>
-                      <div
-                        className="flex items-center gap-0.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
+                      <button
+                        type="button"
+                        className="absolute inset-0 rounded-lg focus-visible:outline-2 focus-visible:outline-accent"
+                        aria-label={`预览第 ${idx + 1} 段：${clip.label}`}
+                        aria-pressed={isSelected}
+                        onClick={() => selectClipAndSeek(clip.id)}
+                      />
+                      <div className="relative flex items-center gap-0.5">
                         <button
                           type="button"
-                          disabled={idx === 0}
+                          disabled={!revisionsEnabled || idx === 0}
                           onClick={() => moveClip(idx, -1)}
                           aria-label={`左移 ${clip.label}`}
                           title="左移"
@@ -1246,7 +1440,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                         </button>
                         <button
                           type="button"
-                          disabled={idx === draft.clips.length - 1}
+                          disabled={!revisionsEnabled || idx === draft.clips.length - 1}
                           onClick={() => moveClip(idx, 1)}
                           aria-label={`右移 ${clip.label}`}
                           title="右移"
@@ -1256,6 +1450,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                         </button>
                         <button
                           type="button"
+                          disabled={!revisionsEnabled}
                           onClick={() => removeClip(clip.id)}
                           aria-label={`移除 ${clip.label}`}
                           title="移除片段"
@@ -1265,10 +1460,10 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                         </button>
                       </div>
                     </div>
-                  </div>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
 
           {/* Selected Clip Trim & Transition Inspector */}
@@ -1281,6 +1476,10 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 <span className="truncate text-meta font-semibold text-fg">
                   片段：{selectedClip.label}
                 </span>
+                <button type="button" className="shrink-0 text-caption text-accent hover:underline"
+                  disabled={!revisionsEnabled} onClick={() => duplicateClip(selectedClip)}>
+                  重复片段
+                </button>
                 {selectedClip.nodeId && onFocusNode && (
                   <button
                     type="button"
@@ -1292,14 +1491,14 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <fieldset disabled={!revisionsEnabled} className="flex min-w-0 flex-wrap items-center gap-3">
                 <label className="flex items-center gap-1.5 text-meta text-muted">
                   <span>入点 (s)</span>
                   <input
                     type="number"
                     aria-label="入点"
                     min={0}
-                    max={Math.max(0, round2(selectedClip.outSec - 0.2))}
+                    max={Math.max(0, round2(selectedClip.outSec - 0.5))}
                     step={0.1}
                     value={selectedClip.inSec}
                     onChange={(e) =>
@@ -1314,7 +1513,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                   <input
                     type="number"
                     aria-label="出点"
-                    min={round2(selectedClip.inSec + 0.2)}
+                    min={round2(selectedClip.inSec + 0.5)}
                     max={selectedClip.durationSec}
                     step={0.1}
                     value={selectedClip.outSec}
@@ -1328,7 +1527,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 </label>
 
                 <div className="flex items-center gap-1 text-meta text-muted">
-                  <span>转场</span>
+                  <span>{selectedClipIndex === 0 ? "入场转场（移到后段生效）" : "入场转场"}</span>
                   {(["cut", "fade", "dissolve"] as const).map((tr) => {
                     const active = (selectedClip.transition ?? "cut") === tr;
                     return (
@@ -1344,17 +1543,42 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                     );
                   })}
                 </div>
-              </div>
+              </fieldset>
             </div>
           )}
         </section>
 
         {/* Audio Tracks Section (Voice / Music / SFX) */}
-        <section className="flex flex-col gap-2 px-3.5 py-2.5 border-b border-border" aria-label="音轨混音区">
-          <div className="flex items-center justify-between gap-2">
+        <fieldset disabled={!revisionsEnabled} className="flex min-w-0 flex-col gap-2 px-3.5 py-2.5 border-b border-border" aria-label="音轨混音区">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-meta font-semibold text-fg">
               <Music2 size={14} className="text-accent" />
-              <span>音轨（配音 / 配乐 / 音效）</span>
+              <span>音轨</span>
+              <button
+                type="button"
+                aria-pressed={Boolean(draft.keepVideoAudio)}
+                className={tlPillClass(draft.keepVideoAudio ? "active" : undefined)}
+                onClick={() => updateDraft(prev => ({ ...prev, keepVideoAudio: !prev.keepVideoAudio }))}
+              >
+                原片声音{draft.keepVideoAudio ? "开" : "关"}
+              </button>
+              {draft.keepVideoAudio && (
+                <label className="flex items-center gap-1 text-caption text-muted">
+                  <input
+                    aria-label="原片音量"
+                    type="range"
+                    className="w-20 h-1 accent-accent"
+                    min={-30}
+                    max={0}
+                    value={sourceDb}
+                    onChange={e => {
+                      const gain = Number(e.target.value);
+                      updateDraft(prev => ({ ...prev, clipAudioGainDb: gain }));
+                    }}
+                  />
+                  {sourceDb} dB
+                </label>
+              )}
             </div>
             {unaddedAudioNodes.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
@@ -1380,7 +1604,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             </div>
           ) : (
             <div className="space-y-1.5">
-              {draft.audioTracks.map((track) => {
+              {audioTracks.map((track) => {
                 const meta = AUDIO_KIND_META[track.kind];
                 const gainPct = Math.round(track.gain * 100);
                 const TrackIcon =
@@ -1452,7 +1676,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                       <span>{track.muted ? "已静音" : "静音"}</span>
                     </button>
 
-                    {track.kind !== "voice" && (
+                    {track.kind === "music" && composeNode?.config.ducking !== false && (
                       <button
                         type="button"
                         aria-pressed={Boolean(track.ducking)}
@@ -1479,8 +1703,14 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               })}
             </div>
           )}
-        </section>
+        </fieldset>
 
+        {(overCount || overDuration) && (
+          <p role="alert" className="px-3.5 py-2 text-meta text-warning">
+            {overCount ? "最多可合成 40 段画面和 60 条音轨。" : "单镜最多 60 秒，素材总长最多 600 秒。"}
+            请分段或缩短素材，当前草稿仍在。
+          </p>
+        )}
         {/* Export Control Bar */}
         <footer
           className="mt-auto flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 border-t border-border bg-elevated"
@@ -1488,7 +1718,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
         >
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-1">
-              <span className="text-meta text-muted mr-1">分辨率</span>
+              <span className="text-meta text-muted mr-1">导出规格</span>
               {(
                 [
                   ["1080p", "1080p"],
@@ -1500,6 +1730,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 return (
                   <button
                     key={res}
+                    disabled={!revisionsEnabled}
                     type="button"
                     aria-pressed={active}
                     onClick={() => updateDraft((prev) => ({ ...prev, resolution: res }))}
@@ -1524,6 +1755,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 return (
                   <button
                     key={sub}
+                    disabled={!revisionsEnabled}
                     type="button"
                     aria-pressed={active}
                     onClick={() => updateDraft((prev) => ({ ...prev, subtitles: sub }))}
@@ -1540,10 +1772,26 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {props.onRestoreRevision && revisions.length > 0 && (
+              <select
+                aria-label="恢复历史剪辑"
+                className="max-w-36 rounded-md border border-border bg-surface px-2 py-1 text-meta text-fg"
+                value=""
+                disabled={!revisionsEnabled || isComposing || restoring || saving}
+                onChange={e => void restoreRevision(e.target.value)}
+              >
+                <option value="" disabled>{restoring ? "恢复中…" : "历史剪辑"}</option>
+                {revisions.map(r => (
+                  <option key={r.revisionId} value={r.revisionId}>
+                    {r.label} · {new Date(r.createdAt).toLocaleString()}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
-              disabled={saving}
+              disabled={!revisionsEnabled || saving || overCount}
               onClick={() => void handleSave()}
               className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-1.5 text-meta font-semibold text-fg hover:bg-hover disabled:opacity-50"
             >
@@ -1553,7 +1801,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
             <button
               type="button"
-              disabled={isComposing || draft.clips.length === 0}
+              disabled={!revisionsEnabled || isComposing || overCount || overDuration || draft.clips.length === 0}
               onClick={() => void handleExport()}
               className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-meta font-semibold text-accent-fg shadow-soft hover:opacity-95 disabled:opacity-45"
             >

@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
+import { configRegistry, type ConfigOverrideEntry } from '../../configRegistry/index.js'
 import { signAccess } from '../../auth/jwt.js'
 import { createCutoverInFlightTracker } from '../../logging/cutoverInFlight.js'
 import { studioAccess } from '../access.js'
@@ -173,4 +174,32 @@ test('a failed music or project write drops only its upload ref, preserves the f
     assert.deepEqual(dropped, refs)
     assert.equal(tracker.snapshot().activeStudio, 0)
   }
+})
+
+test('T25: providers project just the signed-in pilot decision, hot changes and rollback', async () => {
+  const pilot = (uid: string) => configRegistry.applyDbSnapshot(new Map<string, ConfigOverrideEntry>([
+    ['studio_film_pilot_uids', { value: [uid], updatedAt: '2027-01-01T00:00:00Z', updatedBy: null }],
+    ['studio_film_preview', { value: false, updatedAt: '2027-01-01T00:00:00Z', updatedBy: null }],
+    ['studio_film_works', { value: false, updatedAt: '2027-01-01T00:00:00Z', updatedBy: null }],
+  ]), configRegistry.getEpoch() + 1n)
+  const features = async () => {
+    const result = await request({}, 'GET', '/providers')
+    assert.equal(result.status, 200)
+    return (result.data as Record<string, unknown>).filmFeatures
+  }
+  try {
+    pilot('999')
+    assert.deepEqual(await features(), {
+      preview: false, revisions: false, candidates: false, review: false, works: false,
+    })
+    pilot('247')
+    assert.deepEqual(await features(), {
+      preview: false, revisions: true, candidates: true, review: true, works: false,
+    })
+  } finally {
+    configRegistry.applyDbSnapshot(new Map(), configRegistry.getEpoch() + 1n)
+  }
+  assert.deepEqual(await features(), {
+    preview: true, revisions: true, candidates: true, review: true, works: true,
+  })
 })

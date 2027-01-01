@@ -367,6 +367,18 @@ export async function runCompose(
         throw new MediaProviderError('COMPOSE_INPUTS', false, `input ${name} is not available`)
       await copyFile(f.path, join(inDir, name))
     }
+    // Opt in only: opening :a:0 for a silent input breaks the whole render.
+    if (inputs.finish?.ambientRequested && !inputs.finish.silent) {
+      for (const clip of job.spec.clips) {
+        signal?.throwIfAborted()
+        const result = await runner.run(jobId, { op: 'probe', file: clip.file }, signal)
+        const probe = result.stdoutJson as { streams?: Array<{ codec_type?: string }> } | undefined
+        if (probe?.streams?.some(stream => stream.codec_type === 'audio')) clip.hasAudio = true
+      }
+      if (job.spec.clips.some(clip => clip.hasAudio)) {
+        job.spec.clipAudioGainDb = job.spec.voice?.length ? -12 : 0
+      }
+    }
     if (job.score) await writeFile(join(inDir, 'score.wav'), await makeScore(job.score))
     for (const [name, text] of Object.entries(job.texts)) await writeFile(join(inDir, name), text)
     const out = await runner.run(jobId, { op: 'compose', spec: job.spec }, signal).catch((e) => {
@@ -381,7 +393,10 @@ export async function runCompose(
     const probe = await runner.run(qaJob, { op: 'probe', file: 'final.mp4' }, signal).catch((e) => {
       throw asTaskError(e)
     })
-    qa = finalQa(probe.stdoutJson, job.expectedSec)
+    qa = finalQa(probe.stdoutJson, job.expectedSec, {
+      targetSec: inputs.finish?.strictTargetSec,
+      requireAudio: !!(job.spec.voice?.length || job.spec.music || inputs.finish?.ambientRequested),
+    })
     const bytes = (await stat(film.path)).size
     finalSha = (
       await deps.blobs.put({
@@ -513,7 +528,10 @@ export async function runCompose(
           finish: job.finish,
           srtSha,
           reason: pl.reason,
-          durationMs: Math.round(job.expectedSec * 1000),
+          durationMs: Math.round((qa.durationSec ?? job.expectedSec) * 1000),
+          ...(inputs.finish?.ambientRequested ? {
+            sourceAudioClips: job.spec.clips.filter(c => c.hasAudio).length,
+          } : {}),
         }),
       ],
     )
@@ -538,7 +556,9 @@ export async function runCompose(
         ? pl.reason === 'auto'
           ? `成片合成好了：${job.expectedSec} 秒。`
           : '新规格的成片合成好了，可以下载。'
-        : `成片合成好了，但质检没通过（时长 ${qa.durationSec ?? '未知'} 秒，应为 ${job.expectedSec} 秒），请看一下。`,
+        : !qa.hasAudio && (job.spec.voice?.length || job.spec.music || inputs.finish?.ambientRequested)
+          ? '成片已保留，但缺少所需音轨，请检查配音、配乐或原始素材。'
+          : `成片合成好了，但文件检查没通过（时长 ${qa.durationSec ?? '未知'} 秒，应为 ${job.expectedSec} 秒），请看一下。`,
     })
     // A re-claimed run reuses the take; what an earlier attempt stored on it is given back in this
     // same transaction (code r1 / r2 P1): never a window where the task is done but refs leak.

@@ -478,6 +478,8 @@ it('shares Flow controls with the workflow without treating a configured alias a
     id: port, projectId: 'p', sourceNodeId: port, sourcePort: 'image', targetNodeId: 'v', targetPort: port,
   }))
   assert.throws(() => validateVisual(node, edges, providers, user, {}, true), /不能混接/)
+  assert.throws(() => validateVisual(node, edges, providers, user, {}), /不能混接/)
+  for (const edge of edges) assert.doesNotThrow(() => validateVisual(node, [edge], providers, user, {}))
   for (const config of [{ provider: 'flow-video' }, { model: 'veo-lite' }, { model: 'omni-1.2-flash' }]) {
     assert.throws(() => validateVisual({ ...node, config }, edges, undefined, user, {}, true), /不能混接/)
   }

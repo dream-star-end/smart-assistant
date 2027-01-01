@@ -50,7 +50,10 @@ import {
   type DirectorEngineMode,
   type DirectorEnginePreference,
   resolveDirectorEngineMode,
+  resolveStudioDirectorSessionId,
 } from "../../lib/studio/containerContext";
+import { filmNodePaused, filmState, pausedFilmNode } from "../../lib/studio/filmState";
+import { formatCredits, workflowFailureText, workflowResultUncertain } from "../../lib/studio/format";
 import { directorInProgress } from "../../lib/studio/directorMessages";
 import { buildStoryboardWorkflowPatch, saveWorkflowProposal } from "../../lib/studio/storyboardExpand";
 import type {
@@ -67,6 +70,7 @@ import type {
   ProvidersView,
   StudioProject,
   StudioProjectView,
+  StudioStatus,
 } from "../../lib/studio/types";
 import { isActiveNode, legacyStoryboardCopies, needsRun } from "../../lib/studio/workflowProposal";
 import type { WorkflowGraphView, WorkflowNode as StudioWorkflowNode } from "../../lib/studio/workflowTypes";
@@ -76,7 +80,8 @@ import { StudioIuiContext } from "../../lib/studio/iuiContext";
 import { cacheDraft, readDraft } from "./directorDraft";
 import { resolveNodeTakes } from "../../lib/studio/workflowMedia";
 import { layoutKey } from "./StudioCanvasLayout";
-import { StudioContainerDirector } from "./StudioContainerDirector";
+import { StudioFilmPreview } from "./StudioFilmPreview";
+import { StudioContainerDirector, createStudioAttachmentDraft } from "./StudioContainerDirector";
 import { useDirectorFiles } from "./StudioDirectorAttachments";
 import { StudioDirectorLive, type StudioDirectorLiveProps } from "./StudioDirectorLive";
 import { BriefPage } from "./pages/Brief";
@@ -107,6 +112,7 @@ export interface StudioWorkflowShellProps {
   projectId: string;
   view: StudioProjectView;
   page: StudioPage;
+  film?: boolean;
   providers: ProvidersView;
   dark: boolean;
   onCycleTheme: () => void;
@@ -497,8 +503,11 @@ function StudioWorkflowShellBody(
       })
     : "master";
 
-  const [mode, setMode] = useState<"workflow" | "timeline">(() =>
-    page === "timeline" ? "timeline" : "workflow",
+  const flags = providers.filmFeatures;
+  const worksEnabled = flags?.works !== false;
+  const filmRequested = worksEnabled && props.film === true;
+  const [mode, setMode] = useState<"film" | "workflow" | "timeline">(() =>
+    page === "timeline" ? "timeline" : filmRequested ? "film" : "workflow",
   );
   const [overlay, setOverlay] = useState<"settings" | "export" | null>(() =>
     page === "brief" ? "settings" : page === "final" ? "export" : null,
@@ -516,14 +525,23 @@ function StudioWorkflowShellBody(
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [focusReq, setFocusReq] = useState<WorkflowFocusRequest | null>(null);
   const [directorFocusSeq, setDirectorFocusSeq] = useState(0);
-  const draftStore = useRef<StudioDirectorLiveProps["draftRef"] | null>(null);
-  if (!draftStore.current) {
-    const scope = layoutKey(auth.snapshot().token, projectId);
-    const key = scope ? scope + ":workflow-director-text" : null;
-    const current = readDraft(key, 8000);
-    draftStore.current = { key, current, restored: !!current };
-  }
-  const directorDraft = draftStore.current;
+  const sessionId = containerChat?.sessionId || resolveStudioDirectorSessionId(project);
+  const scope = layoutKey(auth.snapshot().token, projectId);
+  const draftKey = scope ? scope + ":workflow-director-text:" + sessionId : null;
+  const epoch = auth.snapshot().epoch;
+  const directorDraft = useMemo(() => {
+    const current = readDraft(draftKey, 12000);
+    return { current, key: draftKey, restored: !!current, epoch, sessionId };
+  }, [draftKey, epoch, sessionId]);
+  const attachmentKey = draftKey && draftKey + ":attachments";
+  const attachments = useMemo(() => createStudioAttachmentDraft(attachmentKey), [attachmentKey, sessionId, epoch]);
+  const previousSession = useRef(sessionId);
+  useEffect(() => {
+    if (previousSession.current === sessionId) return;
+    previousSession.current = sessionId;
+    setSelectedNodeIds([]);
+    if (directorFiles.rows.length) directorFiles.remove(directorFiles.rows.map((row) => row.key));
+  }, [sessionId, directorFiles]);
   const [compareNodeId, setCompareNodeId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; tone: "info" | "success" | "error" } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -555,10 +573,10 @@ function StudioWorkflowShellBody(
     } else if (page === "final") {
       setOverlay("export");
     } else if (page === "board") {
-      setMode("workflow");
+      setMode(filmRequested ? "film" : "workflow");
       setOverlay(null);
     }
-  }, [page]);
+  }, [page, filmRequested]);
 
   // Collapse director drawer automatically when entering compact/mobile viewport.
   useEffect(() => {
@@ -578,7 +596,7 @@ function StudioWorkflowShellBody(
       } else if (overlay) {
         setOverlay(null);
         navigate(
-          { kind: "project", id: projectId, page: mode === "timeline" ? "timeline" : "board" },
+          { kind: "project", id: projectId, page: mode === "timeline" ? "timeline" : "board", ...(mode === "film" ? { film: true as const } : {}) },
           true,
         );
       } else if (moreMenuOpen) {
@@ -604,18 +622,18 @@ function StudioWorkflowShellBody(
   }, [moreMenuOpen]);
 
   const switchMode = useCallback(
-    async (nextMode: "workflow" | "timeline", leaveConfirmed = false) => {
+    async (nextMode: "film" | "workflow" | "timeline", leaveConfirmed = false) => {
       if (nextMode === mode) return true;
       if (mode === "timeline" && timelineDirty && !leaveConfirmed && !(await confirm({
         title: "放弃未保存的剪辑？",
-        body: "返回工作流画布会丢失本次未保存的时间轴修改。",
+        body: "离开精剪会丢失本次未保存的时间轴修改。",
         confirmText: "放弃并返回",
         danger: true,
       }))) return false;
       setMode(nextMode);
-      if (nextMode === "workflow") setTimelineDirty(false);
+      if (nextMode !== "timeline") setTimelineDirty(false);
       navigate(
-        { kind: "project", id: projectId, page: nextMode === "timeline" ? "timeline" : "board" },
+        { kind: "project", id: projectId, page: nextMode === "timeline" ? "timeline" : "board", ...(nextMode === "film" ? { film: true as const } : {}) },
         true,
       );
       return true;
@@ -634,7 +652,7 @@ function StudioWorkflowShellBody(
             : mode === "timeline"
               ? "timeline"
               : "board";
-      navigate({ kind: "project", id: projectId, page: targetPage }, true);
+      navigate({ kind: "project", id: projectId, page: targetPage, ...(!next && mode === "film" ? { film: true as const } : {}) }, true);
     },
     [mode, navigate, projectId],
   );
@@ -649,16 +667,59 @@ function StudioWorkflowShellBody(
     }, ms);
   }, []);
 
+  useEffect(() => {
+    if (!readDraft(attachmentKey) || attachments.snapshot().length) return;
+    cacheDraft(attachmentKey, "");
+    showToast("临时附件已失效，请重新添加后再发送。", "info");
+  }, [attachmentKey, attachments, showToast]);
+
+  // Same-document browser back does not trigger beforeunload. Hold the editor
+  // in place until the user decides; do not turn a canceled back into a lost cut.
+  useEffect(() => {
+    if (!timelineDirty || mode !== "timeline") return;
+    const original = location.href;
+    const onPop = (event: PopStateEvent) => {
+      if (location.href === original) return;
+      event.stopImmediatePropagation();
+      history.pushState(null, "", original);
+      void guardTimelineLeave(() => {
+        window.removeEventListener("popstate", onPop, true);
+        setTimelineDirty(false);
+        history.back();
+      });
+    };
+    window.addEventListener("popstate", onPop, true);
+    return () => window.removeEventListener("popstate", onPop, true);
+  }, [timelineDirty, mode, guardTimelineLeave, overlay]);
+
+  const askDirector = useCallback(({ nodeId, prompt }: { nodeId?: string; prompt?: string }) => {
+    if (nodeId) setSelectedNodeIds([nodeId]);
+    if (prompt) {
+      const text = directorDraft.current + (directorDraft.current ? "\n" : "") + prompt;
+      if (text.length > (activeDirectorMode === "container" ? 12000 : 8000)) {
+        showToast("请先缩短导演输入框中的草稿，再添加这条意见。", "info");
+      } else {
+        directorDraft.current = text;
+        directorDraft.restored = false;
+        cacheDraft(directorDraft.key, text);
+      }
+    }
+    setDirectorOpen(true);
+    setDirectorFocusSeq((s) => s + 1);
+  }, [directorDraft, activeDirectorMode, showToast]);
+
   const handleActionError = useCallback(
     (err: unknown) => {
+      if (err instanceof StudioApiError && err.code === "STUDIO_RUN_NEEDS_RECEIPT") return;
       showToast(studioErrorText(err), "error");
     },
     [showToast],
   );
 
   const allTemplates = useMemo(
-    () => [...wf.templates.builtins, ...wf.templates.mine],
-    [wf.templates],
+    () => [...wf.templates.builtins, ...wf.templates.mine].filter(t =>
+      !t.graph.nodes.some(n => filmNodePaused(n.kind, flags))),
+    [wf.templates, flags],
   );
 
   const { hidden: copies, results } = useMemo(
@@ -675,6 +736,15 @@ function StudioWorkflowShellBody(
     activeDirectorMode === "container" && containerChat
       ? containerChat.sending
       : wf.streaming || directorInProgress(wf.directorTurns);
+  const filmView = useMemo(() => ({
+    ...view,
+    workflow: { ...view.workflow, nodes: canvasNodes, edges: canvasEdges, directorTurns: wf.directorTurns, timeline: wf.timeline },
+  }), [view, canvasNodes, canvasEdges, wf.directorTurns, wf.timeline]);
+  const state = filmState(project, filmView);
+  const selectedComposeId = mode === "workflow" && selectedNodeIds.length === 1 &&
+    canvasNodes.some((n) => n.id === selectedNodeIds[0] && n.kind === "compose_cut")
+    ? selectedNodeIds[0] : timelineTarget;
+  const firstFailure = canvasNodes.find((node) => node.status === "failed");
   const dirtyNodes = wf.nodes.filter(n => needsRun(n) && !copies.has(n.id));
   const dirtyIds = dirtyNodes.map(n => n.id);
   const dirtyCount = dirtyIds.length;
@@ -685,7 +755,12 @@ function StudioWorkflowShellBody(
     ? `运行 ${runningCount} · 等待 ${queuedCount}`
     : queuedCount ? `等待中 (${queuedCount})` : `运行中 (${runningCount})`;
   const runPending = async () => {
-    if (startingBatch || activeCount || !dirtyCount || directing) return;
+    if (startingBatch || activeCount || !dirtyCount || directing || state.plan || project.status === "planning") return;
+    const paused = dirtyNodes.find(n => pausedFilmNode(n, wf.nodes, wf.edges, providers));
+    if (paused) {
+      showToast("「" + paused.label + "」暂不可运行，可单独运行其他镜头。");
+      return;
+    }
     const paidCount = dirtyNodes.filter(mayCharge).length;
     if (paidCount > 0) {
       const counts = new Map<string, number>();
@@ -718,6 +793,7 @@ function StudioWorkflowShellBody(
   const focusNodes = useCallback(
     async (nodeIds: string[], reveal = true) => {
       if (!nodeIds.length) return;
+      if (mode === "film" && !reveal) return;
       if (mode !== "workflow" && !(await switchMode("workflow"))) return;
       if (nodeIds.some(id => copies.has(id))) setShowDraftCopies(true);
       setSelectedNodeIds(nodeIds);
@@ -929,6 +1005,12 @@ function StudioWorkflowShellBody(
       }));
   }, [compareNode, view.takes]);
 
+  const openLegacy = () => void guardTimelineLeave(onSwitchLegacy);
+  const openTimeline = (id?: string) => {
+    if (mode === "timeline") return;
+    setTimelineTarget(id);
+    void switchMode("timeline");
+  };
   const handleResizePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
     const right = directorRef.current?.getBoundingClientRect().right;
@@ -943,8 +1025,8 @@ function StudioWorkflowShellBody(
       style={{ "--sws-director-w": `${directorWidth}px` } as CSSProperties}
     >
       {confirmEl}
-      <header className="min-h-12 pt-[env(safe-area-inset-top,0px)] px-3 max-[900px]:px-2 border-b border-border bg-surface flex items-center justify-between gap-2 max-[900px]:gap-1.5 shrink-0 z-20 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0 shrink">
+      <header className="min-h-12 pt-[env(safe-area-inset-top,0px)] max-[760px]:flex-wrap max-[760px]:pb-1 px-3 max-[900px]:px-2 border-b border-border bg-surface flex items-center justify-between gap-2 max-[900px]:gap-1.5 shrink-0 z-20 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 shrink max-[760px]:flex-1">
           <a
             href="/studio"
             className="inline-flex items-center gap-1.5 text-fg no-underline font-semibold text-section whitespace-nowrap shrink-0"
@@ -972,7 +1054,15 @@ function StudioWorkflowShellBody(
           </button>
         </div>
 
-        <nav className="inline-flex items-center gap-0.5 p-[3px] rounded-lg bg-hover shrink-0" aria-label="工作台视图模式">
+        <nav className="inline-flex items-center gap-0.5 p-[3px] rounded-lg bg-hover shrink-0 max-[760px]:order-last max-[760px]:w-full max-[760px]:[&>button]:flex-1 max-[760px]:[&>button]:justify-center max-sm:[&>button]:min-h-11" aria-label="工作台视图模式">
+          {worksEnabled && <button
+            type="button"
+            className={SWS_MODE_BTN}
+            aria-pressed={mode === "film"}
+            onClick={() => switchMode("film")}
+          >
+            <Clapperboard size={15} /> 作品
+          </button>}
           <button
             type="button"
             className={`${SWS_MODE_BTN} max-[640px]:px-2 max-[640px]:text-meta`}
@@ -987,10 +1077,7 @@ function StudioWorkflowShellBody(
             type="button"
             className={`${SWS_MODE_BTN} max-[640px]:px-2 max-[640px]:text-meta`}
             aria-pressed={mode === "timeline"}
-            onClick={() => {
-              setTimelineTarget(selectedNodeIds.length === 1 ? selectedNodeIds[0] : undefined);
-              switchMode("timeline");
-            }}
+            onClick={() => openTimeline(selectedComposeId)}
           >
             <Film size={15} className="shrink-0" />
             <span className="max-[520px]:hidden">时间轴精剪</span>
@@ -1000,7 +1087,7 @@ function StudioWorkflowShellBody(
             <button
               type="button"
               className={`${SWS_MODE_BTN} opacity-80 hover:opacity-100 hover:text-fg max-[900px]:hidden`}
-              onClick={onSwitchLegacy}
+              onClick={openLegacy}
               title="切换到旧版分镜看板视图"
             >
               <LayoutGrid size={14} />
@@ -1019,7 +1106,7 @@ function StudioWorkflowShellBody(
               onClose={() => setHealthOpen(false)}
             />
           </div>
-          <button
+          {mode !== "film" && !state.plan && project.status !== "planning" && <button
             type="button"
             className="inline-flex items-center gap-[5px] h-[30px] px-3 max-[640px]:px-2 rounded-md border-0 bg-accent text-accent-fg text-meta font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-default shrink-0"
             disabled={!dirtyCount || activeCount > 0 || startingBatch || directing || project.status === "canceled" || project.status === "paused"}
@@ -1045,7 +1132,7 @@ function StudioWorkflowShellBody(
                     ? `运行(${dirtyCount})`
                     : "就绪"}
             </span>
-          </button>
+          </button>}
           <button
             type="button"
             className={`${SWS_OUTLINE_BTN} max-[900px]:hidden`}
@@ -1152,7 +1239,7 @@ function StudioWorkflowShellBody(
                     className="flex items-center gap-2 px-3 py-2 text-left text-meta text-fg bg-transparent border-0 cursor-pointer hover:bg-hover"
                     onClick={() => {
                       setMoreMenuOpen(false);
-                      onSwitchLegacy();
+                      openLegacy();
                     }}
                   >
                     <LayoutGrid size={14} /> 旧版分镜看板
@@ -1196,6 +1283,22 @@ function StudioWorkflowShellBody(
         </div>
       </header>
 
+      {(mode === "film" || state.plan || project.status === "planning" || state.needsAction) && (
+        <StudioFilmStatus
+          project={project}
+          state={state}
+          failure={firstFailure}
+          showExport={mode === "film"}
+          onSettings={() => toggleOverlay("settings")}
+          onExport={() => toggleOverlay("export")}
+          onDiagnose={() => askDirector({
+            nodeId: firstFailure?.id,
+            prompt: "请先排查这次制作的问题，列出可以保留的镜头、可续做的步骤和可能新增的费用。暂不执行或重新生成。",
+          })}
+          onAsk={() => askDirector({})}
+        />
+      )}
+
       {copies.size > 0 && mode === "workflow" && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5 text-meta text-muted">
           <span>{hideCopies ? "已收起" : "已显示"} {copies.size} 个重复草稿节点，批量运行会跳过。</span>
@@ -1220,6 +1323,28 @@ function StudioWorkflowShellBody(
               {hideCopies ? "查看草稿" : "收起草稿"}
             </button>
           </div>
+        </div>
+      )}
+
+      {wf.runNotice && (
+        <div className="flex flex-wrap items-center gap-2 px-3 py-2 bg-warning-soft text-meta text-warning" role="alert">
+          <span className="min-w-0 flex-1">
+            「{wf.runNotice.label}」
+            {wf.runNotice.phase === "missing"
+              ? "暂未查到回执，旧请求仍可能在途中。再次点击原操作会沿用原编号，避免重复执行。"
+              : "提交结果待核实。查回执不会重新生成。"}
+          </span>
+          <button
+            type="button"
+            className="shrink-0 text-accent hover:underline"
+            disabled={wf.runNotice.phase === "checking"}
+            onClick={() => void wf.runNotice?.check().then(found => {
+              if (found) showToast("已查到上次提交回执，正在同步项目状态。");
+            }).catch(handleActionError)}
+          >
+            {wf.runNotice.phase === "checking" ? "核对中…" : "查回执"}
+          </button>
+          <button type="button" className="shrink-0 hover:underline" onClick={wf.runNotice.dismiss}>稍后</button>
         </div>
       )}
 
@@ -1249,7 +1374,26 @@ function StudioWorkflowShellBody(
 
       <div className="flex-1 min-h-0 flex relative">
         <main className="flex-1 min-w-0 min-h-0 relative flex">
-          {mode === "workflow" ? (
+          {mode === "film" ? (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <StudioFilmPreview
+                auth={auth}
+                view={filmView}
+                previewEnabled={flags?.preview}
+                onPatchCut={flags?.revisions === false || flags?.preview === false ? undefined :
+                  patch => wf.patchGraph(hideCopies && patch.expectedNodeIds
+                    ? { ...patch, expectedNodeIds: wf.nodes.map(n => n.id) }
+                    : patch)}
+                onAskDirector={(args) => {
+                  if (!args.nodeId) setSelectedNodeIds([]);
+                  askDirector(args);
+                }}
+                onOpenTimeline={openTimeline}
+                preferredComposeId={selectedComposeId}
+                onComposeChange={setTimelineTarget}
+              />
+            </div>
+          ) : mode === "workflow" ? (
             <div className="flex-1 min-w-0 min-h-0 flex" data-testid="studio-canvas">
               <WorkflowCanvas
                 auth={auth}
@@ -1271,19 +1415,8 @@ function StudioWorkflowShellBody(
                 onSaveTemplate={wf.saveTemplate}
                 onDeleteTemplate={wf.deleteTemplate}
                 onUploadAsset={handleUploadAsset}
-                onAskDirector={({ nodeId, prompt }) => {
-                  if (nodeId) setSelectedNodeIds([nodeId]);
-                  setDirectorOpen(true);
-                  setDirectorFocusSeq((s) => s + 1);
-                  if (prompt) {
-                    directorDraft.current += (directorDraft.current ? "\n" : "") + prompt;
-                    cacheDraft(directorDraft.key, directorDraft.current);
-                  }
-                }}
-                onOpenTimeline={id => {
-                  setTimelineTarget(id);
-                  switchMode("timeline");
-                }}
+                onAskDirector={askDirector}
+                onOpenTimeline={openTimeline}
                 onOpenCompare={(nid) => setCompareNodeId(nid)}
                 onError={handleActionError}
               />
@@ -1291,36 +1424,57 @@ function StudioWorkflowShellBody(
           ) : (
             <div className="flex-1 min-w-0 min-h-0 flex">
               <StudioTimelineEditor
+                revisionsEnabled={flags?.revisions}
                 auth={auth}
                 view={view}
                 nodes={canvasNodes}
                 edges={canvasEdges}
                 preferredComposeId={timelineTarget}
                 timeline={wf.timeline}
+                onRestoreRevision={async (restoreRevisionId) => {
+                  const res = await wf.patchGraph({ restoreRevisionId, expectedRevisionId: wf.timeline.revisionId ?? null });
+                  return res.timeline;
+                }}
                 onSaveTimeline={async (nextTimeline) => {
                   try {
-                    await wf.patchGraph({ timeline: nextTimeline, autoStale: false });
-                    setTimelineDirty(false);
+                    const saved = await wf.patchGraph({ timeline: nextTimeline, expectedRevisionId: nextTimeline.revisionId ?? null, autoStale: false });
                     showToast("时间轴剪辑已保存", "success");
+                    return saved.timeline;
                   } catch (err) {
                     handleActionError(err);
                     throw err;
                   }
                 }}
                 onExportCompose={async (composeNodeId, nextTimeline) => {
+                  let saved: typeof nextTimeline = undefined;
                   try {
                     if (nextTimeline) {
-                      await wf.patchGraph({ timeline: nextTimeline, autoStale: false });
-                      setTimelineDirty(false);
+                      const cut = wf.nodes.find((node) => node.kind === "compose_cut" && node.id === composeNodeId);
+                      if (composeNodeId && (!cut || (nextTimeline.composeNodeId && nextTimeline.composeNodeId !== composeNodeId))) {
+                        throw new Error("合成分支已变更，请重新打开精剪。");
+                      }
+                      const response = await wf.patchGraph({
+                        timeline: { ...nextTimeline, exportMode: "timeline" },
+                        expectedRevisionId: nextTimeline.revisionId ?? null,
+                        ...(cut ? { upsertNodes: [{ id: cut.id, config: { resolution: nextTimeline.resolution, subtitles: nextTimeline.subtitles } }] } : {}),
+                        autoStale: false,
+                      });
+                      saved = response.timeline;
                     }
                     if (composeNodeId) {
-                      await wf.runNodes("single", [composeNodeId]);
-                      showToast("已启动多轨成片合成任务，离开页面仍会在后台继续", "success");
+                      const result = await wf.runNodes("single", [composeNodeId], false,
+                        (saved ?? wf.timeline).revisionId ?? null);
+                      showToast(result.reconciled ? "已收到合成回执，正在同步项目状态。" :
+                        "已启动多轨成片合成任务，离开页面仍会在后台继续", "success");
                     } else {
                       toggleOverlay("export");
                     }
+                    return saved;
                   } catch (err) {
                     handleActionError(err);
+                    // The PATCH has committed even if enqueue fails. Keep its
+                    // revision for the next save; the error toast stays visible.
+                    if (saved) return saved;
                     throw err;
                   }
                 }}
@@ -1342,6 +1496,18 @@ function StudioWorkflowShellBody(
               view={view}
               providers={providers}
               wf={wf}
+              preferredComposeId={selectedComposeId}
+              onAskReview={(nodeId, prompt) => {
+                toggleOverlay(null);
+                if (!nodeId) setSelectedNodeIds([]);
+                askDirector({ nodeId, prompt });
+              }}
+              onComposeChange={(id) => {
+                if (mode !== "timeline") {
+                  setTimelineTarget(id);
+                  if (mode === "workflow") setSelectedNodeIds([id]);
+                }
+              }}
               onProject={onProject}
               onReload={reload}
               onRefresh={refresh}
@@ -1368,6 +1534,8 @@ function StudioWorkflowShellBody(
 
         {directorOpen && (
           <StudioDirectorDrawer
+            key={sessionId}
+            attachmentDraft={attachments}
             compact={compact}
             directorWidth={directorWidth}
             directorRef={directorRef}
@@ -1382,7 +1550,9 @@ function StudioWorkflowShellBody(
                 : undefined
             }
             legacyTurnCount={wf.directorTurns.length}
-            onOpenChatSession={onOpenChatSession}
+            onOpenChatSession={onOpenChatSession ? (id) => {
+              void guardTimelineLeave(() => onOpenChatSession(id));
+            } : undefined}
             view={view}
             providers={providers}
             nodes={canvasNodes}
@@ -1409,6 +1579,7 @@ function StudioWorkflowShellBody(
 }
 
 type StudioDirectorDrawerProps = StudioDirectorLiveProps & {
+  attachmentDraft: ReturnType<typeof createStudioAttachmentDraft>;
   compact: boolean;
   directorWidth: number;
   directorRef: React.RefObject<HTMLDivElement | null>;
@@ -1422,6 +1593,7 @@ type StudioDirectorDrawerProps = StudioDirectorLiveProps & {
 };
 
 function StudioDirectorDrawer({
+  attachmentDraft,
   compact,
   directorWidth,
   directorRef,
@@ -1468,6 +1640,8 @@ function StudioDirectorDrawer({
         )}
         {activeDirectorMode === "container" && containerChat ? (
           <StudioContainerDirector
+            draftRef={liveProps.draftRef}
+            attachmentDraft={attachmentDraft}
             view={liveProps.view}
             nodes={liveProps.nodes}
             selectedNodeIds={liveProps.selectedNodeIds}
@@ -1530,29 +1704,48 @@ function StudioShellToast({
 
 async function recomposeWorkflowCut(
   wf: ReturnType<typeof useStudioWorkflow>,
-  opts: { resolution: ExportResolution; subtitles: ExportSubtitles },
+  opts: { resolution: ExportResolution; subtitles: ExportSubtitles; composeNodeId?: string; revisionId?: string },
   onFallbackTimeline: () => void,
+  branchTimelines?: WorkflowGraphView["branchTimelines"],
+  revisionsEnabled = true,
 ) {
-  const composeNode = wf.nodes.find((n) => n.kind === "compose_cut");
+  const cuts = wf.nodes.filter((n) => n.kind === "compose_cut");
+  const composeNode = opts.composeNodeId ? cuts.find((n) => n.id === opts.composeNodeId) : cuts.length === 1 ? cuts[0] : undefined;
   if (!composeNode) {
+    if (cuts.length || opts.composeNodeId) throw new Error("请选择要导出的合成分支。");
     onFallbackTimeline();
     return;
   }
-  await wf.patchGraph({
+  // A format change must not erase another cut's saved timeline.
+  const hasOtherCut = wf.timeline.composeNodeId && wf.timeline.composeNodeId !== composeNode.id;
+  const selected = hasOtherCut ? branchTimelines?.[composeNode.id] : wf.timeline;
+  if (opts.revisionId !== selected?.revisionId && (opts.revisionId || selected?.composeNodeId)) {
+    throw new Error("剪辑已有更新，请核对后再合成。");
+  }
+  // A paused writer must never replace a saved cut. A direct first render
+  // may still use the already saved format without writing any revision.
+  if (!revisionsEnabled && selected?.exportMode === "timeline") {
+    if (opts.resolution !== selected.resolution || opts.subtitles !== selected.subtitles) {
+      throw new Error("精剪保存暂不可用，请按当前剪辑规格合成。");
+    }
+    await wf.runNodes("single", [composeNode.id], false, selected.revisionId ?? null);
+    return;
+  }
+  const saved = await wf.patchGraph({
+    expectedRevisionId: wf.timeline.revisionId ?? null,
     upsertNodes: [
-      {
-        id: composeNode.id,
-        kind: composeNode.kind,
-        label: composeNode.label,
-        position: composeNode.position,
-        config: { ...composeNode.config, resolution: opts.resolution, subtitles: opts.subtitles },
-        groupId: composeNode.groupId,
-      },
+      { id: composeNode.id, config: { resolution: opts.resolution, subtitles: opts.subtitles } },
     ],
-    timeline: { ...wf.timeline, resolution: opts.resolution, subtitles: opts.subtitles },
+    ...(!selected || !revisionsEnabled ? {} : { timeline: {
+      ...selected, revisionId: wf.timeline.revisionId, composeNodeId: composeNode.id, exportMode: "timeline" as const,
+      resolution: opts.resolution, subtitles: opts.subtitles,
+    } }),
     autoStale: false,
   });
-  await wf.runNodes("single", [composeNode.id]);
+  // A config-only PATCH returns the project head, possibly from another branch.
+  const target = saved.timeline.composeNodeId && saved.timeline.composeNodeId !== composeNode.id
+    ? saved.branchTimelines?.[composeNode.id] : saved.timeline;
+  await wf.runNodes("single", [composeNode.id], false, target?.revisionId ?? null);
 }
 
 function StudioShellOverlayDialog({
@@ -1562,6 +1755,9 @@ function StudioShellOverlayDialog({
   view,
   providers,
   wf,
+  preferredComposeId,
+  onComposeChange,
+  onAskReview,
   onProject,
   onReload,
   onRefresh,
@@ -1577,6 +1773,9 @@ function StudioShellOverlayDialog({
   view: StudioProjectView;
   providers: ProvidersView;
   wf: ReturnType<typeof useStudioWorkflow>;
+  preferredComposeId?: string;
+  onComposeChange: (id: string) => void;
+  onAskReview: (nodeId: string, prompt: string) => void;
   onProject: (p: StudioProject) => void;
   onReload: () => Promise<void>;
   onRefresh: () => void;
@@ -1586,6 +1785,7 @@ function StudioShellOverlayDialog({
   onClose: () => void;
   onOpenTimeline: () => void;
 }) {
+  const plan = overlay === "settings" && filmState(project, view).plan;
   return (
     <div
       className="fixed inset-0 bg-black/45 flex items-center justify-center z-[var(--z-modal)] p-5 max-[640px]:p-2.5"
@@ -1594,11 +1794,11 @@ function StudioShellOverlayDialog({
       <section
         className="w-[min(860px,100%)] max-h-[86vh] rounded-2xl border border-border bg-surface flex flex-col overflow-hidden shadow-float"
         role="dialog"
-        aria-label={overlay === "settings" ? "项目设置" : "成片与导出"}
+        aria-label={plan ? "分镜与预估" : overlay === "settings" ? "项目设置" : "成片与导出"}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-4 py-3 border-b border-border text-section shrink-0">
-          <strong>{overlay === "settings" ? "项目需求与默认模型设置" : "成片与导出"}</strong>
+          <strong>{plan ? "分镜与预估" : overlay === "settings" ? "项目需求与默认模型设置" : "成片与导出"}</strong>
           <button
             type="button"
             className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg"
@@ -1611,13 +1811,13 @@ function StudioShellOverlayDialog({
         <div className="sw-main p-4 overflow-y-auto min-h-0 flex-1 [&_.st-brief-main]:p-4 [&_.st-brief-side]:border-l-0 [&_.st-brief-side]:border-t [&_.st-brief-side]:border-border [&_.st-final]:flex-col [&_.st-final]:overflow-y-auto [&_.st-final-main]:flex-none [&_.st-final-main]:overflow-visible [&_.st-final-main]:p-3.5 [&_.st-final-side]:w-auto [&_.st-final-side]:flex-none [&_.st-final-side]:border-l-0 [&_.st-final-side]:border-t [&_.st-final-side]:border-border [&_.st-final-side-body]:overflow-visible [&_.st-final-side-body]:p-3.5">
           {overlay === "settings" ? (
             <>
-              <ProjectTitleRenameRow
+              {!plan && <ProjectTitleRenameRow
                 auth={auth}
                 project={project}
                 onProject={onProject}
                 onReload={onReload}
                 onToast={onToast}
-              />
+              />}
               <BriefPage
                 auth={auth}
                 view={view}
@@ -1630,11 +1830,15 @@ function StudioShellOverlayDialog({
             </>
           ) : (
             <FinalPage
+              reviewEnabled={providers.filmFeatures?.review}
+              preferredComposeId={preferredComposeId}
+              onComposeChange={onComposeChange}
+              onAskReview={onAskReview}
               auth={auth}
               view={view}
               onOpenBoard={onClose}
               onReload={onRefresh}
-              onRecomposeWorkflow={(opts) => recomposeWorkflowCut(wf, opts, onOpenTimeline)}
+              onRecomposeWorkflow={(opts) => recomposeWorkflowCut(wf, opts, onOpenTimeline, view.workflow?.branchTimelines, providers.filmFeatures?.revisions)}
             />
           )}
         </div>
@@ -1692,6 +1896,58 @@ function StudioCompareNodeDialog({
           </StudioIuiContext.Provider>
         </div>
       </section>
+    </div>
+  );
+}
+
+const STAGE_NAME: Record<StudioStatus, string> = {
+  draft: "尚未导出", planning: "导演正在写分镜", running: "制作中", composing: "正在合成",
+  awaiting_user: "等你确认", done: "已有成片", canceled: "已取消", failed: "制作遇到问题", paused: "已暂停",
+};
+
+function StudioFilmStatus({ project, state, failure, showExport, onSettings, onExport, onDiagnose, onAsk }: {
+  project: StudioProject;
+  state: ReturnType<typeof filmState>;
+  failure?: StudioWorkflowNode;
+  showExport: boolean;
+  onSettings: () => void;
+  onExport: () => void;
+  onDiagnose: () => void;
+  onAsk: () => void;
+}) {
+  const estimate = project.settings?.estimateCredits;
+  const composeFailed = project.settings?.awaitingReason === "compose_failed" && project.status === "awaiting_user";
+  const [label, action] = state.plan ? ["看分镜与预估", onSettings] as const
+    : composeFailed ? ["查看合成与重试", onExport] as const
+    : state.failed && state.status === "failed" ? ["请导演排查", onDiagnose] as const
+    : state.needsAction ? ["查看与处理", onSettings] as const
+    : showExport && state.hasFilm ? ["查看与导出", onExport] as const
+    : showExport && state.status !== "canceled" ? ["告诉导演", onAsk] as const
+    : [null, null] as const;
+  return (
+    <div className="flex shrink-0 items-center gap-3 border-b border-border bg-surface px-4 py-2 text-meta max-sm:order-last max-sm:border-t max-sm:border-b-0 max-sm:px-3 max-sm:pb-[max(8px,env(safe-area-inset-bottom,0px))]">
+      <div role="status" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-muted">
+        <strong className={state.needsAction ? "text-warning" : "text-fg"}>
+          {state.plan ? "分镜待确认" : STAGE_NAME[state.status]}
+        </strong>
+        {state.shotCount > 0 && <span>{state.plan ? `${state.shotCount} 镜` : `已完成 ${state.readyCount}/${state.shotCount} 镜`}</span>}
+        {state.plan && typeof estimate === "string" && <span>预估 {formatCredits(estimate)} 积分</span>}
+        {state.failed > 0 && (
+          <details className="min-w-0 max-w-full">
+            <summary className="cursor-pointer truncate text-danger">
+              {workflowResultUncertain(failure?.lastError) ? "结果待核实" : `${state.failed} 项失败`}
+              {failure?.label ? " · " + failure.label : ""}
+            </summary>
+            <p className="mt-1 max-h-20 overflow-auto break-words">{workflowFailureText(failure?.lastError)}</p>
+          </details>
+        )}
+        {state.hasFilm && (state.status !== "done" || state.stale) && <span>旧版可播{state.stale ? " · 有修改未导出" : ""}</span>}
+      </div>
+      {action && <button
+        type="button"
+        onClick={action}
+        className="inline-flex min-h-8 shrink-0 items-center rounded-lg bg-accent px-3 text-meta font-semibold text-accent-fg hover:bg-accent-strong max-sm:min-h-11"
+      >{label}</button>}
     </div>
   );
 }

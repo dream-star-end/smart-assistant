@@ -7,7 +7,8 @@ import { AuthEpochStaleError } from "../lib/api";
 import { StudioApiError, studioErrorText } from "../lib/studio/api";
 import { userFacingError } from "../lib/userErrorView";
 import { onStudioPush } from "../lib/studio/push";
-import { studioWorkflowApi } from "../lib/studio/workflowApi";
+import { createWorkflowNodeId } from "../lib/studio/storyboardExpand";
+import { studioWorkflowApi, type WorkflowRunRequest } from "../lib/studio/workflowApi";
 import type { StudioProjectView } from "../lib/studio/types";
 import {
   WORKFLOW_NODE_SPECS,
@@ -136,6 +137,22 @@ function mergeDirectorTurns(current: DirectorTurnRecord[], incoming: DirectorTur
     Date.parse(next.createdAt) <= Date.parse(last.createdAt))) return current;
   if (next.id === last.id && last.status !== "streaming" && next.status === "streaming") return current;
   return incoming;
+}
+
+type RunAttempt = {
+  request: WorkflowRunRequest & { operationId: string; receiptOnly?: false };
+  phase: "sending" | "unknown" | "checking" | "missing";
+  label: string;
+  hidden?: boolean;
+};
+
+function missingRunResponse(error: unknown) {
+  if (error instanceof AuthEpochStaleError) return false;
+  return !(error instanceof StudioApiError) || error.status === 408 || error.status >= 500;
+}
+
+function pendingRunError() {
+  return new StudioApiError(409, "STUDIO_RUN_NEEDS_RECEIPT", "提交结果待核实，请先查回执，不要重复启动。");
 }
 
 export function useStudioWorkflow(
@@ -301,14 +318,20 @@ export function useStudioWorkflow(
         timeline: optimistic.timeline,
       });
       try {
-        const res = await studioWorkflowApi.patchWorkflow(auth, projectId, patch);
+        const request = patch.timeline && patch.expectedRevisionId === undefined
+          ? { ...patch, expectedRevisionId: patch.timeline.revisionId ?? prevTimeline.revisionId ?? null }
+          : patch;
+        const res = await studioWorkflowApi.patchWorkflow(auth, projectId, request);
         if (mine === mutationSeqRef.current) {
           nodesRef.current = res.nodes;
           edgesRef.current = res.edges;
           setNodes(res.nodes);
           setEdges(res.edges);
+          timelineRef.current = res.timeline;
           setTimeline(res.timeline);
           onWorkflowSync?.({
+            ...(res.branchTimelines ? { branchTimelines: res.branchTimelines } : {}),
+            ...(res.cutHistory ? { cutHistory: res.cutHistory } : {}),
             nodes: res.nodes,
             edges: res.edges,
             timeline: res.timeline,
@@ -334,31 +357,132 @@ export function useStudioWorkflow(
     [auth, projectId, onWorkflowSync],
   );
 
+  // Only ambiguous attempts survive a response. Never persist requests or
+  // reuse an operation number across identities, projects, scopes or editions.
+  const authEpoch = auth.snapshot().epoch;
+  const book = useMemo(() => ({
+    auth, projectId, authEpoch, active: true, attempts: new Map<string, RunAttempt>(),
+  }), [auth, projectId, authEpoch]);
+  const [, syncReceipts] = useState(0);
+  useEffect(() => {
+    book.active = true;
+    return () => {
+      book.active = false;
+      book.attempts.clear();
+    };
+  }, [book]);
+
+  const refreshRun = useCallback(() => {
+    if (managedByProject) onProjectRefresh?.();
+    else refresh();
+  }, [managedByProject, onProjectRefresh, refresh]);
+
+  const pending = Array.from(book.attempts.entries()).find(([, a]) => !a.hidden && a.phase !== "sending");
+  const runNotice = pending ? {
+    label: pending[1].label,
+    phase: pending[1].phase,
+    dismiss() {
+      pending[1].hidden = true;
+      syncReceipts(n => n + 1);
+    },
+    async check() {
+      const [key, attempt] = pending;
+      if (!book.active || auth.snapshot().epoch !== book.authEpoch ||
+          book.attempts.get(key) !== attempt || attempt.phase === "checking" || attempt.phase === "sending") return;
+      attempt.phase = "checking";
+      syncReceipts(n => n + 1);
+      try {
+        const receipt = await studioWorkflowApi.runWorkflow(auth, projectId, { ...attempt.request, receiptOnly: true });
+        if (!book.active || auth.snapshot().epoch !== book.authEpoch) return;
+        if (!receipt?.runId) throw pendingRunError();
+        book.attempts.delete(key);
+        // A receipt describes acceptance, not current progress. Never regress a
+        // completed take to 'queued' based on an old acknowledgement.
+        refreshRun();
+        return true;
+      } catch (err) {
+        if (!book.active || auth.snapshot().epoch !== book.authEpoch || err instanceof AuthEpochStaleError) return;
+        if (err instanceof StudioApiError && err.status === 404 && err.code === "STUDIO_RECEIPT_MISSING") {
+          attempt.phase = "missing";
+          return false;
+        }
+        attempt.phase = "unknown";
+        throw err;
+      } finally {
+        if (book.active && auth.snapshot().epoch === book.authEpoch) syncReceipts(n => n + 1);
+      }
+    },
+  } : null;
+
   const runNodes = useCallback(
-    async (mode: "single" | "downstream" | "dirty", nodeIds?: string[], restrictToNodeIds = false) => {
-      const res = await studioWorkflowApi.runWorkflow(auth, projectId, {
+    async (mode: "single" | "downstream" | "dirty", nodeIds?: string[], restrictToNodeIds = false,
+      expectedRevisionId?: string | null) => {
+      const current = () => book.active && auth.snapshot().epoch === book.authEpoch;
+      if (!current()) throw new AuthEpochStaleError();
+      const scope = {
         mode,
         ...(restrictToNodeIds ? { restrictToNodeIds: true } : {}),
-        ...(nodeIds && nodeIds.length === 1 ? { nodeId: nodeIds[0] } : {}),
-        ...(nodeIds && nodeIds.length > 0 ? { nodeIds } : {}),
-      });
-      const queued = new Set([...(res.queuedNodeIds ?? []), ...(res.waitingNodeIds ?? [])]);
-      const ready = new Set(res.immediateNodeIds ?? []);
-      if (queued.size || ready.size) {
-        const nextNodes = nodesRef.current.map(n => {
-          if (ready.has(n.id)) return { ...n, status: "succeeded" as const, stale: false, progress: 100, lastError: null };
-          if (!queued.has(n.id) || n.status === "running") return n;
-          return { ...n, status: "queued" as const, lastError: null, progress: 0, progressLabel: "" };
-        });
-        nodesRef.current = nextNodes;
-        setNodes(nextNodes);
-        onWorkflowSync?.({ nodes: nextNodes });
+        ...(nodeIds?.length === 1 ? { nodeId: nodeIds[0] } : {}),
+        ...(nodeIds?.length ? { nodeIds: [...nodeIds] } : {}),
+        ...(expectedRevisionId !== undefined ? { expectedRevisionId } : {}),
+      };
+      const key = JSON.stringify(scope);
+      const prior = book.attempts.get(key);
+      if (prior?.phase === "sending") {
+        throw new StudioApiError(409, "STUDIO_WORKFLOW_ACTIVE", "同一操作正在提交，请稍候。");
       }
-      if (managedByProject) onProjectRefresh?.();
-      else refresh();
-      return res;
+      if (prior && prior.phase !== "missing") {
+        prior.hidden = false;
+        syncReceipts(n => n + 1);
+        throw pendingRunError();
+      }
+      const attempt: RunAttempt = prior ?? {
+        request: { ...scope, operationId: createWorkflowNodeId() },
+        phase: "sending",
+        label: nodeIds?.length === 1
+          ? nodesRef.current.find(n => n.id === nodeIds[0])?.label || "单次运行"
+          : "批量运行",
+      };
+      attempt.phase = "sending";
+      book.attempts.set(key, attempt);
+      if (prior) syncReceipts(n => n + 1);
+      let res: Awaited<ReturnType<typeof studioWorkflowApi.runWorkflow>>;
+      try {
+        res = await studioWorkflowApi.runWorkflow(auth, projectId, attempt.request);
+        if (!current()) throw new AuthEpochStaleError();
+        // studioRequest may return an empty object for a broken 2xx POST body.
+        if (!res?.runId) throw new TypeError("missing run receipt");
+      } catch (err) {
+        if (!current()) throw new AuthEpochStaleError();
+        if (missingRunResponse(err)) {
+          attempt.phase = "unknown";
+          attempt.hidden = false;
+          syncReceipts(n => n + 1);
+          refreshRun();
+          throw pendingRunError();
+        }
+        book.attempts.delete(key);
+        throw err;
+      }
+      book.attempts.delete(key);
+      if (!prior) {
+        const queued = new Set([...(res.queuedNodeIds ?? []), ...(res.waitingNodeIds ?? [])]);
+        const ready = new Set(res.immediateNodeIds ?? []);
+        if (queued.size || ready.size) {
+          const nextNodes = nodesRef.current.map(n => {
+            if (ready.has(n.id)) return { ...n, status: "succeeded" as const, stale: false, progress: 100, lastError: null };
+            if (!queued.has(n.id) || n.status === "running") return n;
+            return { ...n, status: "queued" as const, lastError: null, progress: 0, progressLabel: "" };
+          });
+          nodesRef.current = nextNodes;
+          setNodes(nextNodes);
+          onWorkflowSync?.({ nodes: nextNodes });
+        }
+      }
+      refreshRun();
+      return { ...res, reconciled: !!prior };
     },
-    [auth, projectId, managedByProject, refresh, onProjectRefresh, onWorkflowSync],
+    [auth, projectId, book, refreshRun, onWorkflowSync],
   );
 
   const selectTake = useCallback(
@@ -694,6 +818,7 @@ export function useStudioWorkflow(
     refresh,
     patchGraph,
     runNodes,
+    runNotice,
     selectTake,
     applyTemplate,
     saveTemplate,

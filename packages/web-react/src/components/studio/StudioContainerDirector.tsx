@@ -2,7 +2,7 @@ import {
   ArrowUp, ArrowUpRight, AtSign, Check, ChevronDown, Crosshair, FileAudio, FileText,
   Film, Layers, Loader2, PanelRightClose, Paperclip, Plus, Sparkles, Square, Users, X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type SetStateAction, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useChatLiveVersion } from '../../hooks/chatLiveContext'
 import { MessageList } from '../../hooks/sharedRenderers'
 import type { StudioContainerChatHandle } from '../../hooks/useStudioContainerChat'
@@ -32,6 +32,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../ui'
+import { cacheDraft } from './directorDraft'
 import { ModelFamilyIcon } from '../ui/ModelFamilyIcons'
 
 export interface StudioContainerDirectorProps {
@@ -47,6 +48,8 @@ export interface StudioContainerDirectorProps {
   legacyTurnCount?: number
   onOpenChatSession?: (sessionId: string) => void
   focusSeq: number
+  draftRef?: { current: string; key: string | null; restored: boolean }
+  attachmentDraft?: ReturnType<typeof createStudioAttachmentDraft>
 }
 
 type PendingAttachment = {
@@ -56,6 +59,26 @@ type PendingAttachment = {
   uploading: boolean
   error?: string
   media?: MediaRef
+}
+
+/** A drawer may be closed while uploads are in flight. Only a marker, never media or
+ * local URLs, survives a tab reload. The parent scopes this store to one session. */
+export function createStudioAttachmentDraft(key: string | null = null) {
+  let value: PendingAttachment[] = []
+  const listeners = new Set<() => void>()
+  return {
+    snapshot: () => value,
+    subscribe: (notify: () => void) => {
+      listeners.add(notify)
+      return () => { listeners.delete(notify) }
+    },
+    update: (edit: (old: PendingAttachment[]) => PendingAttachment[]) => {
+      const next = edit(value)
+      if (next.length !== value.length) cacheDraft(key, next.length ? '1' : '')
+      value = next
+      for (const notify of listeners) notify()
+    },
+  }
 }
 
 const MEDIA_ACCEPT =
@@ -114,8 +137,20 @@ export function StudioContainerDirector(props: StudioContainerDirectorProps) {
 
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const [draft, setDraft] = useState('')
-  const [attachments, setAttachments] = useState<PendingAttachment[]>([])
+  const localDraft = useRef({ current: '', key: null, restored: false })
+  const draftRef = props.draftRef ?? localDraft.current
+  const [draft, showDraft] = useState(() => draftRef.current)
+  const setDraft = useCallback((edit: SetStateAction<string>) => {
+    const next = typeof edit === 'function' ? edit(draftRef.current) : edit
+    draftRef.current = next
+    draftRef.restored = false
+    cacheDraft(draftRef.key, next)
+    showDraft(next)
+  }, [draftRef])
+  const localAttachments = useMemo(() => createStudioAttachmentDraft(), [])
+  const attachmentDraft = props.attachmentDraft ?? localAttachments
+  const attachments = useSyncExternalStore(attachmentDraft.subscribe, attachmentDraft.snapshot, attachmentDraft.snapshot)
+  const setAttachments = attachmentDraft.update
   const [fileDrag, setFileDrag] = useState(false)
   const [showAllNodes, setShowAllNodes] = useState(false)
   const [feed, setFeed] = useState<HTMLDivElement | null>(null)
@@ -132,7 +167,10 @@ export function StudioContainerDirector(props: StudioContainerDirectorProps) {
 
   useEffect(() => (feed ? attachWheelFence(feed, stick) : undefined), [feed, stick])
   useEffect(() => { void MessageList.preload() }, [])
-  useEffect(() => { if (focusSeq > 0) inputRef.current?.focus({ preventScroll: true }) }, [focusSeq])
+  useEffect(() => {
+    showDraft(draftRef.current)
+    if (focusSeq > 0) inputRef.current?.focus({ preventScroll: true })
+  }, [focusSeq, draftRef])
 
   const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
   const selectedNodes = useMemo(
@@ -169,7 +207,7 @@ export function StudioContainerDirector(props: StudioContainerDirectorProps) {
         .then((media) => setAttachments((prev) => prev.map((it) => (it.key === key ? { ...it, kind: media.kind, uploading: false, media } : it))))
         .catch(() => setAttachments((prev) => prev.map((it) => (it.key === key ? { ...it, uploading: false, error: '上传失败' } : it))))
     }
-  }, [closed, uploadFile])
+  }, [closed, uploadFile, setAttachments])
 
   const timelineClipCount = view.workflow?.timeline?.clips.length
 
@@ -179,29 +217,30 @@ export function StudioContainerDirector(props: StudioContainerDirectorProps) {
     const trimmed = rawText.trim()
     if (!trimmed && !media.length) return false
     sendingGuardRef.current = true
-    if (fromComposer) { setDraft(''); setAttachments([]) }
     if (feed) stick.jumpToBottom(feed)
     try {
       const ok = await sendMessage({ text: trimmed, nodes, selectedNodes, timelineClipCount, media: media.length ? media : undefined })
-      if (!ok && fromComposer) setDraft((cur) => cur || rawText)
+      if (ok && fromComposer) {
+        if (draftRef.current === rawText) setDraft('')
+        if (media.length) setAttachments((cur) => cur.filter((a) => !a.media || !media.includes(a.media)))
+      }
       return ok
     } catch {
-      if (fromComposer) setDraft((cur) => cur || rawText)
       return false
     } finally {
       sendingGuardRef.current = false
     }
-  }, [closed, sending, uploadingCount, readyMedia, feed, stick, sendMessage, nodes, selectedNodes, timelineClipCount])
+  }, [closed, sending, uploadingCount, readyMedia, feed, stick, sendMessage, nodes, selectedNodes, timelineClipCount, draftRef, setDraft, setAttachments])
 
   const onEditResend = useCallback((message: ChatMessage) => {
     setDraft((cur) => (cur ? `${cur}\n${message.text}` : message.text))
     inputRef.current?.focus({ preventScroll: true })
-  }, [])
+  }, [setDraft])
   const onQuote = useCallback((message: ChatMessage) => {
     const quoted = message.text.trim().split('\n').map((line) => `> ${line}`).join('\n')
     setDraft((cur) => `${cur ? `${cur}\n` : ''}${quoted}\n`)
     inputRef.current?.focus({ preventScroll: true })
-  }, [])
+  }, [setDraft])
 
   const chatInteraction = useMemo<ChatInteraction>(
     () => ({ sendUserText: (text: string) => dispatchText(text, false), busy: sending || closed, sessionId }),
@@ -229,7 +268,7 @@ export function StudioContainerDirector(props: StudioContainerDirectorProps) {
     onPeekTapeRecordPayload: (t, o, e) => chat.peekTapeRecordPayload(sessionId, t, o, e),
     onFetchUserMessagePayload: (m, e, s) => chat.fetchUserMessagePayload(sessionId, m, e, s),
     onPeekUserMessagePayload: (m, e) => chat.peekUserMessagePayload(sessionId, m, e),
-  }), [dispatchText, startNewSession, retryMessage, chat, sessionId, activeAgent.id, onEditResend, onQuote])
+  }), [dispatchText, startNewSession, retryMessage, chat, sessionId, activeAgent.id, onEditResend, onQuote, setDraft])
 
   const turnActivity = useMemo<TurnActivityInfo | null>(() => {
     void liveVersion
@@ -410,6 +449,9 @@ export function StudioContainerDirector(props: StudioContainerDirectorProps) {
 
       <footer className="border-t border-border px-3 pt-2.5 pb-[max(12px,env(safe-area-inset-bottom,0px))] flex flex-col gap-2 shrink-0">
         <div className="flex flex-col gap-1.5 px-2.5 py-2 border border-border rounded-lg bg-bg/60 focus-within:border-accent">
+          {draftRef.restored && !closed && (
+            <p role="status" className="text-caption text-muted">已恢复文字草稿，发送前请核对节点引用。</p>
+          )}
           {fileDrag && (
             <output className="block rounded-md border border-dashed border-accent bg-accent-soft p-3 text-center text-meta text-accent">
               松开以上传视频、图片、音频或文档

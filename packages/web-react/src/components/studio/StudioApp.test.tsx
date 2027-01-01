@@ -206,6 +206,39 @@ describe('StudioApp (OCV5-593)', () => {
     expect(screen.queryByRole('region',{name:'分镜剪辑'})).toBeNull()
   })
 
+  test('film list: 21 projects, no detail or ticket fan-out, old film during a retry and no page reset', async () => {
+    const summary = {
+      shotCount: 4, readyCount: 3, running: 0, failed: 0, stale: true, filmTakeId: 'film',
+      durationMs: 12100, version: 2, coverSha: 'c'.repeat(64), coverUrl: '/api/studio/blobs/poster?ticket=example',
+    }
+    const first = Array.from({ length: 20 }, (_, i) => project({
+      id: ID.slice(0, -2) + String(i).padStart(2, '0'), title: '作品 ' + i,
+    }))
+    const last = project({ title: '山顶', summary })
+    first[2] = { ...first[2]!, status: 'running', summary: { ...summary, running: 1 } }
+    routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
+    routes['GET /api/studio/projects'] = () => ({
+      status: 200, body: calls.at(-1)!.path.includes('?before=')
+        ? { projects: [first[19], last], next: null }
+        : { projects: first, next: 'cursor-next' },
+    })
+    mount('/studio')
+    fireEvent.click(await screen.findByRole('button', { name: '加载更多' }))
+    const old = await screen.findByRole('button', { name: '打开项目 山顶' })
+    expect(screen.getAllByTestId('studio-project-card')).toHaveLength(21)
+    expect(old).toHaveTextContent('可播 v2')
+    expect(old).toHaveTextContent('12.1 秒')
+    expect(old).toHaveTextContent('有修改未导出')
+    const retry = screen.getByRole('button', { name: '打开项目 作品 2' })
+    expect(retry).toHaveTextContent('生成中')
+    expect(retry).toHaveTextContent('已完成 3/4 镜')
+    expect(retry).toHaveTextContent('可播 v2')
+    fireEvent.click(screen.getByRole('button', { name: '已完成' }))
+    expect(screen.getAllByTestId('studio-project-card')).toHaveLength(2)
+    expect(calls.filter(c => c.path.includes('/projects') || c.path.includes('/blobs/')).map(c => c.path))
+      .toEqual(['/api/studio/projects', '/api/studio/projects?before=cursor-next'])
+  })
+
   test('home: empty project list, automatic finishing can be turned off, 全自动开拍 creates, starts and lands on planning', async () => {
     let status: StudioProject['status'] = 'draft'
     const started = { id: 'e1', ts: new Date().toISOString(), type: 'project.started', payload: {} }

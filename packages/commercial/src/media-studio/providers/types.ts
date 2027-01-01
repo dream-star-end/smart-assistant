@@ -80,6 +80,8 @@ export interface MediaRequest {
   /** voice.tts */
   text?: string
   voiceId?: string
+  speed?: number
+  emotion?: string
   durationSec?: number
   aspect?: '16:9' | '9:16' | '1:1'
   inputs?: MediaInput[]

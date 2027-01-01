@@ -27,14 +27,14 @@ import {
   WandSparkles,
   X,
 } from 'lucide-react'
-import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useBlobUrl } from '../../hooks/useBlobUrl'
 import { studioApi, studioErrorText } from '../../lib/studio/api'
+import { filmState } from '../../lib/studio/filmState'
 import { formatAgo, formatCredits } from '../../lib/studio/format'
 import type { StudioRoute } from '../../lib/studio/path'
 import {
-  ACTIVE_STATUSES,
   type ProvidersView,
   type StudioAspect,
   type StudioProject,
@@ -119,9 +119,10 @@ const FILTERS: Array<[Filter, string]> = [
 ]
 
 function matches(p: StudioProject, f: Filter): boolean {
-  if (f === 'active') return ACTIVE_STATUSES.has(p.status) || p.status === 'paused'
-  if (f === 'needs') return p.status === 'awaiting_user'
-  if (f === 'done') return p.status === 'done'
+  const state = filmState(p)
+  if (f === 'active') return state.active || state.status === 'paused'
+  if (f === 'needs') return state.needsAction
+  if (f === 'done') return state.hasFilm
   return true
 }
 
@@ -178,7 +179,9 @@ export function StudioHome(props: {
   const [promptText, promptEl] = usePrompt()
   const [brief, setBrief] = useState('')
   const [aspect, setAspect] = useState<StudioAspect>('16:9')
+  const [silent, setSilent] = useState(false)
   const [finishMode, setFinishMode] = useState<'auto' | 'titles' | 'plain'>('auto')
+  const worksEnabled = props.providers.filmFeatures?.works !== false
   const choices = props.providers.directorModels
   const [chosen, setChosen] = useState<string>(DEFAULT_CODEX_ENGINE_MODEL)
   const director = choices?.find((m) => m.id === chosen)
@@ -187,35 +190,51 @@ export function StudioHome(props: {
   const [creating, setCreating] = useState(false)
   const [projects, setProjects] = useState<StudioProject[] | null>(null)
   const [next, setNext] = useState<string | null>(null)
-  const [hasPaginated, setHasPaginated] = useState(false)
+  const hasPaginated = useRef(false)
+  const pending = useRef(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [search, setSearch] = useState('')
   const [loadError, setLoadError] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
 
   const load = useCallback(
     async (merge = false) => {
+      if (pending.current && merge) return
+      pending.current = true
       try {
         const page = await studioApi.listProjects(auth)
         setProjects((cur) => {
           if (!merge || !cur || cur.length === 0) return page.projects
-          const freshIds = new Set(page.projects.map((p) => p.id))
-          const older = cur.filter((p) => !freshIds.has(p.id))
-          return [...page.projects, ...older]
+          const existing = new Map(cur.map((p) => [p.id, p]))
+          const fresh = page.projects.map((p) => {
+            const old = existing.get(p.id)
+            existing.delete(p.id)
+            // Tickets rotate on every refresh. Do not redownload unchanged posters.
+            if (p.summary?.coverSha && old?.summary?.coverUrl && p.summary.coverSha === old.summary.coverSha) {
+              return { ...p, summary: { ...p.summary, coverUrl: old.summary.coverUrl } }
+            }
+            return p
+          })
+          return [...fresh, ...existing.values()]
         })
-        if (!merge || !hasPaginated) setNext(page.next)
+        if (!merge || !hasPaginated.current) setNext(page.next)
         setLoadError(null)
       } catch (err) {
         if (!merge) setLoadError(studioErrorText(err))
+      } finally {
+        pending.current = false
       }
     },
-    [auth, hasPaginated],
+    [auth],
   )
 
   useEffect(() => {
+    hasPaginated.current = false
     void load(false)
   }, [load])
 
   // Poll only while something is in flight, and never in a hidden tab.
-  const anyActive = projects?.some((p) => ACTIVE_STATUSES.has(p.status)) ?? false
+  const anyActive = projects?.some((p) => filmState(p).active) ?? false
   useEffect(() => {
     if (!anyActive) return
     const id = window.setInterval(() => {
@@ -225,10 +244,12 @@ export function StudioHome(props: {
   }, [anyActive, load])
 
   const loadMore = async () => {
-    if (!next) return
+    if (!next || pending.current) return
+    pending.current = true
+    setLoadingMore(true)
     try {
       const page = await studioApi.listProjects(auth, next)
-      setHasPaginated(true)
+      hasPaginated.current = true
       setProjects((cur) => {
         const existing = cur ?? []
         const seen = new Set(existing.map((p) => p.id))
@@ -237,6 +258,9 @@ export function StudioHome(props: {
       setNext(page.next)
     } catch (err) {
       toast(studioErrorText(err), 'error')
+    } finally {
+      pending.current = false
+      setLoadingMore(false)
     }
   }
 
@@ -261,11 +285,12 @@ export function StudioHome(props: {
   }
 
   const start = async () => {
-    const text = brief.trim()
-    if (!text || creating || unavailable) return
+    const text = brief.trim() + (silent ? '\n声音要求：无旁白。' : '')
+    if (text.length > BRIEF_MAX) return toast('请缩短影片需求，留出声音说明的位置。', 'error')
+    if (!brief.trim() || creating || unavailable) return
     const choice = await confirm({
       title: '确认全自动开拍？',
-      body: `将按你的需求自动编写分镜并生成 ${sec} 秒（${aspect}）的画面、配音与成片，按实际生成步骤消耗账户积分${userCredits != null ? `（当前余额 ${formatCredits(userCredits)} 积分）` : ''}。如需先审阅分镜与预估积分再扣费，可选择「先生成分镜方案」。`,
+      body: `将按你的需求自动编写分镜并生成 ${sec} 秒（${aspect}）的画面${silent ? '' : '、配音'}与成片，按实际生成步骤消耗账户积分${userCredits != null ? `（当前余额 ${formatCredits(userCredits)} 积分）` : ''}。如需先审阅分镜与预估积分再扣费，可选择「先生成分镜方案」。`,
       confirmText: '确认全自动开拍',
       altText: '先生成分镜方案',
       cancelText: '取消',
@@ -275,7 +300,7 @@ export function StudioHome(props: {
     setCreating(true)
     try {
       const project = await studioApi.createProject(auth, {
-        title: titleFromBrief(text),
+        title: titleFromBrief(brief),
         brief: text,
         aspect,
         targetSec: sec,
@@ -287,7 +312,7 @@ export function StudioHome(props: {
       // brief page. A start that fails leaves a draft there, with its own 全自动开始 to retry.
       try {
         await studioApi.start(auth, project.id)
-        navigate({ kind: 'project', id: project.id, page: 'board' })
+        navigate({ kind: 'project', id: project.id, page: 'board', ...(worksEnabled ? { film: true as const } : {}) })
         return
       } catch (err) {
         toast(`项目已创建，但没能开拍：${studioErrorText(err)}`, 'error')
@@ -313,7 +338,7 @@ export function StudioHome(props: {
       if (!trimmed || trimmed === p.title) return
       try {
         const updated = await studioApi.updateProject(auth, p.id, p.rev, { title: trimmed })
-        setProjects((cur) => (cur ? cur.map((item) => (item.id === p.id ? updated : item)) : cur))
+        setProjects((cur) => (cur ? cur.map((item) => (item.id === p.id ? { ...item, ...updated } : item)) : cur))
         toast(`已重命名为「${updated.title}」`, 'success')
       } catch (err) {
         toast(studioErrorText(err), 'error')
@@ -344,8 +369,9 @@ export function StudioHome(props: {
   )
 
   const shown = useMemo(
-    () => (projects ?? []).filter((p) => matches(p, filter)),
-    [projects, filter],
+    () => (projects ?? []).filter((p) => matches(p, filter) &&
+      (p.title || '未命名影片').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())),
+    [projects, filter, search],
   )
   const label = { auto: '自动精剪', titles: '仅片头字幕', plain: '基础剪辑' }[finishMode]
 
@@ -454,10 +480,16 @@ export function StudioHome(props: {
                 <Timer />
                 {sec} 秒
               </button>
-              <span className="st-chip st-home-chip-static" aria-label="默认包含旁白">
+              <button
+                type="button"
+                className="st-chip st-home-chip"
+                aria-pressed={silent}
+                aria-label={silent ? '无旁白，切换为默认旁白' : '默认旁白，切换为无旁白'}
+                onClick={() => setSilent(!silent)}
+              >
                 <Mic />
-                <span className="st-hide-sm">默认旁白</span>
-              </span>
+                {silent ? '无旁白' : '默认旁白'}
+              </button>
               <button
                 type="button"
                 className="st-chip st-home-chip"
@@ -556,6 +588,16 @@ export function StudioHome(props: {
           </h2>
           {projects ? <span className="st-cap">{projects.length}</span> : null}
           <div style={{ flex: 1 }} />
+          {(projects?.length || search) ? (
+            <input
+              className="w-40 max-w-full min-h-8 max-sm:min-h-11 rounded-lg border border-border bg-surface px-3 text-meta max-md:text-base text-fg"
+              type="search"
+              aria-label="搜索已加载的项目"
+              placeholder="搜索已加载的项目"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          ) : null}
           <fieldset className="st-seg st-home-filter" aria-label="筛选项目">
             {FILTERS.map(([f, label]) => (
               <button
@@ -575,9 +617,14 @@ export function StudioHome(props: {
           shown={shown}
           loadError={loadError}
           hasMore={Boolean(next)}
+          loadingMore={loadingMore}
           onRetry={() => void load()}
           onLoadMore={() => void loadMore()}
-          onOpen={(id) => navigate({ kind: 'project', id, page: 'board' })}
+          onOpen={(id) => {
+            const p = shown.find((item) => item.id === id)
+            const asFilm = worksEnabled && p && (p.status !== 'draft' || p.summary?.filmTakeId || p.summary?.shotCount)
+            navigate({ kind: 'project', id, page: 'board', ...(asFilm ? { film: true as const } : {}) })
+          }}
           onRename={(p) => void renameProject(p)}
           onDelete={(p) => void deleteProject(p)}
         />
@@ -620,10 +667,14 @@ function ProjectCard({
   onRename: () => void
   onDelete: () => void
 }) {
-  const active = ACTIVE_STATUSES.has(p.status)
-  const coverSha = projectCoverSha(p)
-  const coverUrl = useBlobUrl(auth, coverSha)
-  const stageWidth = p.status === 'composing' ? 85 : p.status === 'running' ? 55 : 22
+  const state = filmState(p)
+  const coverSha = p.summary?.coverSha ?? projectCoverSha(p)
+  const [failedUrl, setFailedUrl] = useState('')
+  const [failedRenewal, setFailedRenewal] = useState('')
+  const inlineUrl = p.summary?.coverUrl
+  const renewed = useBlobUrl(auth, inlineUrl && inlineUrl !== failedUrl ? null : coverSha)
+  const coverUrl = inlineUrl && inlineUrl !== failedUrl ? inlineUrl : (renewed !== failedRenewal ? renewed : null)
+  const seconds = p.summary?.durationMs ? Math.round(p.summary.durationMs / 100) / 10 : null
   const displayName = p.title || '未命名影片'
   return (
     <div
@@ -647,6 +698,7 @@ function ProjectCard({
           {coverUrl ? (
             <img
               src={coverUrl}
+              onError={() => coverUrl === inlineUrl ? setFailedUrl(coverUrl) : setFailedRenewal(coverUrl)}
               alt=""
               className="st-media-fill"
               loading="lazy"
@@ -662,19 +714,16 @@ function ProjectCard({
             </div>
           )}
           <div style={{ position: 'absolute', left: 10, top: 10 }}>
-            <StatusChip status={p.status} onMedia={Boolean(coverUrl)} />
+            <StatusChip status={state.status} onMedia={Boolean(coverUrl)} />
           </div>
           <div className="st-pcard-overlay st-only-sm" aria-hidden="true">
             {displayName}
           </div>
-          {active ? (
-            <>
-              <div className="st-gen" />
-              <div className="st-genbar">
-                <i style={{ width: `${stageWidth}%` }} />
-              </div>
-            </>
-          ) : null}
+          {state.active && state.shotCount > 0 && (
+            <div className="st-genbar">
+              <i style={{ width: `${(100 * state.readyCount) / state.shotCount}%` }} />
+            </div>
+          )}
         </div>
         <div style={{ padding: '12px 14px 14px' }}>
           <div
@@ -688,9 +737,16 @@ function ProjectCard({
           >
             {displayName}
           </div>
-          <div className="st-cap st-row" style={{ marginTop: 4, gap: 6 }}>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-fg">
+            {state.plan && <strong>看分镜与预估</strong>}
+            {state.failed > 0 && <strong className="text-danger">{state.failed} 项失败</strong>}
+            {state.hasFilm && p.summary?.version && <span>可播 v{p.summary.version}</span>}
+            {state.stale && state.hasFilm && <span className="text-muted">有修改未导出</span>}
+            {state.shotCount > 0 && <span>已完成 {state.readyCount}/{state.shotCount} 镜</span>}
+          </div>
+          <div className="st-cap st-row" style={{ marginTop: 4, gap: 6, flexWrap: 'wrap' }}>
             <span>
-              {p.aspect} · {p.targetSec} 秒 · 已用 {formatCredits(p.spentCredits)} 积分
+              {p.aspect} · {seconds ? `${seconds} 秒` : `目标 ${p.targetSec} 秒`} · 已用 {formatCredits(p.spentCredits)} 积分
             </span>
             <span style={{ flex: 1 }} />
             <span>{formatAgo(p.updatedAt)}</span>
@@ -708,6 +764,7 @@ function StudioProjectsList({
   shown,
   loadError,
   hasMore,
+  loadingMore,
   onRetry,
   onLoadMore,
   onOpen,
@@ -719,6 +776,7 @@ function StudioProjectsList({
   shown: StudioProject[]
   loadError: string | null
   hasMore: boolean
+  loadingMore: boolean
   onRetry: () => void
   onLoadMore: () => void
   onOpen: (id: string) => void
@@ -770,8 +828,8 @@ function StudioProjectsList({
       )}
       {hasMore ? (
         <div style={{ textAlign: 'center', marginTop: 16 }}>
-          <button type="button" className="st-btn st-btn-sm" onClick={onLoadMore}>
-            加载更多
+          <button type="button" className="st-btn st-btn-sm" disabled={loadingMore} onClick={onLoadMore}>
+            {loadingMore ? '加载中…' : '加载更多'}
           </button>
         </div>
       ) : null}

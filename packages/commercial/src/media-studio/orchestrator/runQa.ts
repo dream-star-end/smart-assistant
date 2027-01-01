@@ -17,7 +17,7 @@ import { bookTaskCharge, overBudget } from './budget.js'
 import { directorModelOf } from './directorModel.js'
 import type { ExecuteDeps } from './execute.js'
 import { withLease } from './lease.js'
-import type { BibleEntry, ShotSpecForPrompt } from './prompts.js'
+import { shotBible, type BibleEntry, type ShotSpecForPrompt } from './prompts.js'
 import {
   MAX_QA_ATTEMPTS,
   QA_REASON_TEXT,
@@ -125,16 +125,18 @@ async function loadContext(
   const spec = s?.spec ?? {}
   const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
   const dur = Number(spec.durationSec)
+  const selected = shotBible(spec, assets.rows)
   return {
     label: s ? `#${s.ordinal + 1}` : '镜头',
     shot: {
+      ...spec,
       ...(str(spec.title) ? { title: str(spec.title) } : {}),
       ...(str(spec.framing) ? { framing: str(spec.framing) } : {}),
       ...(str(spec.action) ? { action: str(spec.action) } : {}),
       ...(Number.isFinite(dur) && dur > 0 ? { durationSec: dur } : {}),
     },
-    bible: assets.rows.map((a) => ({ kind: a.kind, name: a.name, descriptor: a.descriptor })),
-    refShas: assets.rows.flatMap((a) => (a.blob_sha ? [a.blob_sha] : [])).slice(0, 3),
+    bible: selected.map((a) => ({ kind: a.kind, name: a.name, descriptor: a.descriptor })),
+    refShas: selected.flatMap((a) => (a.blob_sha ? [a.blob_sha] : [])).slice(0, 3),
   }
 }
 

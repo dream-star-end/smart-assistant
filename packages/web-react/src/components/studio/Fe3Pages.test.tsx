@@ -187,7 +187,9 @@ describe('FinalPage (OCV5-593 FE-3)', () => {
         `/blob/${'a'.repeat(64)}`,
       ),
     )
-    expect(screen.getByText('质量评估全部通过')).toBeInTheDocument()
+    expect(screen.getByText('文件检查通过')).toBeInTheDocument()
+    expect(screen.getByText('尚未完成音画审片')).toBeInTheDocument()
+    expect(screen.queryByText('质量评估全部通过')).not.toBeInTheDocument()
     expect(screen.getByText('-16.1 LUFS')).toBeInTheDocument()
     expect(screen.getByText('已用 742 积分')).toBeInTheDocument()
     expect(screen.queryByText('742 / 2,000')).not.toBeInTheDocument()

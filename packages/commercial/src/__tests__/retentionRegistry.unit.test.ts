@@ -15,6 +15,13 @@ const historical = "model_pricing_0903_cw_backup";
 const metadata = HISTORICAL_MANUAL_TABLES[historical]!;
 const clean = { undeclared: [], phantom: [] };
 
+test("studio version history and replay receipts are durable for the owning project's lifetime", () => {
+  for (const table of ["studio_cut_revisions", "studio_run_receipts"]) {
+    assert.deepEqual(RETENTION_REGISTRY[table], { kind: "durable" });
+    assert.ok(FRESH_RETENTION_TABLES.includes(table), table);
+  }
+});
+
 test("host move receipts and bindings are required permanent ledgers (OCV5-1381)", () => {
   for (const table of ["v5_move_batches", "v5_move_bindings"]) {
     assert.equal(RETENTION_REGISTRY[table]?.kind, "permanent-ledger", table);

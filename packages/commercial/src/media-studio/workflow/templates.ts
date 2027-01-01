@@ -1,12 +1,14 @@
 // OCV5-1378 Built-in Media Studio starter workflow templates.
 
+import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
+import { workflowMusicRoute } from './audioNodes.js'
 import type { WorkflowTemplate } from './types.js'
 
 export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   {
     id: 'builtin-short-film',
     name: '短视频全流程',
-    description: '提示词 → 双镜头生图 → 图生视频 → 配音 + 原创配乐 → 多轨合成导出',
+    description: '双镜头图生视频，含旁白、自动字幕与 Flow 原创配乐',
     category: 'video',
     builtin: true,
     graph: {
@@ -68,10 +70,17 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
           config: { text: '', channel: 'minimax', speed: 1 },
         },
         {
+          refId: 'stt1',
+          kind: 'proc_stt',
+          label: '旁白字幕',
+          position: { x: 740, y: 580 },
+          config: { language: 'zh' },
+        },
+        {
           refId: 'bgm1',
           kind: 'gen_music',
           label: '氛围配乐',
-          position: { x: 740, y: 580 },
+          position: { x: 740, y: 850 },
           config: { prompt: '温暖克制的独立电影钢琴与大提琴配乐', instrumental: true, bpm: 84, channel: 'flow-music' },
         },
         {
@@ -90,6 +99,8 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
         { sourceRef: 'p_vo', sourcePort: 'text', targetRef: 'tts1', targetPort: 'text' },
         { sourceRef: 'vid1', sourcePort: 'video', targetRef: 'cut1', targetPort: 'video' },
         { sourceRef: 'vid2', sourcePort: 'video', targetRef: 'cut1', targetPort: 'video' },
+        { sourceRef: 'tts1', sourcePort: 'audio', targetRef: 'stt1', targetPort: 'audio' },
+        { sourceRef: 'stt1', sourcePort: 'cues', targetRef: 'cut1', targetPort: 'cues' },
         { sourceRef: 'tts1', sourcePort: 'audio', targetRef: 'cut1', targetPort: 'audio' },
         { sourceRef: 'bgm1', sourcePort: 'audio', targetRef: 'cut1', targetPort: 'audio' },
       ],
@@ -97,8 +108,8 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   },
   {
     id: 'builtin-image-to-cinema',
-    name: '单图→4K 动态大片',
-    description: '提示词 → 高精文生图 → 4K 超分 → 图生视频 → 配乐合成',
+    name: '4K 首帧 · 1080p 成片',
+    description: '先超分静图，再做运镜，配 Flow 原创音乐。需要 4K 视频请另加视频超分',
     category: 'cinema',
     builtin: true,
     graph: {
@@ -120,7 +131,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
         {
           refId: 'up1',
           kind: 'proc_upscale',
-          label: '画质超分',
+          label: '首帧超分至 4K',
           position: { x: 700, y: 120 },
           config: { scale: '4k' },
         },
@@ -141,7 +152,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
         {
           refId: 'cut1',
           kind: 'compose_cut',
-          label: '成品导出',
+          label: '1080p 成片导出',
           position: { x: 1360, y: 220 },
           config: { resolution: '1080p', subtitles: 'none', ducking: false },
         },
@@ -157,8 +168,8 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   },
   {
     id: 'builtin-ab-compare',
-    name: '双模型并行出图对比',
-    description: '同一提示词并行跑两套图像模型，在画布内 A/B 对比并采纳最佳画面继续生视频',
+    name: 'A/B 双版出图对比',
+    description: '默认同模型出两版，可分别换模型。先对比并采纳一版，再生成视频',
     category: 'compare',
     builtin: true,
     graph: {
@@ -173,14 +184,14 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
         {
           refId: 'imgA',
           kind: 'gen_image',
-          label: '方案 A · 主图像模型',
+          label: '方案 A · 可选模型',
           position: { x: 380, y: 40 },
           config: { prompt: '', provider: '', model: '', aspect: '1:1', mode: 't2i' },
         },
         {
           refId: 'imgB',
           kind: 'gen_image',
-          label: '方案 B · 备选图像模型',
+          label: '方案 B · 可选模型',
           position: { x: 380, y: 320 },
           config: { prompt: '', provider: '', model: '', aspect: '1:1', mode: 't2i' },
         },
@@ -189,7 +200,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
           kind: 'compare_select',
           label: 'A/B 画质对比采纳',
           position: { x: 750, y: 180 },
-          config: { selectedSlot: 'in_a', mediaKind: 'image' },
+          config: { selectedSlot: '', mediaKind: 'image' },
         },
         {
           refId: 'vid1',
@@ -210,8 +221,8 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   },
   {
     id: 'builtin-voice-mv',
-    name: '口播配音 + 字幕卡点 MV',
-    description: '口播文案 → AI 配音 → STT 自动字幕 + 曲库配乐 + 视觉质检 → 成片',
+    name: '口播配音与字幕',
+    description: '按口播生成字幕，默认无配乐。可自行选曲并在时间轴对齐节拍',
     category: 'audio',
     builtin: true,
     graph: {
@@ -247,9 +258,9 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
         {
           refId: 'bgm',
           kind: 'source_music',
-          label: '背景曲库',
+          label: '背景曲库（可选）',
           position: { x: 720, y: 340 },
-          config: { providerId: 'music-catalog', trackId: '', title: '' },
+          config: { providerId: 'music-catalog', trackId: '', title: '', optional: true },
         },
         {
           refId: 'cut',
@@ -273,7 +284,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
     id: 'builtin-continuity-series',
     name: '多镜连贯短片 · 尾帧接力 + 角色锚点',
     description:
-      '角色/场景定妆锚点 → 镜头 01 首帧与视频 → 提取尾帧 → 镜头 02 尾帧接力 + 锚点防漂移 → 跨镜一致性质检 → 影调统一与接力微裁合成',
+      '定妆图锁定首帧，第二镜承接上镜尾帧，再对照定妆图检查一致性',
     category: 'video',
     builtin: true,
     graph: {
@@ -365,10 +376,8 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
         { sourceRef: 'p_shot1', sourcePort: 'text', targetRef: 'img_shot1', targetPort: 'text' },
         { sourceRef: 'img_char', sourcePort: 'image', targetRef: 'img_shot1', targetPort: 'image' },
         { sourceRef: 'img_shot1', sourcePort: 'image', targetRef: 'vid1', targetPort: 'image' },
-        { sourceRef: 'img_char', sourcePort: 'image', targetRef: 'vid1', targetPort: 'image_ref' },
         { sourceRef: 'vid1', sourcePort: 'video', targetRef: 'ext1', targetPort: 'video' },
         { sourceRef: 'ext1', sourcePort: 'image', targetRef: 'vid2', targetPort: 'image' },
-        { sourceRef: 'img_char', sourcePort: 'image', targetRef: 'vid2', targetPort: 'image_ref' },
         { sourceRef: 'vid2', sourcePort: 'video', targetRef: 'qa1', targetPort: 'video' },
         { sourceRef: 'img_char', sourcePort: 'image', targetRef: 'qa1', targetPort: 'image_ref' },
         { sourceRef: 'vid1', sourcePort: 'video', targetRef: 'cut1', targetPort: 'video' },
@@ -377,3 +386,61 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
     },
   },
 ]
+
+/** Resolve starters per user, not globally. A missing generation service must
+ * never select another paid provider. Existing workflows are never rewritten. */
+export function builtinTemplatesFor(
+  userId: string,
+  creative?: Pick<CreativeRunner, 'allowed' | 'capabilities'> | null,
+): readonly WorkflowTemplate[] {
+  if (creative === undefined) return BUILTIN_WORKFLOW_TEMPLATES
+  const cap = creative?.allowed(userId) ? creative.capabilities(userId) : null
+  const music = Boolean(workflowMusicRoute('flow-music', cap))
+  const captions = Boolean(cap?.engine && !cap.audioOnly)
+  if (music && captions) return BUILTIN_WORKFLOW_TEMPLATES
+  return BUILTIN_WORKFLOW_TEMPLATES.map(tpl => {
+    const optionalMusic = !music && tpl.graph.nodes.some(n => n.kind === 'gen_music')
+    const noStt = !captions && tpl.graph.nodes.some(n => n.kind === 'proc_stt')
+    if (!optionalMusic && !noStt) return tpl
+    const skipped = new Set(tpl.graph.nodes.filter(n => noStt && n.kind === 'proc_stt').map(n => n.refId))
+    const nodes = tpl.graph.nodes.filter(n => !skipped.has(n.refId)).map(n => {
+      if (optionalMusic && n.kind === 'gen_music') {
+        return {
+          ...n,
+          kind: 'source_music' as const,
+          label: '默认无配乐 · 可选曲',
+          config: { providerId: 'music-catalog', trackId: '', title: '', optional: true },
+        }
+      }
+      if (noStt && n.kind === 'compose_cut') return { ...n, config: { ...n.config, subtitles: 'none' } }
+      return n
+    })
+    const edges = tpl.graph.edges.filter(e => !skipped.has(e.sourceRef) && !skipped.has(e.targetRef))
+    const desc = tpl.id === 'builtin-image-to-cinema' ? '超分静图后生成动态画面'
+      : tpl.id === 'builtin-short-film' ? '双镜头图生视频与旁白' : '按口播编排画面'
+    return {
+      ...tpl,
+      name: noStt && tpl.id === 'builtin-voice-mv' ? '口播配音（无字幕）' : tpl.name,
+      description: [
+        desc,
+        noStt ? '字幕识别不可用' : nodes.some(n => n.kind === 'proc_stt') ? '自动字幕' : '',
+        nodes.some(n => n.kind === 'gen_music') ? 'Flow 原创配乐' : '默认无配乐，可自行选曲',
+      ].filter(Boolean).join(' · '),
+      graph: { nodes, edges },
+    }
+  })
+}
+
+// Old assistant messages may use the display name instead of the immutable id.
+const PREVIOUS_NAMES = new Map([
+  ['单图→4K 动态大片', 'builtin-image-to-cinema'],
+  ['双模型并行出图对比', 'builtin-ab-compare'],
+  ['口播配音 + 字幕卡点 MV', 'builtin-voice-mv'],
+  ['口播配音与字幕', 'builtin-voice-mv'],
+  ['口播配音（无字幕）', 'builtin-voice-mv'],
+])
+
+export function findBuiltinTemplate(templates: readonly WorkflowTemplate[], value: string) {
+  const id = PREVIOUS_NAMES.get(value) ?? value
+  return templates.find(template => template.id === id || template.name === value)
+}

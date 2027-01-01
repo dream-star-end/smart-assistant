@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryAuthSession } from "../lib/authSession";
+import { StudioApiError } from "../lib/studio/api";
 import { projectDirectorTurns } from "../lib/studio/directorMessages";
 import type { StudioProjectView } from "../lib/studio/types";
 import { studioWorkflowApi } from "../lib/studio/workflowApi";
@@ -186,5 +187,77 @@ describe("Director chat projection and stream fencing", () => {
     expect(transport).toHaveBeenCalledTimes(2);
     expect(result.current.directorTurns.at(-1)).toMatchObject({ status: "canceled", text: "" });
     expect(result.current.streaming).toBe(false);
+  });
+});
+
+
+describe("Workflow submission receipts", () => {
+  const accepted = { runId: "run", queuedNodeIds: ["cut"], immediateNodeIds: [] };
+
+  it("checks without posting a second job; an explicit redo after confirmation has a new operation ID", async () => {
+    const run = vi.spyOn(studioWorkflowApi, "runWorkflow")
+      .mockRejectedValueOnce(new TypeError("lost response"))
+      .mockResolvedValue(accepted);
+    const sync = vi.fn();
+    const refresh = vi.fn();
+    const { result } = renderHook(() => useStudioWorkflow(auth, "p", view, refresh, sync));
+    const submit = () => result.current.runNodes("single", ["cut"], false, "rev-1");
+    await act(async () => {
+      await expect(submit()).rejects.toMatchObject({ code: "STUDIO_RUN_NEEDS_RECEIPT" });
+    });
+    expect(result.current.runNotice?.phase).toBe("unknown");
+    await act(async () => {
+      await expect(submit()).rejects.toMatchObject({ code: "STUDIO_RUN_NEEDS_RECEIPT" });
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    await act(async () => { expect(await result.current.runNotice!.check()).toBe(true); });
+    const original = run.mock.calls[0]![2];
+    expect(original).toMatchObject({ expectedRevisionId: "rev-1", operationId: expect.any(String) });
+    expect(run.mock.calls[1]![2]).toEqual({ ...original, receiptOnly: true });
+    expect(result.current.runNotice).toBeNull();
+    expect(sync).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await act(async () => { await submit(); });
+    expect(run.mock.calls[2]![2].operationId).not.toEqual(original.operationId);
+  });
+
+  it("a missing receipt allows explicit retry with the same key, not a new job or stale optimistic state", async () => {
+    const run = vi.spyOn(studioWorkflowApi, "runWorkflow")
+      .mockResolvedValueOnce({ ...accepted, runId: "" })
+      .mockRejectedValueOnce(new StudioApiError(404, "STUDIO_RECEIPT_MISSING", "not recorded"))
+      .mockResolvedValue(accepted);
+    const sync = vi.fn();
+    const { result } = renderHook(() => useStudioWorkflow(auth, "p", view, noop, sync));
+    const submit = () => result.current.runNodes("dirty", ["cut", "shot"], true, null);
+    await act(async () => { await expect(submit()).rejects.toMatchObject({ code: "STUDIO_RUN_NEEDS_RECEIPT" }); });
+    await act(async () => { expect(await result.current.runNotice!.check()).toBe(false); });
+    expect(result.current.runNotice?.phase).toBe("missing");
+    expect(run).toHaveBeenCalledTimes(2);
+    await act(async () => { expect((await submit()).reconciled).toBe(true); });
+    const original = run.mock.calls[0]![2];
+    expect(original).toMatchObject({ restrictToNodeIds: true, expectedRevisionId: null });
+    expect(run.mock.calls[1]![2]).toEqual({ ...original, receiptOnly: true });
+    expect(run.mock.calls[2]![2]).toEqual(original);
+    expect(result.current.runNotice).toBeNull();
+    expect(sync).not.toHaveBeenCalled();
+  });
+
+  it("does not consume a new revision or project and never treats a rejected edit as a lost receipt", async () => {
+    const run = vi.spyOn(studioWorkflowApi, "runWorkflow")
+      .mockRejectedValueOnce(new StudioApiError(502, "HTTP_502", "gateway"))
+      .mockResolvedValueOnce(accepted)
+      .mockRejectedValueOnce(new StudioApiError(409, "STUDIO_REVISION_CHANGED", "head changed"))
+      .mockResolvedValue(accepted);
+    const { result, rerender } = renderHook((id: string) => useStudioWorkflow(auth, id, view, noop), { initialProps: "p" });
+    const submit = (id: string) => result.current.runNodes("single", ["cut"], false, id);
+    await act(async () => { await expect(submit("old")).rejects.toMatchObject({ code: "STUDIO_RUN_NEEDS_RECEIPT" }); });
+    await act(async () => { await submit("new"); });
+    expect(result.current.runNotice?.phase).toBe("unknown");
+    rerender("other");
+    expect(result.current.runNotice).toBeNull();
+    await act(async () => { await expect(submit("old")).rejects.toMatchObject({ code: "STUDIO_REVISION_CHANGED" }); });
+    expect(result.current.runNotice).toBeNull();
+    await act(async () => { await submit("old"); });
+    expect(new Set(run.mock.calls.map(([, , body]) => body.operationId)).size).toBe(4);
   });
 });

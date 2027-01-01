@@ -1,12 +1,25 @@
 import { setImmediate as yieldTurn } from 'node:timers/promises'
+import { readFilmPlan } from '../orchestrator/filmPlan.js'
 import type { SubtitleCue } from './ass.js'
 
 export type Score = 'warm' | 'bright' | 'night'
-export type Finish = { title?: string; score?: Score }
+export type Finish = {
+  title?: string
+  plain?: boolean
+  score?: Score
+  endingSec?: number
+  strictTargetSec?: number
+  silent?: boolean
+  ambientRequested?: boolean
+  noMusic?: boolean
+  noVoice?: boolean
+}
 
 // Only opt-in projects. Never turn a creative tool/API quota into an implicit background job.
 export function finishFor(settings: Record<string, unknown>, brief = ''): Finish | undefined {
-  if (settings.finishMode !== 'auto' && settings.finishMode !== 'titles') return undefined
+  const plan = readFilmPlan(settings)
+  const polish = settings.finishMode === 'auto' || settings.finishMode === 'titles'
+  if (!polish && !plan) return undefined
   const raw = typeof settings.filmTitle === 'string' ? settings.filmTitle.trim() : ''
   const title =
     raw &&
@@ -15,24 +28,36 @@ export function finishFor(settings: Record<string, unknown>, brief = ''): Finish
     )
       ? raw
       : undefined
+  const lockedEnd = plan?.titlePlacement === 'end'
+  const finish: Finish = {
+    title: lockedEnd ? raw : !polish || plan?.titlePlacement === 'none' ? undefined : title,
+    ...(!polish ? { plain: true } : {}),
+    ...(lockedEnd ? { endingSec: plan.titleDurationSec } : {}),
+    ...(plan?.strictDuration ? { strictTargetSec: plan.targetSec } : {}),
+    ...(plan?.silent ? { silent: true } : {}),
+    ...(plan?.noVoice ? { noVoice: true } : {}),
+    ...(plan?.noMusic ? { noMusic: true } : {}),
+    ...(plan?.ambientRequested ? { ambientRequested: true } : {}),
+  }
   const music = settings.music as { mood?: unknown } | null
   const mood = typeof music?.mood === 'string' ? music.mood.trim() : ''
   const mute =
     /(?:无|禁用|不要|不加|去掉|不用|不需要|关闭|禁止|不配)(?:任何|背景|自动|加|使用)*(?:配乐|音乐|BGM|乐)|静音|仅旁白|纯旁白|no (?:background )?music|without music/i
   if (
     settings.finishMode !== 'auto' ||
+    plan?.noMusic ||
     !mood ||
     settings.musicTakeId ||
     mute.test(brief) ||
     mute.test(mood)
   )
-    return { title }
+    return finish
   const score = /轻快|欢|明快|活泼|bright|happy|playful/i.test(mood)
     ? 'bright'
     : /夜|忧|悬|深沉|伤感|dark|night|sad/i.test(mood)
       ? 'night'
       : 'warm'
-  return { title, score }
+  return { ...finish, score }
 }
 
 // Split narration at clause boundaries, not arbitrary UTF-16 offsets. Preserve source

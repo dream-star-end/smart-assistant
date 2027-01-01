@@ -40,5 +40,9 @@ describe('studio paths (OCV5-593)', () => {
       expect(parseStudioPath(studioHref(r))).toEqual(r)
     }
     expect(studioHref({ kind: 'home' })).toBe('/studio')
+    expect(parseStudioPath(`/studio/p/${ID}`, '?view=film')).toEqual({
+      kind: 'project', id: ID, page: 'board', film: true,
+    })
+    expect(studioHref({ kind: 'project', id: ID, page: 'board', film: true })).toBe(`/studio/p/${ID}?view=film`)
   })
 })

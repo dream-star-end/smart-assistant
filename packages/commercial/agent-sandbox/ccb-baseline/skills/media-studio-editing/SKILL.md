@@ -47,7 +47,7 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 
 当 `workflowTimeline` 配置了非空 `clips` 或 `audioTracks` 时，`compose_cut` 优先按时间轴执行帧级裁剪、逐段转场与混音：
 
-1. **导出当前时间轴**：`oc-studio timeline get <pid> --json`。
+1. **导出当前时间轴**：`oc-studio timeline get <pid> --json`。核对 `cutHistory`、`timeline.revisionId`、`composeNodeId` 与项目场记。保留人工锁，模型不能代替本人确认取舍。仅求建议不写入。
 2. **逐镜去废帧（`clips[].inSec` / `outSec`）**：
    - 生成式视频起幅常有 `0.12s–0.25s` 静止起步帧，结尾常有 `0.08s–0.20s` 减速或伪影，结合 `analyze` 与抽帧精准收紧 `inSec`/`outSec`（单段有效时长保持 `0.5s–60s`）。
    - 经 `proc_extract_frame(offsetSec=0.08)` 尾帧接力的下一镜，首帧与上镜尾帧高度重合，在 `inSec` 裁掉起始 `0.08s–0.12s` 消除接缝顿挫。
@@ -58,7 +58,8 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
    - **J-cut（声音先行）**：将下一镜口播或环境先导音的 `startSec` 比画面切入点提前 `0.15s–0.45s`，让听觉自然牵引视觉切镜。
    - **L-cut（余音延留）**：画面切向反应镜头、B-roll 空镜或数据包装卡，让上一句讲解尾音延续 `0.25s–0.60s` 后收束。
    - **静音修剪与防爆音微淡入淡出**：结合 `suggestedTrim` 设置 `inSec` / `outSec` 裁去冗长首尾空白（句间保留 `0.18s–0.30s` 自然呼吸气口），并统一加上 `fadeInSec: 0.04`–`0.08`、`fadeOutSec: 0.05`–`0.10` 消除波形截断爆音（click/pop）。
-5. **写回时间轴**：`oc-studio timeline set <pid> --timeline-file timeline.json --json`。
+5. **写回时间轴**：导出的 `timeline` 对象保留 `revisionId`，或 `oc-studio timeline set <pid> --timeline-file timeline.json --expected-revision <当前版本UUID> --json`。仅首次无版本时可不传旧版本。完整提交 clips 和 audioTracks，清空时对应 `clipMode` 或 `audioMode` 显式填 `manual`，不要自动回灌。`exportMode:"timeline"` 优先用时间轴规格；`keepVideoAudio` 是独立的原声开关（布尔值）。版本冲突先刷新核差异，不去掉检查强写。
+   - 只在用户明确指定恢复时执行 `oc-studio timeline restore <pid> --revision <历史版本UUID> --expected-revision <当前版本UUID> --json`；恢复不等于渲染。重读新版本，按对应合成分支执行或导出，旧版报告不替代新版复核。
 
 ### Step 3：可编程动态包装按需介入（`oc-studio motion` · Apache 2.0 `HyperFrames`）
 
@@ -95,7 +96,7 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 | 动态包装校验与渲染入库 | `npx hyperframes lint` / `npx hyperframes check --snapshots` / `oc-studio motion render ./card --quality delivery --project <pid> --json` |
 | 外部/包装 MP4 上传 | `oc-studio upload <pid> /home/agent/.openclaude/generated/card.mp4 --json` |
 | 调整 `compose_cut` 全局项 | `oc-studio workflow patch <pid> --patch-json '{"upsertNodes":[{"id":"<cutId>","kind":"compose_cut","label":"精剪合成","config":{"grade":"film","ducking":true,"keepVideoAudio":true,"clipAudioGainDb":-18,"transitionDurSec":0.35,"subtitles":"burn","resolution":"1080p"}}]}' --json` |
-| 单跑合成与多规格导出 | `oc-studio workflow run <pid> --mode single --node <cutId> --wait --download --json` / `oc-studio export <pid> --resolution vertical --subtitles burn --wait --download --json` |
+| 单跑合成与多规格导出 | `oc-studio workflow run <pid> --mode single --node <cutId> --wait --download --json` / `oc-studio export <pid> --compose-node <cutId> --revision <当前版本UUID> --resolution vertical --subtitles burn --wait --download --json` |
 | 多时间点抽帧视觉质检 | `oc-studio extract-frame <pid> --video-node <cutId> --position timestamp --time-sec 4.2 --download --json` |
 
 ---

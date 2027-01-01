@@ -1078,6 +1078,40 @@ describe('studio orchestrator engine (OCV5-591 A2-1a)', () => {
     assert.equal(ev.rows[0]!.n, '0')
   })
 
+  test('approve_plan: missing or mismatched visual routes never start a partial paid wave', async (t) => {
+    if (skip(t)) return
+    const p = await runningProject(1)
+    const image = new FakeProvider('img', 'image')
+    const video = new FakeProvider('vid', 'video')
+    const d = await deps(image)
+    const kicks: string[] = []
+    const api = makeOrchestratorApi(getPool(), id => { kicks.push(id) }, d)
+    await query(
+      `UPDATE studio_projects SET status='awaiting_user',
+       settings=settings || '{"awaitingReason":"approve_plan"}'::jsonb WHERE id=$1`,
+      [p.id],
+    )
+    await assert.rejects(api.approve(p.userId, p.id), { status: 409, code: 'STUDIO_PLAN_VIDEO_UNAVAILABLE' })
+    d.providers = registry(video)
+    await assert.rejects(api.approve(p.userId, p.id), { status: 409, code: 'STUDIO_PLAN_IMAGE_UNAVAILABLE' })
+    d.providers = registry(image, video)
+    await query(
+      `UPDATE studio_projects SET settings=settings || '{"videoModel":"other-model"}'::jsonb WHERE id=$1`,
+      [p.id],
+    )
+    await assert.rejects(api.approve(p.userId, p.id), { status: 409, code: 'STUDIO_PLAN_VIDEO_UNAVAILABLE' })
+    await advanceProject(d, p.id)
+    assert.deepEqual(await money(p.id), { spent: 0n, reserved: 0n, status: 'awaiting_user' })
+    assert.deepEqual(await takes(p.id), [])
+    assert.deepEqual(kicks, [])
+    const rows = await query("SELECT id FROM studio_events WHERE project_id=$1 AND type='project.approved'", [p.id])
+    assert.equal(rows.rowCount, 0)
+    await query("UPDATE studio_projects SET settings=settings - 'videoModel' WHERE id=$1", [p.id])
+    await api.approve(p.userId, p.id)
+    assert.deepEqual(kicks, [p.id])
+    assert.equal((await money(p.id)).status, 'running')
+  })
+
   test('OCV5-1601: planning step and legacy budget-awaiting approve proceed without project budget cap', async (t) => {
     if (skip(t)) return
     const userId = await user()

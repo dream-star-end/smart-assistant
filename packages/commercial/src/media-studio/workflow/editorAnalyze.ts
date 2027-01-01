@@ -63,6 +63,8 @@ export interface EditorProjectAnalysis {
 export interface EditorVisualReview {
   source: 'existing_final_cut' | 'key_clip'; label: string; nodeId?: string; durationSec: number
   mode: VideoReviewMode; hasAudio: boolean; sampledPoints: number; guidance: string
+  reference?: { nodeId: string; timesSec: number[] }
+  audioDurationSec?: number; videoDurationSec?: number
   image?: { mediaType: 'image/jpeg'; data: string }; media?: PreparedVideoReviewMedia['media']
 }
 
@@ -393,6 +395,42 @@ export async function analyzeEditorInputs(args: {
   }
 }
 
+// The model accepts one timed stream. Reuse that request to show head/middle/tail
+// frames from another clip, without misattributing its audio to the reference.
+async function prepareReference(
+  clip: EditorClipCandidate,
+  args: Pick<Parameters<typeof prepareEditorVisualReview>[0], 'blobs' | 'compose' | 'userId' | 'signal'>,
+) {
+  const jobId = makeJobId(`edr-${randomUUID().slice(0, 8)}`, 'ref')
+  try {
+    const file = await openBlob(args.blobs, args.userId, clip.blobSha)
+    if (!file) return
+    const { inDir } = await args.compose.prepare(jobId)
+    await copyFile(file.path, join(inDir, 'clip.mp4'))
+    const timesSec = [0.02, 0.5, 0.98].map(p => round2(clip.durationSec * p))
+    const { outputs } = await args.compose.run(jobId, { op: 'frames', file: 'clip.mp4', times: timesSec }, args.signal)
+    const buffers = await Promise.all(timesSec.map((_, i) => {
+      const f = outputs.find(o => o.name === `frame-${i}.png`)
+      if (!f) throw new Error('missing frame')
+      return readFile(f.path)
+    }))
+    return { buffers, nodeId: clip.nodeId, timesSec }
+  } catch (err) {
+    if (isAbort(err, args.signal)) throw err
+    return
+  } finally {
+    await args.compose.cleanup(jobId).catch(() => {})
+  }
+}
+
+function riskSec(clip: EditorClipCandidate) {
+  const signal = clip.videoAnalysis
+  if (!signal) return 0
+  return [...signal.blackRanges, ...signal.freezeRanges].reduce(
+    (sum, range) => sum + Math.max(0, range.endSec - range.startSec), 0,
+  )
+}
+
 export async function prepareEditorVisualReview(args: {
   blobs: StudioBlobStore; compose: ComposeRunnerLike; userId: bigint; modelId: string
   clips: readonly EditorClipCandidate[]; existingFinalCut?: EditorExistingFinalCut; signal?: AbortSignal
@@ -400,27 +438,40 @@ export async function prepareEditorVisualReview(args: {
   const targets: Array<{ source: 'existing_final_cut' | 'key_clip'; label: string; nodeId?: string; blobSha: string; durationSec: number }> = []
   if (args.existingFinalCut) {
     targets.push({ source: 'existing_final_cut', label: args.existingFinalCut.label, blobSha: args.existingFinalCut.blobSha, durationSec: args.existingFinalCut.durationSec })
-  } else if (args.clips.length > 0) {
-    const first = args.clips[0]!
-    const longest = args.clips.reduce((best, c) => (c.durationSec > best.durationSec ? c : best), first)
-    for (const c of (longest.nodeId !== first.nodeId ? [first, longest] : [first]).slice(0, EDITOR_MAX_REVIEW_CLIPS)) {
-      targets.push({ source: 'key_clip', label: c.label, nodeId: c.nodeId, blobSha: c.blobSha, durationSec: c.durationSec })
-    }
+  }
+  // Prefer a measured problem area over the longest clip. For tied scores
+  // preserve the opening shot, with the last shot as its visual counterpart.
+  const ranked = [...args.clips].sort((a, b) => riskSec(b) - riskSec(a))
+  if (!targets.length && ranked[0]) {
+    targets.push({ source: 'key_clip', ...ranked[0] })
+  }
+  const other = ranked.filter(c => c.blobSha !== targets[0]?.blobSha)
+  const secondary = other[0] && riskSec(other[0]) > 0 ? other[0] : other.at(-1)
+  if (secondary && EDITOR_MAX_REVIEW_CLIPS > targets.length) {
+    targets.push({ source: 'key_clip', ...secondary })
   }
   for (const [idx, t] of targets.entries()) {
     args.signal?.throwIfAborted()
     try {
       const file = await openBlob(args.blobs, args.userId, t.blobSha)
       if (!file) continue
+      const ref = idx === 0 && secondary && targets.length > 1 ? await prepareReference(secondary, args) : undefined
+      args.signal?.throwIfAborted()
       const prepared = await prepareVideoReviewMedia({
         compose: args.compose, videoPath: file.path, durationSec: t.durationSec, modelId: args.modelId,
+        refBuffers: ref?.buffers,
         jobIdPrefix: `edr-${randomUUID().replace(/-/g, '').slice(0, 8)}-${idx}`, signal: args.signal,
       })
       return {
         source: t.source, label: t.label, ...(t.nodeId ? { nodeId: t.nodeId } : {}), durationSec: t.durationSec,
         mode: prepared.mode, hasAudio: prepared.hasAudio, sampledPoints: prepared.sampledPoints,
+        audioDurationSec: prepared.audioDurationSec, videoDurationSec: prepared.videoDurationSec,
+        ...(ref ? { reference: { nodeId: ref.nodeId, timesSec: ref.timesSec } } : {}),
         ...(prepared.image ? { image: prepared.image } : {}), ...(prepared.media ? { media: prepared.media } : {}),
-        guidance: buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, 0, prepared),
+        guidance: [
+          buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, 0, prepared),
+          ref ? `R1–R3 仅为另一个镜头（nodeId=${ref.nodeId}）的抽样画面，源时间 ${ref.timesSec.join('/')} 秒，未附该镜原声。请检查跨镜一致性。` : '',
+        ].filter(Boolean).join('\n'),
       }
     } catch (err) {
       if (isAbort(err, args.signal)) throw err

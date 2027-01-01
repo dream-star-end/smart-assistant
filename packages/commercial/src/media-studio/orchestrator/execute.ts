@@ -4,6 +4,7 @@ import { failCreative, runCreative } from './creativeStudio.js'
 // holder redoes the step. Provider calls are idempotent per exec_request_id (A2-0), so a redo never
 // pays twice; what was actually charged is booked against payload.booked (plan r3 §4).
 
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { Pool, PoolClient } from 'pg'
 
@@ -23,6 +24,7 @@ import {
   genPayload,
   projectOf,
 } from './executeHelpers.js'
+import { buildFilmPlan } from './filmPlan.js'
 import { LeaseLostError, withLease } from './lease.js'
 import { buildModerationPrompt, moderationOutcome, parseModeration } from './moderation.js'
 import {
@@ -286,44 +288,39 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
       `DELETE FROM studio_assets WHERE project_id = $1 AND kind IN ('character','scene','style')`,
       [task.projectId],
     )
-    if (plan.shots.length > 0) {
-      const insertedShots = await c.query<{ ordinal: number; id: string }>(
-        `INSERT INTO studio_shots(id, project_id, ordinal, spec)
-         SELECT gen_random_uuid(), $1, u.ordinal, u.spec
-           FROM unnest($2::int[], $3::jsonb[]) AS u(ordinal, spec)
-         RETURNING ordinal, id::text AS id`,
+    const shotIds = new Map(plan.shots.map((_, i) => [i, randomUUID()]))
+    const filmPlan = buildFilmPlan(plan, input, randomUUID(), shotIds)
+    await c.query(
+      `INSERT INTO studio_shots(id, project_id, ordinal, spec)
+       SELECT u.id, $1, u.ordinal, u.spec
+         FROM unnest($2::uuid[], $3::int[], $4::jsonb[]) AS u(id, ordinal, spec)`,
+      [
+        task.projectId,
+        filmPlan.shots.map(s => s.shotId),
+        filmPlan.shots.map(s => s.ordinal),
+        filmPlan.shots.map(({ dialogue: _dialogue, shotId: _id, ordinal: _i, ...s }) =>
+          JSON.stringify({
+            ...s, avoid: filmPlan.avoid, strictDuration: filmPlan.strictDuration,
+            selection: filmPlan.strategy.selection, noText: filmPlan.subtitles === 'none' && filmPlan.titlePlacement === 'none',
+          })),
+      ],
+    )
+    const dialogueRows = filmPlan.shots.filter(s => s.dialogue)
+    if (dialogueRows.length) {
+      await c.query(
+        `INSERT INTO studio_lines(id, project_id, shot_id, ordinal, text, emotion, speed)
+         SELECT gen_random_uuid(), $1, u.shot_id, u.ordinal, u.text, u.emotion, u.speed
+           FROM unnest($2::uuid[], $3::int[], $4::text[], $5::text[], $6::numeric[])
+           AS u(shot_id, ordinal, text, emotion, speed)`,
         [
           task.projectId,
-          plan.shots.map((_, i) => i),
-          plan.shots.map((s) =>
-            JSON.stringify({
-              title: s.title,
-              framing: s.framing,
-              action: s.action,
-              durationSec: s.durationSec,
-            }),
-          ),
+          dialogueRows.map(s => s.shotId),
+          dialogueRows.map((_, idx) => idx),
+          dialogueRows.map(s => s.dialogue),
+          dialogueRows.map(s => s.emotion ?? null),
+          dialogueRows.map(s => s.speed ?? null),
         ],
       )
-      const shotIdByOrdinal = new Map(insertedShots.rows.map((r) => [r.ordinal, r.id]))
-      const dialogueRows = plan.shots.flatMap((s, i) =>
-        s.dialogue ? [{ shotId: shotIdByOrdinal.get(i)!, text: s.dialogue }] : [],
-      )
-      if (dialogueRows.length > 0) {
-        await c.query(
-          `INSERT INTO studio_lines(id, project_id, shot_id, ordinal, text, emotion, speed)
-           SELECT gen_random_uuid(), $1, u.shot_id, u.ordinal, u.text, $2, $3
-             FROM unnest($4::uuid[], $5::int[], $6::text[]) AS u(shot_id, ordinal, text)`,
-          [
-            task.projectId,
-            plan.narration?.emotion ?? null,
-            plan.narration?.speed ?? null,
-            dialogueRows.map((d) => d.shotId),
-            dialogueRows.map((_, idx) => idx),
-            dialogueRows.map((d) => d.text),
-          ],
-        )
-      }
     }
     if (plan.bible.length > 0) {
       await c.query(
@@ -345,7 +342,7 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
       `UPDATE studio_projects
           SET status = $2, title = CASE WHEN title = '' THEN $3 ELSE title END,
               settings = settings || jsonb_build_object('filmTitle',$3::text,'narration', $4::jsonb, 'music', $5::jsonb,
-                                                        'estimateCredits', $6::text, 'awaitingReason', $7::text),
+                                                        'estimateCredits', $6::text, 'awaitingReason', $7::text, 'filmPlan', $8::jsonb),
               rev = rev + 1, updated_at = NOW()
         WHERE id = $1`,
       [
@@ -356,6 +353,7 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
         JSON.stringify(plan.music),
         estimate.toString(),
         reason,
+        JSON.stringify(filmPlan),
       ],
     )
     await appendStudioEvent(c, task.projectId, 'plan.ready', {
@@ -439,17 +437,19 @@ async function adopt(
     )
   } else if (g.ownerKind === 'line') {
     // Never an older voice take over a newer one (A2-1b-2: a line re-voiced meanwhile).
-    await c.query(
+    const adopted = await c.query(
       `UPDATE studio_lines l SET active_take_id = $2, status = 'ready'
         WHERE l.id = $1 AND l.project_id = $3
           AND NOT EXISTS (SELECT 1 FROM studio_takes cur, studio_takes mine
                            WHERE cur.id = l.active_take_id AND mine.id = $2 AND cur.version > mine.version)`,
       [g.ownerId, takeId, projectId],
     )
+    if (adopted.rowCount === 0) return
     const ms = out.outputs[0]?.durationMs
     if (typeof ms === 'number' && ms > 0) {
-      const shot = await c.query<{ id: string; ordinal: number; dur: number | null }>(
-        `SELECT s.id::text AS id, s.ordinal, (s.spec->>'durationSec')::float8 AS dur
+      const shot = await c.query<{ id: string; ordinal: number; dur: number | null; strict: boolean }>(
+        `SELECT s.id::text AS id, s.ordinal, (s.spec->>'durationSec')::float8 AS dur,
+                  s.spec->>'strictDuration' = 'true' AS strict
            FROM studio_lines l JOIN studio_shots s ON s.id = l.shot_id WHERE l.id = $1 FOR UPDATE OF s`,
         [g.ownerId],
       )
@@ -458,7 +458,7 @@ async function adopt(
       // No new paid take or artificial timeline growth for a minor overrun: the
       // compositor fits the actual narration against the shorter of plan and clip.
       if (sh && sh.dur !== null && need > sh.dur && ms / 1000 > (sh.dur - 0.2) * 1.12) {
-        if (need <= MAX_SHOT_SEC) {
+        if (!sh.strict && need <= MAX_SHOT_SEC) {
           await c.query(
             `UPDATE studio_shots SET spec = jsonb_set(spec, '{durationSec}', to_jsonb($2::float8)) WHERE id = $1`,
             [sh.id, need],
@@ -472,7 +472,9 @@ async function adopt(
           await c.query(`UPDATE studio_shots SET status = 'needs_user' WHERE id = $1`, [sh.id])
           await appendStudioEvent(c, projectId, 'shot.needs_user', {
             shotId: sh.id,
-            message: `#${sh.ordinal + 1} 的台词有 ${need}s，超过一个镜头能延长的长度，需要你改短台词或拆成两个镜头。`,
+            message: sh.strict
+              ? `#${sh.ordinal + 1} 台词需要 ${need}s，镜长锁定为 ${sh.dur}s。可精简台词或调整相邻镜头时间，片尾不动。`
+              : `#${sh.ordinal + 1} 的台词有 ${need}s，超过一个镜头能延长的长度，需要你改短台词或拆成两个镜头。`,
           })
         }
       }
