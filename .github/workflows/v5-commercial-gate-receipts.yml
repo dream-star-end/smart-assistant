@@ -187,6 +187,9 @@ jobs:
           POSTGRES_USER: test
           POSTGRES_PASSWORD: test
           POSTGRES_DB: openclaude_test
+          # Separate proof databases still share the PostgreSQL lock table.
+          # Reserve room for overlapping schema resets on this ephemeral service only.
+          POSTGRES_INITDB_ARGS: "--set=max_locks_per_transaction=256"
         ports:
           - 55432:5432
         options: >-

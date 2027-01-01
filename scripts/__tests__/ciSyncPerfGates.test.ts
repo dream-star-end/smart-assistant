@@ -53,6 +53,23 @@ test("1. v5-commercial-gate-receipts.yml installs ripgrep and builds mcp-memory 
   assert.ok(mcpBuildIdx >= 0 && mcpBuildIdx < firstGateIdx, "mcp-memory bundle must build before gate_* steps");
 });
 
+test("parallel master proofs provision the PostgreSQL lock budget only inside their CI service", () => {
+  const { jobs, env } = parseYaml(readFileSync(RECEIPTS_YML, "utf8")) as {
+    env?: Record<string, string>;
+    jobs: Record<string, {
+      permissions: Record<string, string>;
+      services: { postgres: { env: Record<string, string> } };
+      steps: Array<{ id?: string; run?: string }>;
+    }>;
+  };
+  const job = jobs["gates-master-db"];
+  assert.equal(job.services.postgres.env.POSTGRES_INITDB_ARGS, "--set=max_locks_per_transaction=256");
+  assert.equal(env?.POSTGRES_INITDB_ARGS, undefined);
+  assert.deepEqual(job.permissions, { contents: "read" });
+  assert.ok(job.steps.some(step => step.id === "gate_master_incident_proofs" &&
+    step.run?.includes("scripts/check-v5-master-incident-proofs.ts")));
+});
+
 test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite required checks claim runners first", () => {
   const wf = parseYaml(readFileSync(V5_CI_YML, "utf8")) as {
     jobs: Record<string, { needs?: string[] | string; if?: string; steps?: Array<{ run?: string }> }>;
