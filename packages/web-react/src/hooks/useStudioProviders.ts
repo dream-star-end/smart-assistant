@@ -1,7 +1,6 @@
 // OCV5-593: whether the studio is open to this account (GET /api/studio/providers answers 200 only
-// for OC_STUDIO_ENABLED + allowlisted users) and the per-kind provider state. Any failure means
-// "not available" and is never surfaced as an error. Cached per auth epoch, so an account switch
-// in the same tab drops the previous answer (FE plan review P2).
+// for OC_STUDIO_ENABLED + allowlisted users) and the per-kind provider state. A cold failure means
+// "not available"; a failed refresh keeps the current editor and its draft.
 
 import { useEffect, useState } from 'react'
 
@@ -18,82 +17,95 @@ export type StudioAvailability =
   | { state: 'unavailable' }
   | { state: 'available'; providers: ProvidersView }
 
-const cache = new Map<string, Promise<ProvidersView | null>>()
+// Match the server's negative Sound probe window. No timer: check age on entry only.
+const REVALIDATE_AFTER_MS = 20_000
 
-function cacheKey(auth: AuthSession): string {
-  const snap = auth.snapshot()
-  return `${snap.epoch}`
+interface StudioProbe {
+  epoch: number
+  success?: { view: ProvidersView; writtenAt: number }
+  pending?: Promise<ProvidersView | null>
 }
+
+let cache: StudioProbe | undefined
 
 async function fetchStudioProviders(auth: AuthSession): Promise<ProvidersView> {
   const response = await fetchAuthenticated(auth, '/api/studio/providers')
   const value = (await response.json().catch(() => ({}))) as Record<string, unknown>
   assertAuthResponseCurrent(response)
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  if (!Array.isArray(value?.kinds)) throw new Error('Invalid studio providers')
   return value as unknown as ProvidersView
 }
 
 export function probeStudio(auth: AuthSession, force = false): Promise<ProvidersView | null> {
-  const key = cacheKey(auth)
-  if (force) cache.delete(key)
-  let hit = cache.get(key)
-  if (!hit) {
-    hit = fetchStudioProviders(auth).catch((err) => {
-      if (cache.get(key) === hit) cache.delete(key)
+  const { epoch } = auth.snapshot()
+  if (cache?.epoch !== epoch) cache = { epoch }
+  const entry = cache
+  if (!force && entry.success) return Promise.resolve(entry.success.view)
+  // Mounts, foreground transitions and manual rechecks share the same request.
+  if (entry.pending) return entry.pending
+  entry.pending = fetchStudioProviders(auth)
+    .then(view => {
+      if (auth.snapshot().epoch !== epoch) throw new AuthEpochStaleError()
+      entry.success = { view, writtenAt: Date.now() }
+      return view
+    })
+    .catch(err => {
       if (err instanceof AuthEpochStaleError) throw err
       return null
     })
-    // Only the current epoch is worth keeping.
-    for (const k of cache.keys()) if (k !== key) cache.delete(k)
-    cache.set(key, hit)
-  }
-  return hit
+    .finally(() => { entry.pending = undefined })
+  return entry.pending
 }
 
 /** Test seam. */
 export function __resetStudioProbeCache(): void {
-  cache.clear()
+  cache = undefined
 }
 
 export function useStudioAvailability(auth: AuthSession | null | undefined): StudioAvailability {
-  const [state, setState] = useState<StudioAvailability>({ state: 'checking' })
-  const epoch = auth ? auth.snapshot().epoch : null
+  const epoch = auth?.snapshot().epoch
+  const cached = cache?.epoch === epoch ? cache?.success?.view : undefined
+  const [result, setResult] = useState<{ epoch: number; view: ProvidersView | null }>()
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-probe exactly when the identity changes
   useEffect(() => {
-    if (!auth) {
-      setState({ state: 'unavailable' })
-      return
-    }
+    if (!auth || epoch === undefined || auth.snapshot().epoch !== epoch) return
     let live = true
-    let refreshing = false
     const current = () => live && auth.snapshot().epoch === epoch
-    // Refresh rollout changes on a foreground transition, never on a timer.
-    // A transient provider failure must not unmount an editor with a local draft.
-    const refreshVisible = () => {
-      if (!current() || refreshing || document.visibilityState !== 'visible') return
-      refreshing = true
+    const refresh = () => {
+      if (!current()) return
       void probeStudio(auth, true).then(view => {
-        if (current() && view && Array.isArray(view.kinds)) {
-          setState({ state: 'available', providers: view })
-        }
-      }).catch(() => {}).finally(() => { refreshing = false })
+        if (current() && view) setResult({ epoch, view })
+      }).catch(() => {})
     }
-    setState({ state: 'checking' })
-    probeStudio(auth)
-      .then((view) => {
+    const refreshVisible = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    const entry = cache?.epoch === epoch ? cache : undefined
+    if (entry?.success) {
+      // A preflight may have settled between render and effect registration.
+      if (cached !== entry.success.view) setResult({ epoch, view: entry.success.view })
+      document.addEventListener('visibilitychange', refreshVisible)
+      if (entry.pending || Date.now() - entry.success.writtenAt >= REVALIDATE_AFTER_MS) refresh()
+    } else {
+      void probeStudio(auth).then(view => {
         if (!current()) return
-        setState(view ? { state: 'available', providers: view } : { state: 'unavailable' })
+        setResult({ epoch, view })
         if (view) document.addEventListener('visibilitychange', refreshVisible)
+      }).catch(() => {
+        if (current()) setResult({ epoch, view: null })
       })
-      .catch(() => {
-        if (current()) setState({ state: 'unavailable' })
-      })
+    }
     return () => {
       live = false
       document.removeEventListener('visibilitychange', refreshVisible)
     }
   }, [auth, epoch])
-  return state
+  // Use a warm snapshot on the very first render, never the previous account's frame.
+  if (epoch === undefined) return { state: 'unavailable' }
+  const view = cached ?? (result?.epoch === epoch ? result.view : undefined)
+  if (view === undefined) return { state: 'checking' }
+  return view ? { state: 'available', providers: view } : { state: 'unavailable' }
 }
 
 export function kindView(
