@@ -107,6 +107,19 @@ function measure(rows: readonly Candidate[], answer: string, query: string): Mat
   return matches
 }
 
+// Scope applies to both the reply about the last delivery and the current
+// delivery itself. A one-off instruction is still executed, just not learned.
+const oneTurn = /[仅僅只就限](?:是|[对對]|针对|針對|在|用[于於])?(?:[这這本此]|当前|當前)[一个個]?(?:[次回轮輪份条條单單篇]|任[务務]|[会會][话話]|对话|對話)/u
+const resumeDefault = /(?:[以今][后後]|下一?[次轮輪]|[后後][续續]|之[后後])(?:仍然?|[还還][是要]|都)?(?:照[旧舊常]|用回|和以前一样|恢复原样)/u
+
+export function isOneOffFeedback(query: string) {
+  if (query.length > 4096) return false // outside the feedback measurement window
+  if (/\b(?:this (?:time|turn) only|just this once|for this (?:turn|task) only)\b/iu.test(query)) return true
+  const q = query.replace(/\s+/gu, '')
+  return oneTurn.test(q) || resumeDefault.test(q) ||
+    /[仅僅只]限|破例|[这這本][轮輪回次](?:例外|有效|生效|就好)/u.test(q)
+}
+
 function replySignal(query: string, previous: Match[]) {
   if (!previous.length || query.length > 240 || /[\r\n“”「」"'<>]|翻译|这次|本次|临时/u.test(query)) return
   const q = query.trim().replace(/\s+/gu, '')
@@ -151,7 +164,8 @@ export function beginRecallFeedback(input: Start) {
   }
   const scope = digest(JSON.stringify([input.userId ?? null, input.projectId ?? null]))
   const { state, previous } = openWindow(key, digest(input.agentId), scope)
-  const signal = replySignal(input.query, previous)
+  const oneOff = isOneOffFeedback(input.query)
+  const signal = oneOff ? undefined : replySignal(input.query, previous)
   let settled = false
   const live = () => windows.get(key) === state && state.revision === memoryHintRevision() &&
     state.expires > Date.now()
@@ -168,6 +182,7 @@ export function beginRecallFeedback(input: Start) {
         windows.delete(key)
         return
       }
+      if (oneOff) return
       if (signal) state.weights.set(signal.id, signal.weight)
       const unique = [...new Map(rows.map(row => [feedbackNote(row), row])).values()]
       state.preceding = measure(unique, answer, input.query)

@@ -3346,6 +3346,43 @@
         "evals/memory/test_trial.py",
         "evals/memory/test_gain51.py"
       ]
+    },
+    {
+      "id": "J36",
+      "title": "会话纠正与跨会话反馈",
+      "keywords": [
+        "长期反馈",
+        "跨会话排序",
+        "临时纠正"
+      ],
+      "paths": [
+        "packages/gateway/src/taskRecallFeedback.ts",
+        "packages/gateway/src/taskFeedbackLearning.ts",
+        "packages/gateway/src/taskFeedbackLedger.ts",
+        "packages/gateway/src/taskFeedbackScope.ts",
+        "packages/gateway/src/taskFeedbackScore.ts",
+        "packages/gateway/src/taskFeedbackJudge.ts",
+        "packages/gateway/src/taskMemory.ts"
+      ],
+      "reads": [],
+      "writes": [
+        "memory.feedback"
+      ],
+      "journey": "实际送达 → 相邻反馈归因 → 授权与作用域复核 → 持久化 → 新会话合格候选排序",
+      "identity": "owner + agent + project + consent generation + source session + turn + note version",
+      "expect": "仅在可归因时改变合格候选的排序；一次性指令不改变后续偏好，明确纠正重启后仍有效",
+      "counterexample": "仅此一次、无反馈、未完成、无回执、撤权、错项目、旧版本与迟到判分",
+      "targets": [
+        "feedback-scope"
+      ],
+      "tests": [
+        "packages/gateway/src/__tests__/taskRecallFeedback.test.ts",
+        "packages/gateway/src/__tests__/taskFeedbackLearning.test.ts",
+        "packages/gateway/src/__tests__/taskFeedbackLedger.test.ts",
+        "packages/gateway/src/__tests__/taskFeedbackJudge.test.ts",
+        "packages/gateway/src/__tests__/taskMemory.test.ts",
+        "packages/gateway/src/__tests__/taskMemoryRuntime.test.ts"
+      ]
     }
   ],
   "artifacts": [
