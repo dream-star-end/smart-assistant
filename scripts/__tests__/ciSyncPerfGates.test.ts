@@ -955,8 +955,9 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   assert.equal(parts.services.postgres.image, "postgres:16");
   assert.match(parts.env.TEST_DATABASE_URL, /55432\/openclaude_test$/);
   const ops = parts.steps.find((s: { id?: string }) => s.id === "ops");
+  assert.equal(parts.steps.find((s: { uses?: string }) => s.uses === "actions/checkout@v4").with["fetch-depth"], 0);
   assert.equal(ops.env.PART, "${{ matrix.part }}");
-  assert.match(ops.run, /set -euo pipefail[\s\S]*sudo env[\s\S]*"TEST_DATABASE_URL=\$TEST_DATABASE_URL"[\s\S]*"V5_OPS_SHARD=\$PART\/3"[\s\\]+npm run test:v5:ops\n\s*printf 'part%s=%s:%s\\n' "\$PART" "\$PART" "\$GITHUB_SHA" >> "\$GITHUB_OUTPUT"/);
+  assert.match(ops.run, /set -euo pipefail[\s\S]*sudo env[\s\S]*"TEST_DATABASE_URL=\$TEST_DATABASE_URL"[\s\S]*"V5_OPS_SHARD=\$PART\/3"[\s\\]+npm run test:v5:ops \| tee "\$log"\n[\s\S]*printf 'part%s=%s:%s\\n' "\$PART" "\$PART" "\$GITHUB_SHA" >> "\$GITHUB_OUTPUT"/);
   assert.deepEqual(parts.outputs, { part1: "${{ steps.ops.outputs.part1 }}", part2: "${{ steps.ops.outputs.part2 }}", part3: "${{ steps.ops.outputs.part3 }}" });
   const gate = jobs["v5-ops"];
   assert.deepEqual(gate.needs, ["same-tree", "v5-ops-parts"]);
@@ -985,6 +986,35 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   }
   assert.ok(!accepted({ GITHUB_SHA: "", FIRST: "1:", SECOND: "2:", THIRD: "3:" }));
 
+  // Exercise the actual receipt step. Even exit 0 with an incomplete or
+  // repeated pressure fixture log must not issue the second shard's receipt.
+  const tmp = mkdtempSync(join(tmpdir(), "ops-proof-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const output = join(tmp, "output");
+  const fixture = "scripts/__tests__/host-chat-pressure.test.sh";
+  const markers = [...readFileSync(join(ROOT, fixture), "utf8").matchAll(/^echo '(PASS: .+)'$/gm)].map(m => m[1]);
+  assert.ok(markers.length >= 8);
+  assert.equal(new Set(markers).size, markers.length);
+  const proof = (part: string, lines: string[], expected: boolean, code = 0) => {
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["-c", 'sudo() { printf "%s\\n" "$LOG_LINES"; return "$CODE"; }\n' + ops.run], {
+      cwd: ROOT, encoding: "utf8",
+      env: { ...process.env, PART: part, RUNNER_TEMP: tmp, GITHUB_SHA: sha, GITHUB_OUTPUT: output,
+        TEST_DATABASE_URL: parts.env.TEST_DATABASE_URL, CI: "true", LOG_LINES: lines.join("\n"), CODE: String(code) },
+    });
+    if (expected) assert.equal(result.status, 0, result.stderr);
+    else assert.notEqual(result.status, 0);
+    assert.equal(readFileSync(output, "utf8"), expected ? `part${part}=${part}:${sha}\n` : "");
+  };
+  for (const part of ["1", "2", "3"]) {
+    proof(part, part === "2" ? markers : [], true);
+    for (const code of [41, 143]) proof(part, markers, false, code);
+  }
+  for (const missing of markers) proof("2", markers.filter(line => line !== missing), false);
+  proof("2", [], false);
+  proof("2", markers.slice().reverse(), false);
+  proof("2", [...markers, ...markers], false);
+
   // Execute the real npm shell body, recording argv instead of recursing.
   const dir = mkdtempSync(join(tmpdir(), "ops-argv-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1003,6 +1033,11 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
     assert.ok(result.stdout.length);
   }
   assert.equal(a.stdout + b.stdout + c.stdout, full.stdout);
+  assert.equal(full.stdout.split(/\s+/).filter(arg => arg === fixture).length, 1);
+  assert.equal(b.stdout.split("\n").filter(line => line === "bash " + fixture).length, 1);
+  const units = full.stdout.split(/\s+/).filter(arg => /^(?:scripts\/(?:gardening\/)?__tests__|\.github\/scripts)\//.test(arg)
+    && !arg.endsWith("/ops-unit.mjs") && !arg.endsWith("/run-parallel.sh"));
+  assert.equal(new Set(units).size, units.length, "duplicate file across ops shards");
   assert.match(a.stdout, /v5ReleaseSafety\.test\.ts/);
   // Run the two long, independent fixture suites as files in the same
   // node:test batch, not as side-effect imports in the release-safety process.
@@ -1085,7 +1120,7 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   for (const [, file] of regressions) {
     assert.equal(full.stdout.split(/\s+/).filter(arg => arg === file).length, 1, file);
   }
-  for (const [part, file] of [...regressions, ["1/3", "host-chat-pressure.test.sh"], ["1/3", impact], ["1/3", safety], ["1/3", convergence], ["1/3", mutation], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
+  for (const [part, file] of [...regressions, ["2/3", fixture], ["1/3", impact], ["1/3", safety], ["1/3", convergence], ["1/3", mutation], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
     for (const spec of [part, undefined]) {
       const stopped = run(spec, file);
       assert.equal(stopped.status, 41);
