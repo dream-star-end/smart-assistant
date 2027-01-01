@@ -518,6 +518,7 @@
         "packages/web-react/src/admin/__tests__/adminApi.test.ts",
         "packages/web-react/src/admin/auth.test.tsx",
         "packages/web-react/src/admin/pages/dashboard/__tests__/dashboard.test.tsx",
+        "packages/web-react/src/admin/pages/inbox/__tests__/inbox.test.tsx",
         "packages/web-react/src/admin/pages/users/__tests__/users.test.tsx",
         "packages/web-react/src/admin/pages/remotePools/__tests__/remotePools.test.tsx",
         "packages/web-react/src/admin/pages/governance/GovernancePage.test.tsx",

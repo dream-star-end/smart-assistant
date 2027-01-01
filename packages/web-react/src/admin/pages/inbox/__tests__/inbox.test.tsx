@@ -91,6 +91,19 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+async function previewAllAndConfirmSend() {
+  const sendButton = screen.getByRole("button", { name: "发送" });
+  expect(sendButton).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "预览受众" }));
+  // 发出预览请求不等于预览已生效。统计卡也可能显示 100，不能用它判断可发送（OCV5-373）。
+  await waitFor(() => expect(sendButton).toBeEnabled());
+  expect(adminSend).toHaveBeenCalledWith("POST", "/messages/preview", expect.objectContaining({ audience: "all", category: "user" }));
+  expect(screen.getByText("预计收件人").nextElementSibling).toHaveTextContent("100");
+  fireEvent.click(sendButton);
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "发送" }));
+}
+
 describe("InboxPage", () => {
   test("渲染发送卡 + 历史 + 邮件配置提示", async () => {
     stubApi();
@@ -118,17 +131,7 @@ describe("InboxPage", () => {
     fireEvent.change(screen.getByPlaceholderText(/输入 Markdown/), {
       target: { value: "正文内容" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "预览受众" }));
-    // 等受众预览本身落地、「发送」可点再点。「100」也是统计卡「发送收件」的值（/messages/stats
-    // 与历史同时到达），只等「100」会在预览返回前去点仍禁用的「发送」，弹窗永远不出（OCV5-373）。
-    const sendButton = screen.getByRole("button", { name: /发送/ });
-    await waitFor(() => expect(sendButton).toBeEnabled());
-    expect(screen.getByText("预计收件人").nextElementSibling).toHaveTextContent("100");
-    fireEvent.click(sendButton);
-
-    // 确认弹窗
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "发送" }));
+    await previewAllAndConfirmSend();
 
     await waitFor(() =>
       expect(adminSend).toHaveBeenCalledWith(
@@ -259,11 +262,7 @@ describe("InboxPage", () => {
     );
 
     fireEvent.change(screen.getByPlaceholderText("≤200 字"), { target: { value: "图片公告" } });
-    fireEvent.click(screen.getByRole("button", { name: "预览受众" }));
-    await waitFor(() => expect(adminSend).toHaveBeenCalledWith("POST", "/messages/preview", expect.objectContaining({ audience: "all", category: "user" })));
-    fireEvent.click(screen.getByRole("button", { name: /^发送$/ }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "发送" }));
+    await previewAllAndConfirmSend();
 
     await waitFor(() =>
       expect(adminSend).toHaveBeenCalledWith(

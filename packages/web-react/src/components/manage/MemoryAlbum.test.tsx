@@ -20,6 +20,7 @@ const report: AlbumItem = {
   createdAt: 1770900000000, kind: "document", preview: false,
 };
 const items = [current, report, past];
+const thumbnail = "data:image/webp;base64,dGVzdA==";
 
 function show(workspace = false) {
   return render(<TooltipProvider><ToastProvider>
@@ -29,7 +30,7 @@ function show(workspace = false) {
 
 beforeEach(() => {
   vi.spyOn(memoryAlbum, "list").mockResolvedValue(items);
-  vi.spyOn(memoryAlbum, "previews").mockResolvedValue({ [current.id]: "data:image/webp;base64,dGVzdA==" });
+  vi.spyOn(memoryAlbum, "previews").mockResolvedValue({ [current.id]: thumbnail });
   vi.spyOn(memoryAlbum, "change").mockResolvedValue(undefined);
 });
 
@@ -44,8 +45,12 @@ test("only the supported entry fetches media after the user opens the album", as
   show(true);
   const button = await screen.findByRole("tab", { name: "记忆相册" });
   expect(memoryAlbum.list).not.toHaveBeenCalled();
+  expect(memoryAlbum.previews).not.toHaveBeenCalled();
   fireEvent.click(button);
   expect(await screen.findByText("设计稿")).toBeVisible();
+  // 标题随列表渲染，缩略图由下一次 effect 请求；等当前素材的图片实际回填。
+  const card = screen.getByRole("button", { name: /设计稿/ });
+  expect(await within(card).findByRole("presentation")).toHaveAttribute("src", thumbnail);
   expect(memoryAlbum.previews).toHaveBeenCalledWith(auth, [current.id, past.id].join(","), expect.any(AbortSignal));
   fireEvent.click(screen.getByLabelText("返回我的记忆"));
   expect(screen.queryByText("设计稿")).not.toBeInTheDocument();
@@ -108,6 +113,7 @@ test("pagination only fetches matching images; aborted preview response cannot r
   expect(first.aborted).toBe(true);
   expect(screen.queryByText("图片0")).toBeNull();
   expect(await screen.findByText("图片12")).toBeVisible();
+  await waitFor(() => expect(memoryAlbum.previews).toHaveBeenCalledTimes(2));
   view.unmount();
   expect(vi.mocked(memoryAlbum.previews).mock.calls[1]![2].aborted).toBe(true);
 });
