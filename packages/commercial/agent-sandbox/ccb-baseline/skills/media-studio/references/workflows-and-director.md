@@ -1,6 +1,6 @@
 # 媒体工坊 DAG 工作流编排与导演实战手册
 
-本文档基于媒体工坊工作流引擎、FFmpeg 合成沙箱、`oc-studio` CLI 与实时导演协议整理，提供 14 类节点端口速查、6 大高频创作蓝图、`compose_cut` 精剪参数手册及双态导演行为规范。
+先按素材、观众和目标设计成片，蓝图只作参考。写 CLI 补丁先读 §1.3；返修见蓝图⑥。
 
 ---
 
@@ -30,7 +30,7 @@
 ### 1.2 绝对禁连与校验铁律（违反即触发服务端拒绝或成片事故）
 
 1. **禁止自环与有向环**：任何节点不能连回自身或上游祖先（Kahn 拓扑排序直接拦截）。
-2. **`qa_inspect.cues` 绝不可接 `compose_cut.cues`**：`qa_inspect.cues` 输出的是结构化质检报告而非时间轴字幕；`compose_cut.cues` 的唯一合法字幕源是 `proc_stt.cues`（引擎硬拦截报错）。
+2. **`qa_inspect.cues` 绝不可接 `compose_cut.cues`**：`qa_inspect.cues` 输出的是结构化质检报告而非时间轴字幕；`compose_cut.cues` 的唯一合法自动字幕源是 `proc_stt.cues`（引擎硬拦截报错）。
 3. **多镜 `compose_cut.video` 按时间顺序接入，严禁原片与质检透传片双接**：某镜头接入 `qa_inspect` 后，下游只能用 `qa_inspect.video` 透传端口接入 `compose_cut.video`，绝不可再把上游 `gen_video.video` 同时连入 `compose_cut.video`（否则同一镜头在成片中重复播放两遍）。
 4. **Flow 视频严禁混接 `image_ref` 与首尾帧（`image` / `image_end`）**：`flow-video`（`omni-1.2-flash` / `veo-lite`）见到 `image_ref` 会立即切入 `r2v` 模式并静默丢弃首尾帧构图，导演校验直接拒绝。
    - **仅锁角色/风格、不固定首帧构图**：锚点图接 `gen_video.image_ref`（`mode: "r2v"`）。
@@ -43,6 +43,14 @@
 7. **`gen_image` 模式与输入严格对齐**：`mode: "t2i"` 不接 `image`；`mode: "i2i"` 与 `mode: "edit"` 必须将原图接 `image`（缺原图必须先向用户索取，严禁静默退化为 `t2i`）。`mode: "edit"` 的第 1 条 `image` 连线固定为待修改原图，后续 `image` 连线为参考图，不支持像素级蒙版。接入张数不得超过模型 `maxSources`（`gpt-image-2` 最多 4 张，`nano3` 最多 7 张）。
 8. **`source_asset` 端口类型一致性**：从 `source_asset` 引出的 `sourcePort` 必须等于其 `config.mediaKind`（`"image"` / `"audio"` / `"video"`）；引用项目附件时 `config` 只填真实 `assetId`、`mediaKind`、`name`，不手填伪造 `blobSha`。
 9. **`proc_upscale` 与 `compare_select` 类型守恒**：`proc_upscale` 入 `image` 则出 `image`，入 `video` 则出 `video`，不可交叉混连；`compare_select` 各候选输入槽（`in_a..in_d`）接入的媒体类型须一致，并与 `config.mediaKind` 及下游目标端口匹配。
+
+### 1.3 CLI 脚本：先核引用，再运行
+
+1. 读 `oc-studio workflow get <pid> --json` 的 `nodes`、`edges`、`timeline`，从 `inspect` 核项目素材与版本。只看建议不改图。以下 `<...>` 都是占位符，不可照抄；画布导演的 `refId`、短别名不是 CLI 节点 ID。
+2. 为新节点一次性分配完整小写 UUID，旧节点复用读回值。脚本先建映射，如 `ids = {key: str(uuid.uuid4()) for key in new_keys}`（Python 已导入 `uuid`），再填 `upsertNodes[].id`、`upsertEdges[].sourceNodeId/targetNodeId`、`config.videoOrder`、时间轴 `nodeId/composeNodeId` 与 run 参数。边 ID 新建可省。同一补丁新建节点时也兼容唯一短 id（字母开头，仅字母、数字、_、-，最多 64 位），服务端统一映射；跨请求必须改用回执 UUID，不能用短名更新、删除、运行或重新提交。提交前核端点都在旧图或本批节点内，未解析引用就停；不用素材 ID、标签或数组序号代替节点 UUID。
+3. `workflow patch` 顶层按需用 `upsertNodes`、`upsertEdges`、`deleteEdgeIds` 等，**不接受 `replace`，即使为 false**。可附 `expectedNodeIds`（改前完整节点 UUID 集，非本次运行范围）。补丁后核回执与重读的连线、顺序、受影响节点；异常先核图，不重建。
+4. `upload` 取 `asset.id`，绑本项目 `source_asset.config.assetId`，端口匹配真实类型。上传和建节点都不等于运行。普通生成/处理前，尚未准备的源可先 `oc-studio workflow run <pid> --mode single --nodes <源节点UUID逗号分隔> --operation-id <本次UUID> --wait --json`；核 `succeeded`、非 stale、素材 `outputData.blobSha` 与预期一致。单跑合成可按本分支直接解析本项目上传素材，不代表补跑了生成或采纳了候选。
+5. 预演先复用本版可用样片；缺镜标占位与估时。工坊有「进度与预览」时可查看已就绪版本，区分上一版与本次运行。长任务据 `inspect` 与运行回执报当前阶段、已完成镜数、可看内容、待处理项；不猜百分比和完成时间。按 `oc-studio wait <pid> --node <目标UUID> --run-id <runId> --download --json` 核本次结果，不把旧 Take、排队或技术校验说成新片已审。
 
 ---
 
@@ -105,7 +113,7 @@
   ```bash
   # 套用内置模板创建项目并一键跑通
   oc-studio create --title "雪山日出大片" --aspect 16:9 --template builtin-image-to-cinema --json
-  oc-studio workflow run <projectId> --mode dirty --wait --download --json
+  oc-studio workflow run <projectId> --mode dirty --nodes <本链全部UUID> --restrict-to-node-ids --operation-id <本次UUID> --wait --download --json
   ```
 
 ---
@@ -113,8 +121,9 @@
 ### 蓝图 ③：多镜连贯短片（角色锚点 + 尾帧接力/编辑转场 + 质检 + 接缝微裁）
 
 - **适用需求**：同一主角连续动作短片、超过 15 秒单镜上限的长镜头拆镜接力、跨场景角色一致性叙事（覆盖并深化内置模板 `builtin-continuity-series`）。
-- **社区影视连续性四大实战铁律**：
-  1. **先锁定妆锚点，每 3–4 镜重锚定防劣化**：连续尾帧接力超过 3–4 代会累积高频伪影与色偏；第 4 镜起应重新用定妆锚点 `img_char` 经 `gen_image(mode="i2i")` 校准首帧。
+- **先写跨镜场记，再选转场**：每镜记「上镜留下的问题/动作 → 这一镜新增的证据或变化 → 下镜如何接」。共用身份、道具、尺度、视线与运动方向；跨时空要有明确线索。科普先核出处、数字和单位，区分模拟与实拍，旁白说到结果时画面要给出推导或对照。开头抛出的问题在结尾可读地回答，避免连续换卡却没有推进。
+- **四条连续性检查**：
+  1. **先锁定妆锚点，每 3–4 镜重锚定防劣化**：连续尾帧接力可能累积伪影与色偏；第 4 镜起应重新用定妆锚点 `img_char` 经 `gen_image(mode="i2i")` 校准首帧。
   2. **Flow 通道严格拆离 `image` 与 `image_ref`**：先用 `img_char.image → img_shot1(gen_image, mode="i2i").image` 合成锁住人物与构图的镜头 01 首帧，再**只接 `vid1.image`**（不连 `vid1.image_ref`）；将 `img_char.image` 连到下游 `qa_inspect.image_ref` 做跨镜身份核验。（注：内置模板 `builtin-continuity-series` 含 `image`+`image_ref` 同连，在 Flow 导演校验下改图时必须移除 `gen_video` 上的冗余 `image_ref`。）
   3. **回退 0.08s 抽尾帧 + 增量动作提示词（Prompt the Delta）**：`proc_extract_frame` 保持 `position: "last", offsetSec: 0.08` 避开末尾模糊/黑帧；下镜 `vid2` 的 `prompt` **只描述上一瞬之后的新动作与运镜增量**，并在动作行进中切镜（Cut on Motion）。若需指定终点构图（受控转场），将 `ext1.image` 送入 `gen_image(mode="edit")` 产出目标终点帧接 `vid2.image_end`（Omni 带尾帧 ≤10s）。
   4. **质检透传单路入剪 + `transition: "auto"` 智能接缝微裁 + 连续声音床**：`cut1.video` 按序接 `vid1.video` 与 `qa1.video`（绝不重复接 `vid2.video`），保持 `transition: "auto"`（引擎自动识别 `proc_extract_frame` 接力接缝执行硬切并微裁 `0.08s` 重复首帧，非接力独立切镜自动平滑淡化且不误裁；亦可显式设 `seamTrimSec: 0.08`），配 `grade: "film"` 抹平跨镜色温微差，并铺一条不中断的环境音（如 `ambient rain`）或开启 `keepVideoAudio: true` 掩盖画面接缝。
@@ -181,7 +190,7 @@
 
   # 3) 按实测语音时长设定 omni-1.2-flash 各镜秒数，提交 workflow patch 连接分段 tts、多路 proc_stt、视频、BGM 与 compose_cut(grade="film", transition="auto", ducking=true)，随后运行：
   oc-studio workflow patch <pid> --patch-file patch.json --json
-  oc-studio workflow run <pid> --mode dirty --wait --download --json
+  oc-studio workflow run <pid> --mode dirty --nodes <本链全部UUID> --restrict-to-node-ids --operation-id <本次UUID> --wait --download --json
   ```
 
 ---
@@ -218,11 +227,11 @@
 
 - **适用需求**：成片初剪后用户要求「只重拍第 2 镜」「同一镜头再抽一版挑挑看」「切回刚才的 v1 版本」「换条背景音乐」「不改画面另外导出一版竖屏或外挂 SRT 字幕」。
 - **增量手术四大铁律**：
-  1. **先读图锁真实 ID，绝不 `replace: true` 推倒重建**：先跑 `oc-studio workflow get <pid> --json`（画布导演用 `inspect_workspace` 钻取目标节点），按既有 `id` 原位 `upsertNodes` 修改 `config`。系统会自动且仅将该节点及其严格下游（`collectDownstream`）标为 `stale: true`。
-  2. **按意图精确选择 `run` 的 3 种 `mode`**：
-     - `mode="dirty"`（**默认首选**）：仅执行待更新（`stale`）或未成功的节点及其受影响下游；未改动的镜头 100% 复用既有 `activeTakeId` 产物，保持其他分镜画面与音轨一致。
-     - `mode="single"`（**单点抽卡 Roll Take**）：传 `--mode single --node <vid2_id>` 仅在该节点多生成一版新 Take（如 `v2`），不触发下游合成；随后配合 `select-take` 即时切换版本。
-     - `mode="downstream"`（**强制级联刷新**）：仅在用户明确要求从某节点起连同全部下游强制重算时使用。
+  1. **先按时间码锁定问题**：核本版 `nodeId`、Take、连线和时间轴。节奏、字幕、混音优先编辑原时间轴；只有源镜本身有问题且获准才重拍，核对相邻镜头是否仍衔接。
+  2. **运行范围**：
+     - `single`：只跑列出的节点，不补跑普通上游。适合单镜抽卡、准备源、单跑合成。
+     - `dirty`：待更新或未成功节点加受影响下游。仅指定 `--nodes` 仍会级联；`--restrict-to-node-ids` 是越界即拒绝，不是裁切下游。遇 `STUDIO_GRAPH_CHANGED` 先核依赖，不移除保护扩大范围。
+     - `downstream`：仅明确要求连同全部下游强制重算时使用。
   3. **既有附件零重传复用**：项目中已存在的上传素材（见 `oc-studio inspect <pid> --json` 的 `assets[]`）直接复用同一 `source_asset` 节点或其 `assetId`。
   4. **纯画幅/字幕变体直接走 `export`**：画面和音轨均无需重生成时，绝不重跑生成节点，直接调用 `oc-studio export`。
 - **ASCII 增量传播示意（仅改第 2 镜提示词）**：
@@ -234,19 +243,19 @@
   ```
 - **`oc-studio` 常用局部返修命令速查**：
   ```bash
-  # A. 原位修改单节点参数并增量重跑受影响下游
-  oc-studio workflow patch <pid> --patch-json '{"upsertNodes":[{"id":"<vid2_id>","kind":"gen_video","label":"镜头 02 视频","config":{"prompt":"改为暖金色夕阳逆光，慢速拉远","aspect":"16:9","durationSec":5,"mode":"i2v"}}]}' --json
-  oc-studio workflow run <pid> --mode dirty --wait --download --json
+  # A. 已授权重拍第 2 镜及其质检；不连带重拍其他镜头
+  oc-studio workflow patch <pid> --patch-json '{"upsertNodes":[{"id":"<vid2_uuid>","config":{"prompt":"改为暖金色夕阳逆光，慢速拉远"}}]}' --json
+  oc-studio workflow run <pid> --mode single --node <vid2_uuid> --operation-id <拍摄UUID> --wait --json
 
-  # B. 单节点多抽一版并切换回历史最佳 Take（切完跑 dirty 刷新成片合成）
-  oc-studio workflow run <pid> --mode single --node <vid2_id> --wait --json
-  oc-studio workflow select-take <pid> <vid2_id> <preferred_take_id> --json
-  oc-studio workflow run <pid> --mode dirty --node <cut1_id> --wait --download --json
+  # B. 按已确认取舍选片，单跑受影响的质检；手工轴若钉住旧 takeId，按授权同步目标片段并保存
+  oc-studio workflow select-take <pid> <vid2_uuid> <preferred_take_uuid> --json
+  oc-studio workflow run <pid> --mode single --node <qa1_uuid> --operation-id <质检UUID> --wait --json
 
-  # C. 一键导出竖屏 9:16 或独立 SRT 字幕变体
-  oc-studio export <pid> --resolution vertical --subtitles burn --wait --download --json
-  oc-studio export <pid> --resolution 1080p --subtitles srt --wait --download --json
+  # C. 有修订时按刚核对的版本单跑合成，或直接按所需规格导出，二选一
+  oc-studio workflow run <pid> --mode single --node <cut1_uuid> --expected-revision <当前版本UUID> --operation-id <合成UUID> --wait --download --json
+  oc-studio export <pid> --compose-node <cut1_uuid> --revision <当前版本UUID> --resolution vertical --subtitles burn --wait --download --json
   ```
+- **只换配乐**：核可用性与试听见 `models-audio-music.md` §4.1。新音乐单跑，目标分支仅换音乐来源，保留旧版本；手工轨、自动连线与旧 Take 处理见 `skill_view("media-studio-editing", subfile="references/timeline-and-qa.md")` §2.4。别为换曲运行整图。
 
 ---
 
@@ -262,10 +271,10 @@
 | `grade` | `"none"` \| `"warm"` \| `"cool"` \| `"film"` | `"none"` | 全局影调统一滤镜（仅此 4 个合法枚举，未知值回退 `"none"`）：<br>• `"none"`：保持原片直出色彩；<br>• `"warm"`：`saturation=1.06, gamma_r=1.04, gamma_b=0.97`（暖调生活、治愈、室内午后）；<br>• `"cool"`：`saturation=1.02, gamma_r=0.97, gamma_b=1.05`（冷调科幻、科技、夜景、雨夜霓虹）；<br>• `"film"`：`contrast=1.05, saturation=0.92` + S 曲线提反差（电影胶片质感，**纪录/科普/多镜拼接抹平跨镜色差默认首选**）。 |
 | `transition` | `"auto"` \| `"fade"` \| `"cut"` | `"auto"` | 多镜接缝智能转场策略（纯 DAG 模式下生效）：<br>• `"auto"`（**推荐默认**）：引擎自动沿边追溯上游是否由前一镜经 `proc_extract_frame` 尾帧接力——**非接力独立切镜自动采用平滑淡化（`fade`）**，**尾帧接力接缝自动采用硬切（`cut`）并自动微裁 `0.08s` 消除重复首帧卡顿**；<br>• `"fade"`：全部镜头接缝均使用 `xfade` 淡化叠化（总时长相应扣减 `transitionDurSec`）；<br>• `"cut"`：全部镜头接缝直接硬切拼接。 |
 | `transitionDurSec` | `0.2` .. `1.0`（秒，浮点数） | `0.35` | `"fade"` 或 `"auto"` 模式下非接力淡化转场的叠化持续时间（秒）。 |
-| `seamTrimSec` | `0` .. `0.25`（秒，浮点数） | `0` | 显式全局第 2 段起入点微裁（超 `0.25` 自动钳制为 `0.25`）：<br>• 若未设置或为 `0`：在默认 `transition: "auto"` 下，引擎**仅对识别为 `proc_extract_frame` 尾帧接力的片段自动微裁 `0.08s`**，独立切镜保持完整首帧不误裁；<br>• 若显式设 `> 0`（如 `0.08`）：对第 2 段起全部片段统一裁去起始 `seamTrimSec` 秒。 |
+| `seamTrimSec` | `0` .. `0.25`（秒，浮点数） | `0` | 显式全局第 2 段起入点微裁（超 `0.25` 自动钳制为 `0.25`）：<br>• 若未设置或为 `0`：引擎**仅对识别为 `proc_extract_frame` 尾帧接力且余长足够的片段自动微裁 `0.08s`**，独立切镜保持完整首帧不误裁；<br>• 若显式设 `> 0`（如 `0.08`）：对第 2 段起全部片段统一裁去起始 `seamTrimSec` 秒。 |
 | `keepVideoAudio` | `boolean` | `false` | 是否保留上游视频片段自带的原生音轨（如 `omni-1.2-flash` / `veo-lite` 生成的 48kHz 物理环境音与动作拟音）：开启后自动探测有音轨的片段，按其在成片时间轴的实际起止区间做 `0.05s` 微淡入淡出并以 `clipAudioGainDb` 混入总音轨（仍保持 `-16 LUFS` 标准化与声道锁定）。 |
 | `clipAudioGainDb` | `-30` .. `-6`（dB，数值） | `-18` | `keepVideoAudio: true` 时原片环境音轨的混音增益（默认 `-18 dB` 自然铺底不抢口播人声）。 |
-| `videoOrder` | `string[]`（上游节点 UUID 数组） | 自动生成 | 多镜头连入 `compose_cut.video` 时决定时间先后顺序。批量 Patch 建边时存储层按入边顺序自动写入 `videoOrder`；手工调整多镜顺序时可显式传入完整上游视频节点 ID 数组（注意：若接入了 `qa_inspect`，填 `qa_inspect` 的节点 ID）。 |
+| `videoOrder` | `string[]`（上游节点 UUID 数组） | 自动生成 | 无手工视频轨时决定画面顺序。新合成节点按入边顺序初始化，旧分支先核现有顺序；手工调整多镜顺序时可显式传入完整上游视频节点 ID 数组（注意：若接入了 `qa_inspect`，填 `qa_inspect` 的节点 ID）。 |
 | `editMode` | `"direct"` \| `"ai_first_cut"` \| `"ai_always"` | `"direct"` | 剪辑子 Agent 协同模式：<br>• `"direct"`（默认）：跳过 LLM，严格按既有时间轴或连线执行确定性 FFmpeg 合成；<br>• `"ai_first_cut"`（推荐多镜新建工作流）：首次成片且时间轴未被用户手动锁定（`editedBy !== "user"`）或 AI 写过时，自动调用内置剪辑子 Agent 分析波形/切镜/节拍并生成精剪 `workflowTimeline`，成片后做 1 轮原生音画终审（不通过时最多自动返修 1 轮）；用户在画布手调时间轴后自动锁定，后续重渲只走确定性 FFmpeg；<br>• `"ai_always"`：每次合成均重新调用剪辑子 Agent 精剪（异常自动降级确定性合成，绝不阻断导出）。 |
 | `loudnormTwoPass` | `boolean` | `false` | 开启后对初版成片执行 FFmpeg `loudnorm` 实测，若实测响度偏离 `-16 LUFS` 超 `1.5 LU` 或真峰值超 `-1.0 dBTP`，自动用实测参数线性双遍精压确保严格播音级响度（失败时安全保留首版）。 |
 
@@ -275,7 +284,7 @@
 - **沙箱物理限额**：单次合成最多 **40 段视频**（单段裁剪后有效时长 `0.5s–60s`）、最多 **60 条人声/音效轨**、成片总时长 **≤ 600 秒（10 分钟）**、单成片输出上限 **512 MB**。
 - **成品交付四步核验（含三档视频审片协议）**：
   1. 确认 `compose_cut` 节点或 `export` 任务的 `status === "succeeded"`，检查返回 `outputData.qa` / `durationMs` 与音画时长一致，绝不把 `queued` / `running` 说成已完成。
-  2. 通过 `--download` 或 `oc-studio download <blobSha>` 将 MP4（及 `"srt"` 模式下的 `srtSha`）落盘至 `/home/agent/.openclaude/generated/studio-<sha12>.mp4`（自动校验 SHA-256），并按当前运行通道执行**三档视频审片协议**：
+  2. 通过 `--download` 或 `oc-studio download <blobSha>` 将 MP4（外挂字幕按本版真实 `srtSha` 另行下载）落盘至 `/home/agent/.openclaude/generated/studio-<sha12>.mp4`（自动校验 SHA-256），并按当前运行通道执行**三档视频审片协议**：
      - **Codex 通道（含 `video_understanding`）**：调用 `video_understanding.get_metadata` 获取本版 `source_ref`，再调 `video_understanding.video_view` 分窗审看连续动作、首尾废帧；有音轨且支持时加听音核查音画同步，否则只看画面。分窗与分页见 `skill_view("media-studio-editing", subfile="references/timeline-and-qa.md")` §4.1；
      - **Antigravity / Gemini 通道**：先跑 `oc-studio review-copy <原片路径> --json`，仅对返回的 `reviewPath` 使用 `read_file`（`VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看画面与听音轨。不要把多段视频或大原片塞入同一会话；副本生成失败或上下文很长时改用 `oc-studio analyze` + 多点抽帧。若复核中断，交付本轮合成成功的原片并说明未完成的检查，禁止重生成或声称已验收；
      - **其他无原生视频工具通道**：使用 `oc-studio analyze` + 多点 `oc-studio extract-frame` 抽帧目视核查。
@@ -291,10 +300,10 @@
    - **复杂动态包装与命令行批处理**：在多智能体或用户对话侧，需要制作 Apache 2.0 `HyperFrames` 可编程动态卡片（`oc-studio motion`）或命令行精细批处理时，交由专职「媒体剪辑专家」（`studio-editor`）接棒，或加载 `skill_view("media-studio-editing")`（及 `references/editing-craft.md`、`references/hyperframes-motion.md`、`references/timeline-and-qa.md`），**复用既有节点与已完成 Take，绝不推倒重拍**。
 2. **先声画探针再精编 `workflowTimeline`**：
    - 先跑 `oc-studio analyze <pid> --node <nid> --json` 测定镜头真实时长、首尾静音（`leadingSilenceSec`/`trailingSilenceSec`）、能量峰值（`peakTimestampsSec`）与 `suggestedTrim`。
-   - 再用 `oc-studio timeline get <pid> --json` / `oc-studio timeline set <pid> --timeline-file timeline.json --json` 逐镜设 `clips[].inSec`/`outSec` 去废帧、逐接缝混排 `clips[i].transition`（`"cut"` 硬切 vs `"fade"`/`"dissolve"` 溶叠；混排时保持 `compose_cut.config.transition` 为默认 `"auto"`），并在 `audioTracks[]` 用 `startSec`、`inSec`/`outSec` 做 J-cut（声音先行 `0.15s–0.45s`）/ L-cut（尾音延留 `0.25s–0.60s`）及 `0.04s–0.08s` `fadeInSec`/`fadeOutSec` 防截断爆音。
+   - 再用 `oc-studio timeline get <pid> --json` / `oc-studio timeline set <pid> --timeline-file timeline.json --json` 逐镜设 `clips[].inSec`/`outSec` 去废帧、逐接缝混排 `clips[i].transition`（`"cut"` 硬切 vs `"fade"`/`"dissolve"` 溶叠；混排时设 `timeline.clipMode:"manual"`），并在 `audioTracks[]` 用 `startSec`、`inSec`/`outSec` 做 J-cut（声音先行 `0.15s–0.45s`）/ L-cut（尾音延留 `0.25s–0.60s`）及 `0.04s–0.08s` `fadeInSec`/`fadeOutSec` 防截断爆音。
 3. **Apache 2.0 `HyperFrames` 可编程动态包装**：
-   - 片头章节卡（`title_card`）、科普术语卡（`callout_card`）、高光金句卡（`highlight_caption`）与指标数据卡（`data_card`）统一走 `oc-studio motion`（`preflight` → `scaffold` → `render --project <pid>` 或 `oc-studio upload`）生成确定性 MP4 入轨；**严守 Apache 2.0 / MIT 许可红线，严禁使用或安装 AGPL-3.0 与 Remotion**。
-   - 更新时间轴后仅单跑 `compose_cut`（`oc-studio workflow run <pid> --mode single --node <cutId> --wait --download`），并用 `oc-studio extract-frame` 多时间点抽帧复核包装、字幕与转场后再交付。
+   - 按本片定制动效，用 `oc-studio motion` 预检、校验、实看草稿、渲染入轨，脚手架可选；**严守 Apache 2.0 / MIT 许可红线，严禁使用或安装 AGPL-3.0 与 Remotion**。
+   - 更新时间轴后仅单跑 `compose_cut`（`oc-studio workflow run <pid> --mode single --node <cutId> --expected-revision <刚保存的版本UUID> --operation-id <本次UUID> --wait --download`），并用 `oc-studio extract-frame` 多时间点抽帧复核包装、字幕与转场后再交付。
 
 ---
 
@@ -306,7 +315,7 @@
 |---|---|---|
 | **上下文获取** | 提供项目摘要、通道、节点别名、连线与本轮素材；按实际输入判断是否收到音画。需查 `outputData`、`config` 和 `takes` 时用 `inspect_workspace`；审看指定视频时用 `inspect_video`。 | 画布概览可能截断。按本轮附件或指定项目的目标节点操作，先用 `oc-studio status --json` 查就绪通道，已有项目用 `oc-studio inspect <pid> --json` 或 `oc-studio workflow get <pid> --json` 核对版本与输出。 |
 | **执行工具协议** | 输出 `<studio_tool>{"tool":"...","title":"...","args":{...}}</studio_tool>`，限 9 个专属工具：`inspect_workspace`、`inspect_video`（直接看片+听音审片）、`run_editor_agent`（调用内置剪辑子 Agent 分析波形/切镜/节拍并精修时间轴，支持 `includeOtio` 导出 OTIO 工程）、`apply_workflow_patch`、`update_node_params`、`run_workflow_nodes`、`select_node_take`、`apply_template`、`search_voices`。 | 仅通过 Bash 调用 `oc-studio` CLI 子命令（选音色用 `oc-studio voices --query ...`），审片按「三档视频审片协议」优先用原生视频工具或回退 `analyze`+`extract-frame`；**严禁手写脚本或 HTTP 客户端直调平台内部接口或第三方媒体服务**。 |
-| **ID 与别名规则** | `<studio_tool>` 参数均支持 `n1..nK` 短别名或完整 UUID（新节点在 `apply_workflow_patch` 内用 `refId`）；**但输出给前端的 ```` ```ui ```` 卡片必须填完整真实 UUID**。 | 所有命令与 ```` ```ui ```` 卡片一律使用 `oc-studio --json` 返回的真实 `projectId`、`nodeId`、`takeId`、`assetId`、`blobSha`，严禁猜测或编造。 |
+| **ID 与别名规则** | `<studio_tool>` 参数均支持 `n1..nK` 短别名或完整 UUID（新节点在 `apply_workflow_patch` 内用 `refId`）；**但输出给前端的 ```` ```ui ```` 卡片必须填完整真实 UUID**。 | 引用既有对象及输出 UI 卡时只用回执中的真实 ID 和 SHA；CLI 新节点按 §1.3 分配 UUID。 |
 | **工具回合节奏** | 本轮若输出 `<studio_tool>`，正文只写一句简短步骤说明，等系统执行回调后再在下一轮输出总结与 UI 卡片；**已用工具改好画布后，严禁再发会重复建节点的 `studio_storyboard_pro` 或 `studio_workflow_patch` 卡**。 | 提交耗时生成后用 `--wait`（及 `--download`）或 `oc-studio wait <pid>` 拿到终态后再一次性交付路径与 `studio_project_card`。 |
 | **确认模式闸门** | 项目开启开拍前确认（`confirmBeforeRun`）时，**严禁调用 `run_workflow_nodes`**，改发 `studio_run_console` 卡片由用户点击开拍；未开启时直接按需运行。 | 尊重项目确认模式和用户范围。仅问内容时不改项目；要求先看方案时先预览，未获准不开拍。不得为补校或审片擅自换账号或换付费服务。 |
 
@@ -320,7 +329,7 @@
 
 ### 4.3 纯效果最优选型、声音授权与通道红线
 
-- **效果最优直出，无积分预算与配额束缚**：媒体工坊不设项目积分预算与次数配额限制，正式跑多镜视频、大图、配音或配乐前**在用户已授权范围内选型；不代替用户确认开拍、选片或超出范围的执行**，直接按画面排版、时长运镜与听感表现选用最优模型开拍。仅在用户主动要求先审分镜或风格未决需 A/B 对比时才分阶段先出静图/候选；涉及声音复刻（`voice-create --mode clone`）时，必须由本人确认拥有音源合法授权并显式传 `--consent`。
+- **效果最优直出，无积分预算与配额束缚**：媒体工坊不设项目积分预算与次数配额限制，正式跑多镜视频、大图、配音或配乐前**在用户已授权范围内选型；不代替用户确认开拍、选片或超出范围的执行**，直接按画面排版、时长运镜与听感表现选用最优模型开拍。根据需求和已备素材提供预览；涉及声音复刻（`voice-create --mode clone`）时，必须由本人确认拥有音源合法授权并显式传 `--consent`。
 - **精确填写模型 ID，绝不静默暗换通道**：`config.provider` 与 `config.model` 必须成对填写 `ready` 通道中的精确 ID（禁止填中文展示名）。当用户或项目指定的通道/本人订阅（如 `OpenAI Sound`、`Muse` 或特定模型）未开通、离线（`offline`）或报错时，**必须如实告知原因并询问替代方案，严禁静默跨通道替换模型**。
 - **结果不明不盲目重交**：长任务超时或状态不明时，先用 `inspect` / `wait` 核实任务真实状态，说明已保留的已完成节点成果与下一步建议，防止重复提交打乱画布状态。
 
@@ -352,14 +361,14 @@
 ## 五、快速编排红线（1分钟速查）
 
 - **效果最优与视频主力红线**：不设积分预算与配额限制，无需先报预算等待审批，按效果直接选最优模型；**3–15s 全时长视频默认首选主力 `omni-1.2-flash`**（`veo-lite` 仅作用户显式点名或 `compare_select` 多模型对比分支，禁作短镜默认）；只要静图绝不建视频链；风格未决需盲测时用 `compare_select`（各分支显式指定不同模型）先跑上游候选择优，确认 `selectedSlot` 后再触发下游视频。
-- **非静音短片默认质感与先声后画**：非静音科普/讲解/短片默认配齐 **逐镜分段 `gen_tts`（显式填贴合题材音色，勿留空 MiniMax `voiceId` 回退青涩音）+ 多路 `proc_stt` 自动对齐短句字幕 + 纯器乐 BGM（`ducking: true`）+ 贴合题材 `grade`（`film`/`cool`/`warm`）+ `transition: "auto"`**（需保留原片环境声开 `keepVideoAudio: true`）。
+- **按需求先声后画**：需要解说、字幕和配乐时可用 **逐镜分段 `gen_tts`（显式填贴合题材音色，勿留空 MiniMax `voiceId` 回退青涩音）+ 多路 `proc_stt` 自动对齐短句字幕 + 纯器乐 BGM（`ducking: true`）+ 贴合题材 `grade`（`film`/`cool`/`warm`）+ `transition: "auto"`**（需保留原片环境声开 `keepVideoAudio: true`）。
 - **三大禁连铁律**：Flow 视频禁混接 `image_ref` 与首尾帧（双锁先 `gen_image(mode="i2i")` 出首帧再单接 `image`）；禁把 `qa_inspect.cues` 接 `compose_cut.cues`；接入 `qa_inspect` 后下游只接透传端口禁双接原片；非循环镜头禁首尾接同图（真循环顶层写 `sameFrameLoop: true`）。
 - **连贯接力防劣化**：连续动作接力用 `proc_extract_frame(position="last", offsetSec=0.08)` + 增量动作提示词 + `compose_cut(transition="auto", grade="film")`（自动识别接力硬切+0.08s 微裁，独立切镜自动淡化）；连续接力超过 3–4 镜用定妆锚点经 `gen_image(mode="i2i")` 重校准首帧。
-- **局部返修精准复用**：先读图锁原 `nodeId`/`assetId` 原位 `patch` 并跑 `--mode dirty` 复用已完成成果；单镜抽卡用 `--mode single` + `select-take`；仅换画幅或字幕变体直接走 `oc-studio export`。
+- **局部返修精准复用**：先核版本及影响范围，按蓝图⑥限跑；单镜抽卡用 `--mode single` + `select-take`；仅换画幅或字幕变体直接走 `oc-studio export`。
 
 
 ### 已保存的剪辑与未知回执
 
-单个分支导出前使用刚刚保存的修订号。例：`oc-studio workflow run <pid> --mode single --node <合成节点> --expected-revision <保存返回的修订UUID> --operation-id <本次操作UUID> --json`。版本冲突时先对比最新时间轴，不要去掉版本限制重试。
+`workflow run --expected-revision` 只配 `--mode single --node <合成节点>`，不配 `dirty` / `--nodes`。有版本才传。例：`oc-studio workflow run <pid> --mode single --node <合成节点> --expected-revision <保存返回的修订UUID> --operation-id <本次操作UUID> --json`。版本冲突时先对比最新时间轴，不要去掉版本限制重试。
 
 响应丢失时，保持原命令的项目、模式、节点顺序、范围、版本和操作号不变，仅追加 `--receipt-only`。这是独立查询，不会派发任务；有回执不等于生成成功。查无回执也可能是原请求尚未到达，禁止换新操作号自动补发。旧服务不支持查询时，检查项目和账单，不能改用生成接口代查。

@@ -55,6 +55,7 @@ export async function readCutHistory(
   }>(
     `SELECT id, compose_node_id, created_at, COALESCE(NULLIF(timeline->>'editSummary', ''), CASE
       WHEN restored_from IS NOT NULL THEN '恢复历史剪辑'
+      WHEN timeline->>'editedBy' = 'agent' THEN '助手精剪'
       WHEN timeline->>'editedBy' = 'editor_agent' THEN '导演剪辑' ELSE '手动剪辑' END) AS label
      FROM studio_cut_revisions WHERE project_id=$1 ORDER BY created_at DESC, id DESC LIMIT 30`,
     [projectId],
@@ -177,7 +178,7 @@ export async function saveCut(
     return timeline
   }
   let parent = previous.revisionId
-  if (!parent && (previous.clips.length || previous.audioTracks.length)) {
+  if (!parent && (previous.clips.length || previous.audioTracks.length || previous.captionTrack)) {
     parent = (await insert(previous)).revisionId
   }
   return insert(next, parent, restoredFrom)

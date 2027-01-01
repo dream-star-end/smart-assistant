@@ -306,7 +306,21 @@ export interface TimelineAudioTrack {
   fadeOutSec?: number;
 }
 
+export interface TimelineCaptionCue {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface TimelineCaptionTrack {
+  cues: TimelineCaptionCue[];
+  style?: { sizePct?: number; position?: "top" | "bottom"; outline?: number };
+}
+
 export interface WorkflowTimeline {
+  editedBy?: "user" | "agent" | "editor_agent";
+  /** Absolute seconds in the final cut. Omit to follow automatic captions. */
+  captionTrack?: TimelineCaptionTrack;
   revisionId?: string;
   /** Absent on legacy projects; manual empty tracks are intentional deletions. */
   audioMode?: "auto" | "manual";
@@ -416,6 +430,7 @@ export interface WorkflowEdgeUpsert {
 }
 
 export interface WorkflowGraphPatch {
+  finalDelivery?: { composeNodeId: string; takeId: string; revisionId: string; previousTakeId: string | null };
   restoreRevisionId?: string;
   expectedRevisionId?: string | null;
   upsertNodes?: WorkflowNodeUpsert[];

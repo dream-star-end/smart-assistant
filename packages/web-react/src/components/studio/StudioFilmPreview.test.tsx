@@ -555,3 +555,197 @@ describe('T20 scoped trim', () => {
     expect(calls.mock.calls.map((c) => c[1])).toEqual(['filmSha'])
   })
 })
+
+function deliveryFixture() {
+  const { view, cut, graph } = savedFilm()
+  const film = take('render', cut.id, 'final', 15000)
+  film.final = {
+    revisionId: 'base',
+    srtSha: 'subs',
+    variant: null,
+    variantKey: null,
+    credits: null,
+  }
+  cut.status = 'succeeded'
+  cut.activeTakeId = film.id
+  view.takes.push(film)
+  const receipt = {
+    takeId: film.id,
+    composeNodeId: cut.id,
+    revisionId: 'base',
+    blobSha: film.blobSha!,
+    version: film.version,
+    srtSha: 'subs',
+  }
+  cut.outputData = { ...receipt }
+  return { view, cut, graph, film, receipt }
+}
+
+describe('OCV5-1764 project final delivery', () => {
+  test('pins only the viewed branch revision once, with no edit, run or export', async () => {
+    const { view, graph, receipt } = deliveryFixture()
+    graph.branchTimelines = { cut: graph.timeline }
+    graph.timeline = { ...graph.timeline, composeNodeId: 'other', revisionId: 'other-head' }
+    const patch = vi.fn(async () => ({ timeline: graph.timeline, finalDelivery: receipt }))
+    render(<StudioFilmPreview auth={auth} view={view} onPatchCut={patch} />)
+    await screen.findByLabelText('成片 v3')
+    fireEvent.click(button(/分镜预演/))
+    expect(screen.queryByRole('button', { name: '设为定稿' })).toBeNull()
+    fireEvent.click(button(/成片 v3/))
+    const pin = button(/^设为定稿$/)
+    fireEvent.click(pin)
+    fireEvent.click(pin)
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith({
+      finalDelivery: {
+        composeNodeId: 'cut',
+        takeId: 'render',
+        revisionId: 'base',
+        previousTakeId: null,
+      },
+    })
+    expect(await screen.findByRole('link', { name: '下载定稿原片' })).toHaveAttribute(
+      'href',
+      '/t/renderSha',
+    )
+    expect(await screen.findByRole('link', { name: '下载定稿字幕' })).toHaveAttribute(
+      'href',
+      '/t/subs',
+    )
+    expect(screen.queryByRole('button', { name: '设为定稿' })).toBeNull()
+  })
+
+  test('keeps earlier downloads separate from the viewed film and requires replacement confirmation', async () => {
+    const { view, graph, receipt } = deliveryFixture()
+    view.project.settings.finalDelivery = {
+      ...receipt,
+      composeNodeId: 'missing-branch',
+      takeId: 'old',
+      version: 2,
+      blobSha: 'old-film',
+      srtSha: undefined,
+    }
+    const patch = vi.fn(async () => ({ timeline: graph.timeline, finalDelivery: receipt }))
+    render(<StudioFilmPreview auth={auth} view={view} onPatchCut={patch} />)
+    expect(await screen.findByRole('link', { name: '下载定稿原片' })).toHaveAttribute(
+      'href',
+      '/t/old-film',
+    )
+    expect(screen.queryByRole('link', { name: '下载定稿字幕' })).toBeNull()
+    expect(await screen.findByLabelText('成片 v3')).toHaveAttribute('src', '/t/renderSha')
+    expect(screen.getByText('与当前成片不同')).toBeVisible()
+    fireEvent.click(button(/^设为定稿$/))
+    expect(await screen.findByRole('dialog', { name: '更换项目定稿？' })).toBeVisible()
+    fireEvent.click(button(/^取消$/))
+    await waitFor(() => expect(button(/^设为定稿$/)).toBeEnabled())
+    expect(patch).not.toHaveBeenCalled()
+    fireEvent.click(button(/^设为定稿$/))
+    fireEvent.click(button(/^更换定稿$/))
+    await waitFor(() =>
+      expect(patch).toHaveBeenCalledWith({
+        finalDelivery: {
+          composeNodeId: 'cut',
+          takeId: 'render',
+          revisionId: 'base',
+          previousTakeId: 'old',
+        },
+      }),
+    )
+    expect(await screen.findByRole('link', { name: '下载定稿字幕' })).toHaveAttribute(
+      'href',
+      '/t/subs',
+    )
+    expect(screen.getByRole('link', { name: '下载定稿原片' })).toHaveAttribute(
+      'href',
+      '/t/renderSha',
+    )
+  })
+
+  test('no offer for archived, stale, unselected, running or different-revision outputs', async () => {
+    const patch = vi.fn()
+    const unready = (key: string) => {
+      const { view, cut, graph, film } = deliveryFixture()
+      if (key === 'detached') film.final!.detached = true
+      if (key === 'stale') cut.stale = true
+      if (key === 'unselected') cut.activeTakeId = null
+      if (key === 'running') cut.status = 'running'
+      if (key === 'mismatch') film.final!.revisionId = 'older'
+      if (key === 'unsaved') graph.timeline.revisionId = undefined
+      if (key === 'unscoped') graph.timeline.composeNodeId = undefined
+      if (key === 'wrong-srt') cut.outputData!.srtSha = 'stale-subs'
+      if (key === 'wrong-file') cut.outputData!.blobSha = 'other-sha'
+      return <StudioFilmPreview key={key} auth={auth} view={view} onPatchCut={patch} />
+    }
+    const { rerender } = render(unready('detached'))
+    expect(screen.queryByRole('button', { name: '设为定稿' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /成片 v3/ })).toBeNull()
+    for (const key of [
+      'stale',
+      'unselected',
+      'running',
+      'mismatch',
+      'unsaved',
+      'unscoped',
+      'wrong-srt',
+      'wrong-file',
+    ]) {
+      rerender(unready(key))
+      expect(await screen.findByLabelText('成片 v3')).toBeVisible()
+      expect(screen.queryByRole('button', { name: '设为定稿' })).toBeNull()
+    }
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  test('rejects mismatched receipts and does not replay a conflicting patch', async () => {
+    const { view, graph, receipt } = deliveryFixture()
+    const patch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        timeline: graph.timeline,
+        finalDelivery: { ...receipt, blobSha: 'wrong-file' },
+      })
+      .mockRejectedValueOnce({ status: 409 })
+    render(<StudioFilmPreview auth={auth} view={view} onPatchCut={patch} />)
+    fireEvent.click(button(/^设为定稿$/))
+    expect(await screen.findByRole('alert')).toHaveTextContent('未能确认定稿结果')
+    fireEvent.click(button(/^设为定稿$/))
+    expect(await screen.findByRole('alert')).toHaveTextContent('定稿或剪辑版本已变化')
+    expect(screen.queryByRole('link', { name: '下载定稿原片' })).toBeNull()
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(calls.mock.calls.map((c) => c[1])).not.toContain('wrong-file')
+  })
+
+  test('a project switch drops a late response; stored downloads need neither current takes nor write access', async () => {
+    const { view, graph, receipt } = deliveryFixture()
+    let finish!: () => void
+    const patch = vi.fn(
+      () =>
+        new Promise<{ timeline: typeof graph.timeline; finalDelivery: typeof receipt }>(
+          (resolve) => {
+            finish = () => resolve({ timeline: graph.timeline, finalDelivery: receipt })
+          },
+        ),
+    )
+    const { rerender } = render(<StudioFilmPreview auth={auth} view={view} onPatchCut={patch} />)
+    fireEvent.click(button(/^设为定稿$/))
+    const next = fixture()
+    next.project.id = 'second'
+    next.project.settings.finalDelivery = {
+      ...receipt,
+      takeId: 'older',
+      blobSha: 'second-film',
+      srtSha: 'second-srt',
+    }
+    rerender(<StudioFilmPreview auth={auth} view={next} previewEnabled={false} />)
+    await act(async () => finish())
+    expect(await screen.findByRole('link', { name: '下载定稿原片' })).toHaveAttribute(
+      'href',
+      '/t/second-film',
+    )
+    expect(await screen.findByRole('link', { name: '下载定稿字幕' })).toHaveAttribute(
+      'href',
+      '/t/second-srt',
+    )
+    expect(screen.queryByRole('button', { name: '设为定稿' })).toBeNull()
+  })
+})

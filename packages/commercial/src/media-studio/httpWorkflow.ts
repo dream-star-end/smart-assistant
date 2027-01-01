@@ -145,7 +145,7 @@ async function handleGraph(ctx: StudioRequest, projectId: string, action?: strin
     const body = validateWorkflowPatchKeys(
       bodyRecord(await readJsonBody(req)),
     ) as WorkflowGraphPatch
-    sendJson(res, 200, await store.patchGraph(uid, projectId, body))
+    sendJson(res, 200, await store.patchGraph(uid, projectId, body, undefined, 'user'))
     return
   }
   if (action === 'apply-template' && method === 'POST') {

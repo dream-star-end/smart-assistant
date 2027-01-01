@@ -43,6 +43,7 @@ import { formatDuration, formatTimecode } from "../../../lib/studio/format";
 import type { StudioProjectView, StudioTake } from "../../../lib/studio/types";
 import type {
   TimelineAudioTrack,
+  TimelineCaptionTrack,
   TimelineClip,
   WorkflowEdge,
   WorkflowNode,
@@ -51,6 +52,7 @@ import type {
 import type { AuthSession } from "../../../lib/types";
 import { useConfirm } from "../../ui/ConfirmDialog";
 import { MediaThumb } from "../MediaThumb";
+import { captionIssue, captionsForCut, StudioCaptionEditor } from "./StudioCaptionEditor";
 
 const TL_ICON_BTN =
   "inline-flex items-center justify-center size-7 rounded-sm text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-35 disabled:cursor-default [@media(hover:none)]:size-11";
@@ -342,7 +344,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   const sourceTimeline = differentCut
     ? (composeId ? view.workflow?.branchTimelines?.[composeId] : undefined)
     : timeline;
-  const needsOverwrite = differentCut && !timeline.revisionId && (timeline.clips.length > 0 || timeline.audioTracks.length > 0);
+  const needsOverwrite = differentCut && !timeline.revisionId && (timeline.clips.length > 0 || timeline.audioTracks.length > 0 || !!timeline.captionTrack);
   const confirmOverwrite = () => confirm({
     title: "替换项目时间轴？",
     body: "项目已保存另一组成片的剪辑。这次保存会替换项目时间轴，但不会删除已生成的成片。",
@@ -438,6 +440,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     const subs = explicit ? saved.subtitles : config.subtitles ?? saved?.subtitles;
     return {
       revisionId: restoredCut?.revisionId ?? timeline.revisionId,
+      ...(saved?.captionTrack ? { captionTrack: saved.captionTrack } : {}),
       clips,
       audioTracks,
       clipMode: hasClips || clips.length > 0 ? "manual" : "auto",
@@ -540,6 +543,18 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     [clock, draft.clips],
   );
   const totalDurationSec = clock.expectedSec;
+  const captionSource = useMemo(() =>
+    !draft.captionTrack && draft.revisionId === timeline.revisionId
+      ? captionsForCut(composeNode, finalTake, sourceTimeline) : undefined,
+    [draft.captionTrack, draft.revisionId, timeline.revisionId, composeNode, finalTake, sourceTimeline]);
+  const captionError = useMemo(() => captionIssue(draft.captionTrack), [draft.captionTrack]);
+  const captionOverflow = useMemo(() => {
+    if (captionError || !draft.captionTrack || draft.subtitles === "none" || !totalDurationSec) return;
+    const index = draft.captionTrack.cues.findIndex(c => c.startSec >= totalDurationSec || c.endSec > totalDurationSec + 0.05);
+    if (index >= 0) return { index, message: `第 ${index + 1} 条字幕超出片尾（${totalDurationSec.toFixed(2)} 秒）。可先保存，导出前请调整时间或选择无字幕。` };
+  }, [captionError, draft.captionTrack, draft.subtitles, totalDurationSec]);
+  const previewCaption = previewMode === "clips" && draft.subtitles !== "none" &&
+    draft.captionTrack?.cues.find(c => c.startSec <= playheadSec && playheadSec < c.endSec);
   const [renderedDuration, setRenderedDuration] = useState<{ sha: string; seconds: number }>();
   const monitorDuration = previewMode === "final" && finalTake?.blobSha
     ? renderedDuration?.sha === finalTake.blobSha
@@ -734,6 +749,12 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     setErrorMsg(null);
   }, []);
 
+  const updateCaptions = useCallback((captionTrack?: TimelineCaptionTrack) => {
+    updateDraft(({ captionTrack: _old, ...prev }) =>
+      captionTrack ? { ...prev, captionTrack } : prev,
+    );
+  }, [updateDraft]);
+
   const selectClipAndSeek = (clipId: string) => {
     setSelectedClipId(clipId);
     setActivePlayClipId(clipId);
@@ -898,7 +919,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   };
 
   const handleSave = async (): Promise<boolean> => {
-    if (!revisionsEnabled || saving || restoring || exporting) return false;
+    if (!revisionsEnabled || saving || restoring || exporting || captionError) return false;
     const generation = draftGeneration.current;
     const seq = ++requestSeq.current;
     if (needsOverwrite && !(await confirmOverwrite())) return false;
@@ -924,7 +945,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   };
 
   const handleExport = async () => {
-    if (!revisionsEnabled || exporting || saving || restoring) return;
+    if (!revisionsEnabled || exporting || saving || restoring || captionError || captionOverflow) return;
     const generation = draftGeneration.current;
     const seq = ++requestSeq.current;
     if (needsOverwrite && !(await confirmOverwrite())) return;
@@ -1110,7 +1131,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={!revisionsEnabled || saving}
+                disabled={!revisionsEnabled || saving || !!captionError}
                 onClick={async () => {
                   const ok = await handleSave();
                   if (ok) onBackToCanvas();
@@ -1212,7 +1233,12 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             {previewMode === "final" && (dirty || composeNode?.stale) && (
               <span className="absolute left-2 top-2 rounded-md bg-surface px-2 py-1 text-caption text-muted">上次成片 · 未包含本次修改</span>
             )}
-            {activeSpan && previewMode === "clips" && (
+            {previewCaption && (
+              <span className={`absolute inset-x-3 whitespace-pre-wrap break-words rounded-md bg-surface/90 px-2 py-1 text-center text-body font-semibold text-fg ${draft.captionTrack?.style?.position === "top" ? "top-2" : "bottom-2"}`}>
+                {previewCaption.text}
+              </span>
+            )}
+            {activeSpan && previewMode === "clips" && !previewCaption && (
               <div className="absolute left-2.5 bottom-2.5 px-[9px] py-[3px] rounded-sm bg-surface/88 border border-border text-fg text-caption font-mono backdrop-blur-sm">
                 {activeSpan.clip.label} · {activeSpan.inSec.toFixed(2)}s ~{" "}
                 {activeSpan.outSec.toFixed(2)}s · 转场与混音以成片为准
@@ -1705,6 +1731,18 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
           )}
         </fieldset>
 
+        <StudioCaptionEditor
+          key={`${owner}:${composeId}`}
+          disabled={!revisionsEnabled}
+          mode={draft.subtitles}
+          durationSec={totalDurationSec}
+          track={draft.captionTrack}
+          source={captionSource}
+          issue={captionError ?? captionOverflow}
+          onChange={updateCaptions}
+          onSeek={seekTo}
+        />
+
         {(overCount || overDuration) && (
           <p role="alert" className="px-3.5 py-2 text-meta text-warning">
             {overCount ? "最多可合成 40 段画面和 60 条音轨。" : "单镜最多 60 秒，素材总长最多 600 秒。"}
@@ -1791,7 +1829,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             )}
             <button
               type="button"
-              disabled={!revisionsEnabled || saving || overCount}
+              disabled={!revisionsEnabled || saving || overCount || !!captionError}
               onClick={() => void handleSave()}
               className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-1.5 text-meta font-semibold text-fg hover:bg-hover disabled:opacity-50"
             >
@@ -1801,7 +1839,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
             <button
               type="button"
-              disabled={!revisionsEnabled || isComposing || overCount || overDuration || draft.clips.length === 0}
+              disabled={!revisionsEnabled || isComposing || overCount || overDuration || draft.clips.length === 0 || !!captionError || !!captionOverflow}
               onClick={() => void handleExport()}
               className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-meta font-semibold text-accent-fg shadow-soft hover:opacity-95 disabled:opacity-45"
             >

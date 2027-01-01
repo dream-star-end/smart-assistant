@@ -14,7 +14,8 @@ import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../../http/util.js'
 import { parseLoudnormMeasureStderr } from '../compose/analyze.js'
 import type { SubtitleCue } from '../compose/ass.js'
-import { planCut, prepareCut } from './composeCutPlan.js'
+import { repairTranscriptBoundaries } from '../compose/subtitleSegments.js'
+import { cutSourceRefs, planCut, prepareCut } from './composeCutPlan.js'
 import {
   type FinalCutAvReviewResult,
   runStudioEditorAgent,
@@ -138,6 +139,7 @@ export interface WorkflowNodeTaskPayload {
   booked?: string
   audioReserved?: boolean
   inputsKey?: string
+  uploadShas?: Record<string, string>
   exportVariant?: ExportVariant
   qaReserved?: boolean
   sharedAudio?: boolean
@@ -843,8 +845,12 @@ export async function enqueueWorkflowRun(
     }
 
     const cascadeIds = orderedNodeIds.filter((id) => pendingAsyncSet.has(id))
-    const resolveSettings = await settingsForWave(c, projectId, project.settings,
-      readyEntries.filter(entry => entry.kind === 'compose_cut'))
+    const cuts = readyEntries.filter(entry => entry.kind === 'compose_cut')
+    const resolveSettings = await settingsForWave(c, projectId, project.settings, cuts)
+    const refs = new Map(cuts.map(cut => [cut.id, cutSourceRefs(cut.id, resolveSettings(cut.id), graph.edges)]))
+    const uploads = mode === 'single' && cuts.length
+      ? await resolveCutUploads(c, projectId, userId, stateById, [...refs.values()].flat())
+      : undefined
     for (const entry of readyEntries) {
       const affinity = resolveNodeAffinity(providers, userId, entry, project.settings ?? {})
       const payload: WorkflowNodeTaskPayload = {
@@ -855,6 +861,14 @@ export async function enqueueWorkflowRun(
       if (entry.kind === 'compose_cut') {
         const settings = resolveSettings(entry.id)
         payload.inputsKey = cutIdentity(entry,[...stateById.values()],graph.edges,settings,project.aspect)
+        if (uploads?.size) {
+          const shas: Record<string, string> = {}
+          for (const ref of refs.get(entry.id) ?? []) {
+            const upload = uploads.get(ref.id)
+            if (upload) shas[ref.id] = upload.blob_sha
+          }
+          if (Object.keys(shas).length) payload.uploadShas = shas
+        }
       }
       const enq = await enqueueStudioTask(c, {
         projectId,
@@ -871,6 +885,70 @@ export async function enqueueWorkflowRun(
   if (prior) return prior
   if (taskIds.length > 0) input.kick?.(projectId)
   return receipt()
+}
+
+// Resolve only the selected cut's uploads. Do not run their nodes, mark them
+// ready, or include them in the receipt. Recheck access and bytes at lease time,
+// before an optional paid editor can see a missing or substituted input.
+async function resolveCutUploads(
+  db: Pool | PoolClient,
+  projectId: string,
+  userId: string,
+  nodes: ReadonlyMap<string, WorkflowNode>,
+  refs: ReturnType<typeof cutSourceRefs>,
+  task?: Partial<WorkflowNodeTaskPayload>,
+) {
+  type Upload = { id: string; blob_sha: string; mime: string }
+  const uploads = new Map<string, Upload>()
+  const ids = new Set<string>()
+  const hashes = new Set<string>()
+  const missing = (message: string) => task
+    ? new MediaProviderError('STUDIO_SOURCE_MISSING', false, message)
+    : new HttpError(409, 'STUDIO_SOURCE_MISSING', message)
+  const wanted = refs.flatMap(ref => {
+    const node = nodes.get(ref.id)
+    const where = `${ref.position}「${ref.label || node?.label || ref.id}」`
+    if (!node || node.projectId !== projectId) throw missing(`${where}的来源节点已移除，请重新选择素材`)
+    if (node.activeTakeId) return []
+    if (node.kind !== 'source_asset') {
+      if (node.kind.startsWith('gen_') && !str(node.outputData?.blobSha)) {
+        throw missing(`${where}还没有可用结果，请先生成或重新选择素材`)
+      }
+      return []
+    }
+    const id = str(node.config.assetId).toLowerCase()
+    const sha = str(node.config.blobSha)
+    // Legacy, already materialized direct blobs still go through blobs.open.
+    if (!id && node.status === 'succeeded' && !node.stale && str(node.outputData?.blobSha)) return []
+    if (id) {
+      if (!UUID_RE.test(id)) throw missing(`${where}的素材标识无效，请重新选择素材`)
+      ids.add(id)
+    } else if (/^[a-f0-9]{64}$/.test(sha)) hashes.add(sha)
+    else throw missing(`${where}未绑定素材，请先上传或重新选择素材`)
+    return [{ ref, where, id, sha }]
+  })
+  if (!wanted.length) return uploads
+  const { rows } = await db.query<Upload>(
+    `SELECT a.id::text AS id, a.blob_sha, b.mime
+       FROM studio_assets a JOIN studio_blobs b ON b.sha256 = a.blob_sha
+      WHERE a.project_id = $1 AND a.user_id = $2
+        AND (a.id = ANY($3::uuid[]) OR a.blob_sha = ANY($4::text[]))
+        AND EXISTS (SELECT 1 FROM studio_blob_refs r WHERE r.user_id = a.user_id AND r.sha256 = a.blob_sha)`,
+    [projectId, userId, [...ids], [...hashes]],
+  )
+  const byId = new Map(rows.map(row => [row.id, row]))
+  const bySha = new Map(rows.map(row => [row.blob_sha, row]))
+  for (const { ref, where, id, sha } of wanted) {
+    const row = id ? byId.get(id) : bySha.get(sha)
+    if (!row?.blob_sha || (sha && sha !== row.blob_sha) || !row.mime?.startsWith(`${ref.kind}/`)) {
+      throw missing(`${where}的${ref.kind === 'video' ? '视频' : '音频'}不可用，请重新选择本项目素材`)
+    }
+    if (task?.uploadShas?.[ref.id] && task.uploadShas[ref.id] !== row.blob_sha) {
+      throw new MediaProviderError('STUDIO_REVISION_CHANGED', false, `${where}的素材已变化，请核对后重新合成`)
+    }
+    uploads.set(ref.id, row)
+  }
+  return uploads
 }
 
 function parseCues(raw: unknown): SubtitleCue[] {
@@ -999,7 +1077,8 @@ export async function collectUpstreamInputs(
       texts.push(srcText)
     }
     if (e.targetPort === 'cues' || e.sourcePort === 'cues') {
-      const parsed = parseCues(out.cues)
+      const raw = parseCues(out.cues)
+      const parsed = src.kind === 'proc_stt' ? repairTranscriptBoundaries(raw) : raw
       cues.push(...parsed)
       if (parsed.length > 0) cueGroups.push({ nodeId: src.id, cues: parsed })
     }
@@ -1862,6 +1941,7 @@ function cutOutcome(
       variant,
       variantKey: variantKey(variant),
       clipMap: plan.clipMap,
+      ...(plan.cues.length ? { cues: plan.cues } : {}),
       ...variant,
       srtSha,
       qa,
@@ -1879,6 +1959,7 @@ function cutOutcome(
       seamTrimSec,
       transition,
       clipMap: plan.clipMap,
+      ...(plan.cues.length ? { cues: plan.cues } : {}),
       keepVideoAudio,
       durationMs,
       ...(extra?.editorReport ? { editorReport: extra.editorReport } : {}),
@@ -2031,8 +2112,19 @@ async function renderAndProbeCut(
 ): Promise<{ filmPath: string; qa: ReturnType<typeof finalQa> }> {
   const { inDir } = await runner.prepare(jobId)
   for (const [name, sha] of Object.entries(plan.files)) {
-    const f = await openBlobWithCatalogFallback(deps, userId, sha)
-    await copyFile(f.path, join(inDir, name))
+    try {
+      const f = await openBlobWithCatalogFallback(deps, userId, sha)
+      await copyFile(f.path, join(inDir, name))
+    } catch (error) {
+      if (isAbortOrLeaseError(error, signal)) throw error
+      const missingBlob = error instanceof MediaProviderError && error.code === 'INPUT_MISSING'
+      const io = error as NodeJS.ErrnoException | null
+      if (!missingBlob && !(io?.code === 'ENOENT' && io.syscall === 'copyfile')) throw error
+      const clip = plan.spec.clips.findIndex(c => c.file === name)
+      const where = clip >= 0 ? `第 ${clip + 1} 段画面` : plan.spec.music?.file === name
+        ? '背景音乐' : `第 ${(plan.spec.voice?.findIndex(a => a.file === name) ?? 0) + 1} 条配音或音效`
+      throw new MediaProviderError('INPUT_MISSING', false, `${where}的文件不存在或无访问权限，请重新选择素材`)
+    }
   }
   for (const [name, content] of Object.entries(plan.texts)) {
     await writeFile(join(inDir, name), content)
@@ -3197,7 +3289,17 @@ export async function executeWorkflowNodeTask(
     throw new MediaProviderError('STUDIO_REVISION_CHANGED', false, '合成输入已变化，未将新素材代入旧任务。请核对后重新合成。')
   }
   const render = renderOptions(node,settings,pl.exportVariant)
-  await reportNodeProgress(deps.pool, task.projectId, nodeId, runId, 15, '正在调用模型...')
+  if (compose) {
+    const byId = new Map(nodes.map(n => [n.id, n]))
+    const uploads = await resolveCutUploads(deps.pool, task.projectId, project.user_id,
+      byId, cutSourceRefs(nodeId, render.settings, edges), pl)
+    // Request-local projection only, after fingerprinting the persistent graph.
+    for (const [id, row] of uploads) {
+      const source = byId.get(id)!
+      source.outputData = { ...source.outputData, blobSha: row.blob_sha, mime: row.mime }
+    }
+  }
+  await reportNodeProgress(deps.pool, task.projectId, nodeId, runId, 15, compose ? '正在准备合成素材...' : '正在调用模型...')
   const inputs = await collectUpstreamInputs(deps.pool, task.projectId, nodeId, nodes, edges)
 
   const outcome = await dispatchWorkflowNode(deps, task, signal, {

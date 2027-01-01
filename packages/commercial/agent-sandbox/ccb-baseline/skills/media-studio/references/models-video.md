@@ -1,6 +1,6 @@
 # 媒体工坊视频模型深度选型与导演手册（`models-video`）
 
-本手册为 `media-studio` 技能（`oc-studio` CLI 与实时导演画布）视频生成的唯一选型与提示词参考权威。所有 `provider`、`model`、时长步长、端口连线与互斥校验均与工坊运行时严格对齐。
+CLI 补丁中的 `<..._uuid>` 必须替换：已有节点从 `workflow get` 核对真实 ID；新节点各生成一次小写 UUID，同名端点复用。先核输入节点已就绪，详见 `workflows-and-director.md` §1.3。
 
 ---
 
@@ -135,7 +135,7 @@
   - **DAG `gen_video` 节点配置 JSON**（仅连 `poster_asset.image -> vid_product.image`）：
     ```json
     {
-      "id": "vid_product",
+      "id": "<vid_product_uuid>",
       "kind": "gen_video",
       "label": "镜头 01 · 产品微动效",
       "position": { "x": 440, "y": 120 },
@@ -168,7 +168,7 @@
   - **DAG `gen_video` 节点配置 JSON**（无任何图片输入边）：
     ```json
     {
-      "id": "vid_chef",
+      "id": "<vid_chef_uuid>",
       "kind": "gen_video",
       "label": "镜头 02 · 主厨出餐",
       "position": { "x": 440, "y": 120 },
@@ -205,7 +205,7 @@
     {
       "upsertNodes": [
         {
-          "id": "vid_trans",
+          "id": "<vid_trans_uuid>",
           "kind": "gen_video",
           "label": "镜头 03 · 书房亮灯过渡",
           "position": { "x": 800, "y": 120 },
@@ -220,20 +220,20 @@
         }
       ],
       "upsertEdges": [
-        { "sourceNodeId": "img_start", "sourcePort": "image", "targetNodeId": "vid_trans", "targetPort": "image" },
-        { "sourceNodeId": "img_end", "sourcePort": "image", "targetNodeId": "vid_trans", "targetPort": "image_end" }
+        { "sourceNodeId": "<img_start_uuid>", "sourcePort": "image", "targetNodeId": "<vid_trans_uuid>", "targetPort": "image" },
+        { "sourceNodeId": "<img_end_uuid>", "sourcePort": "image", "targetNodeId": "<vid_trans_uuid>", "targetPort": "image_end" }
       ]
     }
     ```
 
 #### 示例 ④：长片尾帧抽帧接力 + 角色锚点续拍（`offsetSec: 0.08` + `Prompt the Delta` + `seamTrimSec: 0.08`）
 
-- ❌ **反面踩坑**：抽帧设 `offsetSec: 0` 抽到末尾编码黑帧；第 2 镜 Flow `gen_video` 同时连 `ext1.image -> vid2.image` **和** `char_anchor.image -> vid2.image_ref`（触发 Flow 首帧与 `image_ref` 混接报错！）；第 2 镜 Prompt 又把第 1 镜“举起相机拍照”重抄一遍导致动作鬼畜重演；合成节点 `seamTrimSec: 0` 导致接缝处重复首尾帧卡顿。
+- ❌ **反面踩坑**：抽帧设 `offsetSec: 0` 抽到末尾编码黑帧；第 2 镜 Flow `gen_video` 同时连 `ext1.image -> vid2.image` **和** `char_anchor.image -> vid2.image_ref`（触发 Flow 首帧与 `image_ref` 混接报错！）；第 2 镜 Prompt 又把第 1 镜“举起相机拍照”重抄一遍导致动作鬼畜重演；忽略已自动执行的接力微裁又手裁一遍，导致动作跳帧。
 - ✅ **正面黄金写法**：
   1. 第 1 镜用「角色锚点 `char_anchor` → `gen_image(mode:"i2i")` 出首帧 `img_s1` → 只接 `vid1.image`」实现身份+构图双锁；
   2. 用 `proc_extract_frame(position: "last", offsetSec: 0.08)` 抽取 `vid1` 倒数 0.08s 清晰尾帧，**只接 `vid2.image`**（`mode: "i2v"`，不混接 `vid2.image_ref`）；将角色锚点 `char_anchor` 连入 `qa_inspect.image_ref` 核验跨镜不崩脸（若接力超过 2–3 跳需防漂移重锚定，可将抽出的尾帧 + `char_anchor` 连入 `gen_image(mode:"edit")` 修出无漂移目标帧接 `vid2.image_end`）；
   3. `vid2` 严格采用 **Prompt the Delta**（只写新发生的迈步跟拍，原词复述风衣与雨夜霓虹光影以防色温跳变）；
-  4. `compose_cut` 设 `seamTrimSec: 0.08` 微裁第 2 段起始重复帧，并配 `grade: "film"` 统一全局影调。
+  4. 核接缝是否识别为接力（通常自动微裁 `0.08s`）。仅明确要从第 2 镜起统一裁切才显式设 `seamTrimSec`，不要重复扣时。
   - **真实 CLI 抽帧 + 续拍命令**（单步调试法）：
     ```bash
     # 1) 抽取第 1 镜倒数 0.08s 清晰尾帧并落盘
@@ -253,12 +253,12 @@
       --image /home/agent/.openclaude/generated/studio-<extracted_sha12>.png \
       --wait --download --json
     ```
-  - **完整一键 DAG 工作流补丁 JSON**（`oc-studio workflow patch <project_id> --patch-file relay.json`）：
+  - **DAG 补丁片段**（`<char_anchor_uuid>` 为已准备好的项目角色图节点）（`oc-studio workflow patch <project_id> --patch-file relay.json`）：
     ```json
     {
       "upsertNodes": [
         {
-          "id": "img_s1",
+          "id": "<img_s1_uuid>",
           "kind": "gen_image",
           "label": "镜头 01 首帧（锚点双锁）",
           "position": { "x": 400, "y": 200 },
@@ -271,7 +271,7 @@
           }
         },
         {
-          "id": "vid1",
+          "id": "<vid1_uuid>",
           "kind": "gen_video",
           "label": "镜头 01 视频",
           "position": { "x": 760, "y": 200 },
@@ -285,14 +285,14 @@
           }
         },
         {
-          "id": "ext1",
+          "id": "<ext1_uuid>",
           "kind": "proc_extract_frame",
           "label": "抽取镜头 01 尾帧",
           "position": { "x": 1120, "y": 200 },
           "config": { "position": "last", "offsetSec": 0.08, "timeSec": 0 }
         },
         {
-          "id": "vid2",
+          "id": "<vid2_uuid>",
           "kind": "gen_video",
           "label": "镜头 02 视频（尾帧接力）",
           "position": { "x": 1480, "y": 200 },
@@ -306,7 +306,7 @@
           }
         },
         {
-          "id": "qa2",
+          "id": "<qa2_uuid>",
           "kind": "qa_inspect",
           "label": "跨镜角色一致性质检",
           "position": { "x": 1840, "y": 200 },
@@ -315,7 +315,7 @@
           }
         },
         {
-          "id": "cut1",
+          "id": "<cut1_uuid>",
           "kind": "compose_cut",
           "label": "接力微裁与影调统一合成",
           "position": { "x": 2200, "y": 200 },
@@ -330,14 +330,14 @@
         }
       ],
       "upsertEdges": [
-        { "sourceNodeId": "char_anchor", "sourcePort": "image", "targetNodeId": "img_s1", "targetPort": "image" },
-        { "sourceNodeId": "img_s1", "sourcePort": "image", "targetNodeId": "vid1", "targetPort": "image" },
-        { "sourceNodeId": "vid1", "sourcePort": "video", "targetNodeId": "ext1", "targetPort": "video" },
-        { "sourceNodeId": "ext1", "sourcePort": "image", "targetNodeId": "vid2", "targetPort": "image" },
-        { "sourceNodeId": "vid2", "sourcePort": "video", "targetNodeId": "qa2", "targetPort": "video" },
-        { "sourceNodeId": "char_anchor", "sourcePort": "image", "targetNodeId": "qa2", "targetPort": "image_ref" },
-        { "sourceNodeId": "vid1", "sourcePort": "video", "targetNodeId": "cut1", "targetPort": "video" },
-        { "sourceNodeId": "qa2", "sourcePort": "video", "targetNodeId": "cut1", "targetPort": "video" }
+        { "sourceNodeId": "<char_anchor_uuid>", "sourcePort": "image", "targetNodeId": "<img_s1_uuid>", "targetPort": "image" },
+        { "sourceNodeId": "<img_s1_uuid>", "sourcePort": "image", "targetNodeId": "<vid1_uuid>", "targetPort": "image" },
+        { "sourceNodeId": "<vid1_uuid>", "sourcePort": "video", "targetNodeId": "<ext1_uuid>", "targetPort": "video" },
+        { "sourceNodeId": "<ext1_uuid>", "sourcePort": "image", "targetNodeId": "<vid2_uuid>", "targetPort": "image" },
+        { "sourceNodeId": "<vid2_uuid>", "sourcePort": "video", "targetNodeId": "<qa2_uuid>", "targetPort": "video" },
+        { "sourceNodeId": "<char_anchor_uuid>", "sourcePort": "image", "targetNodeId": "<qa2_uuid>", "targetPort": "image_ref" },
+        { "sourceNodeId": "<vid1_uuid>", "sourcePort": "video", "targetNodeId": "<cut1_uuid>", "targetPort": "video" },
+        { "sourceNodeId": "<qa2_uuid>", "sourcePort": "video", "targetNodeId": "<cut1_uuid>", "targetPort": "video" }
       ]
     }
     ```

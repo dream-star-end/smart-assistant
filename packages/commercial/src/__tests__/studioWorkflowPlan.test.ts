@@ -229,3 +229,45 @@ describe('studio workflow plans', () => {
     assert.throws(() => speechRequest(node('voice', 'gen_tts'), 'text', 'edge', null), { code: 'STUDIO_PROVIDER_UNCONFIGURED' })
   })
 })
+
+describe('versioned film-time caption track', () => {
+  const cues = [
+    { startSec: 0.114, endSec: 1.031, text: '30 颗排成一行' },
+    { startSec: 1.115, endSec: 3, text: '刚好横跨一滴直径 3 毫米的水' },
+  ]
+  const style = { position: 'top', sizePct: 5, outline: 0 }
+  function render(captionTrack: unknown, subtitles = 'burn', composeNodeId = 'cut') {
+    const input = scene({ composeNodeId, exportMode: 'timeline', captionTrack, subtitles })
+    input.inputs.cues = [{ startSec: 0, endSec: 1, text: '原始自动字幕' }]
+    return planCut(input, prepareCut(input), new Map())
+  }
+
+  it('reuses exact hand-edited boundaries in ASS and SRT, isolating revisions and other branches', () => {
+    const track = { cues, style }
+    const first = render(track)
+    const ass = first.texts['subs.ass']!
+    assert.match(ass, /Noto Sans CJK SC,54,.*?,1,0,1,8,60,60,/)
+    assert.equal((ass.match(/Dialogue:/g) ?? []).length, 2)
+    assert.doesNotMatch(ass, /原始自动字幕/)
+    assert.deepEqual(first.cues, cues)
+    assert.deepEqual(render(track), first)
+    const srt = render(track, 'srt')
+    assert.match(srt.srt!, /00:00:01,115 --> 00:00:03,000\n刚好横跨/)
+    assert.equal(srt.spec.subtitles, undefined)
+    assert.match(render(track, 'burn', 'elsewhere').texts['subs.ass']!, /原始自动字幕/)
+    assert.ok(isUserLockedTimeline({ editedBy: 'agent', clipMode: 'manual' }))
+    assert.ok(isUserLockedTimeline({ captionTrack: { cues } }))
+  })
+
+  it('rejects bad times, style injection, truncation and unintentional overrun', () => {
+    for (const bad of [
+      { cues: [] }, { cues: [...cues, ...cues] }, { cues: [{ ...cues[0], text: '字'.repeat(201) }] },
+      { cues, style: { position: 'top,100' } }, { cues, style: { outline: -1 } },
+      { cues: [{ startSec: 0.01, endSec: 0.012, text: '无效' }] },
+      { cues, style: { sizePct: Number.NaN } },
+    ]) assert.throws(() => render(bad), { code: 'INVALID_PATCH' })
+    const pastEnd = { cues: [{ ...cues[0], endSec: 5 }] }
+    assert.throws(() => render(pastEnd), /第 1 条手工字幕超过片尾/)
+    assert.equal(render(pastEnd, 'none').spec.subtitles, undefined)
+  })
+})

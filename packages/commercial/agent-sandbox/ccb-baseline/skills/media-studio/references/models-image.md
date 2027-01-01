@@ -141,13 +141,13 @@ oc-studio image "图1为主角身份与服装定妆锚点（严格保持其五�
 
 ### 3.3 DAG 工作流 `gen_image` 节点配置与连线 JSON 示例
 
-通过 `oc-studio workflow patch <projectId> --patch-json '<JSON>' --json` 编排画布时，节点间距建议保持行距 ≥ 620、列距 ≥ 360，按从左到右拓扑排列。以下示例同时演示 **`edit` 局部换装（首条连线为原图 + 次条连线为服装参考）**：
+局部换装示例：首条连线为原图，次条为服装参考。将每个 `<..._uuid>` 一次替换为独立小写 UUID，同名引用必须相同；已有节点用读回的真实 ID。两个 `assetId` 来自本项目。用 `oc-studio workflow patch <projectId> --patch-file edit.json --json` 提交，不带 `replace`。
 
 ```json
 {
   "upsertNodes": [
     {
-      "id": "asset_base_shot",
+      "id": "<asset_base_shot_uuid>",
       "kind": "source_asset",
       "label": "原图 · 镜头1定稿首帧",
       "position": { "x": 120, "y": 140 },
@@ -158,7 +158,7 @@ oc-studio image "图1为主角身份与服装定妆锚点（严格保持其五�
       }
     },
     {
-      "id": "asset_coat_ref",
+      "id": "<asset_coat_ref_uuid>",
       "kind": "source_asset",
       "label": "参考图 · 勃艮第红皮风衣",
       "position": { "x": 120, "y": 340 },
@@ -169,7 +169,7 @@ oc-studio image "图1为主角身份与服装定妆锚点（严格保持其五�
       }
     },
     {
-      "id": "img_shot1_edit",
+      "id": "<img_shot1_edit_uuid>",
       "kind": "gen_image",
       "label": "镜头1 · 局部换装精修",
       "position": { "x": 520, "y": 220 },
@@ -184,24 +184,25 @@ oc-studio image "图1为主角身份与服装定妆锚点（严格保持其五�
   ],
   "upsertEdges": [
     {
-      "sourceNodeId": "asset_base_shot",
+      "sourceNodeId": "<asset_base_shot_uuid>",
       "sourcePort": "image",
-      "targetNodeId": "img_shot1_edit",
+      "targetNodeId": "<img_shot1_edit_uuid>",
       "targetPort": "image"
     },
     {
-      "sourceNodeId": "asset_coat_ref",
+      "sourceNodeId": "<asset_coat_ref_uuid>",
       "sourcePort": "image",
-      "targetNodeId": "img_shot1_edit",
+      "targetNodeId": "<img_shot1_edit_uuid>",
       "targetPort": "image"
     }
   ]
 }
 ```
 
-提交补丁后执行并下载产物：
+回读确认节点与连线。新建的两个素材节点先运行并核实 `outputData.blobSha`；再单跑编辑，不用文件名或短名代替 UUID：
 ```bash
-oc-studio workflow run <projectId> --mode single --node img_shot1_edit --wait --download --json
+oc-studio workflow run <projectId> --mode single --nodes <asset_base_shot_uuid>,<asset_coat_ref_uuid> --operation-id <准备UUID> --wait --json
+oc-studio workflow run <projectId> --mode single --node <img_shot1_edit_uuid> --operation-id <编辑UUID> --wait --download --json
 ```
 
 ---

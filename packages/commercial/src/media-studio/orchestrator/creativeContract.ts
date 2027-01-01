@@ -1,5 +1,10 @@
 import { z } from 'zod'
 import {
+  TRANSCRIPT_CLAUSE_CHARS,
+  repairTranscriptBoundaries,
+  splitSubtitleSegments,
+} from '../compose/subtitleSegments.js'
+import {
   EDGE_TTS_VOICES,
   GEMINI_TTS_VOICES,
   OPENAI_TTS_VOICES,
@@ -168,7 +173,6 @@ export interface Cue {
   text: string
 }
 
-const TRANSCRIPT_CLAUSE_CHARS = 18
 const TRANSCRIPT_MERGED_CHARS = 26
 const TRANSCRIPT_MIN_CUE_SEC = 0.55
 const TRANSCRIPT_CAP_MERGED_CHARS = 180
@@ -185,56 +189,6 @@ function cleanCueLine(raw: string): string {
     .replace(/\s*\n+\s*/g, ' ')
     .replace(/[ \t]{2,}/g, ' ')
     .trim()
-}
-
-function splitTranscriptClauses(text: string): string[] {
-  const boundary = /(?:[，。！？；、!?;]+|(?:(?<!\d)[.,]|(?<=\d)[.,](?!\d))+)[”’」』）》"']*\s*/gu
-  const parts: string[] = []
-  let start = 0
-  for (const m of text.matchAll(boundary)) {
-    const end = m.index! + m[0].length
-    if (parts.length === 0 && start === m.index!) continue
-    parts.push(text.slice(start, end))
-    start = end
-  }
-  if (start < text.length) parts.push(text.slice(start))
-  return parts.length ? parts : [text]
-}
-
-function splitLongTranscriptRun(segment: string, limit: number): string[] {
-  if ([...segment.trim()].length <= limit) return [segment]
-  const rawAtoms = segment.match(
-    /[A-Za-z0-9]+(?:[._'-][A-Za-z0-9]+)*\s*|[^\sA-Za-z0-9]\s*|\s+/gu,
-  ) ?? [...segment]
-  const atoms: string[] = []
-  for (const a of rawAtoms) {
-    if ([...a].length <= limit) atoms.push(a)
-    else atoms.push(...[...a])
-  }
-  let remLen = atoms.reduce((sum, a) => sum + [...a].length, 0)
-  const out: string[] = []
-  let cur = ''
-  let curLen = 0
-  for (const a of atoms) {
-    const aLen = [...a].length
-    const remGroups = Math.max(1, Math.ceil((remLen + curLen) / limit))
-    const ideal = Math.min(limit, Math.ceil((remLen + curLen) / remGroups))
-    if (curLen > 0 && curLen + aLen > limit) {
-      out.push(cur)
-      cur = a
-      curLen = aLen
-    } else if (curLen >= ideal && curLen + aLen > ideal && remLen <= (remGroups - 1) * limit) {
-      out.push(cur)
-      cur = a
-      curLen = aLen
-    } else {
-      cur += a
-      curLen += aLen
-    }
-    remLen -= aLen
-  }
-  if (cur) out.push(cur)
-  return out
 }
 
 function segmentWeight(s: string): number {
@@ -254,11 +208,7 @@ function joinSegments(left: string, right: string): string {
 
 function expandTranscriptCue(cue: Cue): Cue[] {
   const span = cue.endSec - cue.startSec
-  const clauses = splitTranscriptClauses(cue.text)
-  if (clauses.length <= 1 && [...cue.text].length <= TRANSCRIPT_CLAUSE_CHARS) return [cue]
-
-  const segments = clauses
-    .flatMap((c) => splitLongTranscriptRun(c, TRANSCRIPT_CLAUSE_CHARS))
+  const segments = splitSubtitleSegments(cue.text, TRANSCRIPT_CLAUSE_CHARS)
     .map((s) => s.trim())
     .filter(Boolean)
   if (segments.length <= 1) return [cue]
@@ -347,7 +297,7 @@ export function parseTranscript(text: string, total: number): Cue[] {
   }
   if (!rawCues.length) throw new Error('invalid transcript')
 
-  const cues = rawCues.flatMap((c) => expandTranscriptCue(c))
+  const cues = repairTranscriptBoundaries(rawCues).flatMap((c) => expandTranscriptCue(c))
   while (cues.length > TRANSCRIPT_MAX_CUES) {
     let bestIdx = -1
     let bestSpan = Number.POSITIVE_INFINITY
