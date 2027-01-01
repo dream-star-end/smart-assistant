@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { readMediaEvidence, type MediaChunk, type MediaSearchHit } from '@openclaude/storage'
+import { mediaProbeEnvironment } from '@openclaude/storage/launch'
 import type { MediaEvidence } from './taskMediaDelivery.js'
 
 const run = promisify(execFile)
@@ -68,7 +69,7 @@ export async function mediaPreview(
     dir = await mkdtemp(join(tmpdir(), 'oc-memory-preview-'))
     const options = {
       signal, cwd: dir, timeout: 15_000, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' as const,
-      env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LANG: 'C.UTF-8' },
+      env: { ...mediaProbeEnvironment(), HOME: dir, TMPDIR: dir, LANG: 'C.UTF-8' },
     }
     // No user path, filename, metadata or inherited provider credentials in
     // converter arguments/environment. Only a fixed, private local input.

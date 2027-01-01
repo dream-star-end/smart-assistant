@@ -19,7 +19,6 @@ import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost 
 import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
 import type { PromptQueueExecutionFence } from '../session/types.js'
-import { takeDurableEventOrdinal } from '../session/sessionUtils.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { createGatewayRoundtableExecutors } from './gatewayExecutors.js'
 import { RoundtableLeaderProgress } from './leaderProgress.js'
@@ -75,6 +74,7 @@ export function shouldInterceptRoundtableTurn(opts: {
 
 export interface ExecuteRoundtableInboundTurnOpts {
   host: InboundDispatchHost
+  nextDurableEventOrdinal: () => number
   frame: ExtendedInboundMessage
   agent: AgentDef
   session: AgentSession
@@ -340,7 +340,7 @@ export async function executeRoundtableInboundTurn(
       })
       outcome = await paused.resumeFromUserMessage(finalText, callbacks)
     } else {
-      leader = new RoundtableLeaderProgress(reservation.messageId, () => takeDurableEventOrdinal(session), (block) => {
+      leader = new RoundtableLeaderProgress(reservation.messageId, opts.nextDurableEventOrdinal, (block) => {
         if (activeTurnOut && !wasAborted) {
           host.deliver({ ...activeTurnOut, blocks: [block], isFinal: false }, undefined)
         }

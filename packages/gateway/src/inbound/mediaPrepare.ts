@@ -6,6 +6,7 @@ import { basename, join, resolve } from 'node:path'
 import { EXPERIENCE_POLICY, MAX_ATTACHMENTS_PER_MESSAGE, resolveExperienceValue } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
 import { parseDocument } from '../documentParser.js'
+import { videoAttachmentMode } from '../engine/inboundMediaPolicy.js'
 import { buildImageAttachmentHint } from '../imageAttachmentHint.js'
 import { offloadPayloadIfOversized, safeSliceHead, safeSliceTail } from '../payloadOffloadGate.js'
 import { runtimeConfigClient } from '../runtimeConfigClient.js'
@@ -397,13 +398,11 @@ export function buildVideoAttachmentHint(opts: {
   engineId?: string
   assistant?: boolean
 }): string {
-  if (opts.assistant) {
-    return '当前没有视频理解工具。告知用户视频文件已保存,路径如上。'
-  }
-  if (opts.engineId === 'codex') {
+  const mode = opts.assistant ? 'unavailable' : videoAttachmentMode(opts.engineId)
+  if (mode === 'video-tools') {
     return '如果当前工具列表中有视频理解工具（如 `video_understanding.get_metadata` 与 `video_understanding.video_view`），请先调用 `get_metadata` 获取 `source_ref`，再调用 `video_view` 分析视频画面与音频；若当前通道未提供该工具，请告知用户视频文件已保存，路径如上。'
   }
-  if (opts.engineId === 'antigravity') {
+  if (mode === 'review-copy') {
     return '如果当前工具列表支持直接读取视频（如 `read_file` 的 `VideoOptions`），先执行 `oc-studio review-copy <视频路径> --json`，只读取返回的 `reviewPath` 分析画面与音频，原片不改动。长上下文或失败时改用多点抽帧和音轨分析，不要重复整片读取；无法分析时如实告知。'
   }
   return '当前没有视频理解工具。告知用户视频文件已保存,路径如上。'

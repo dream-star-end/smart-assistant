@@ -1,15 +1,11 @@
 import { createConnection } from 'node:net'
-import { AsyncLocalStorage } from 'node:async_hooks'
-import { planTurn } from '../session/turnPlan.js'
-
-export type PlanTarget = { nonce: string; digest: string; release: string }
-export type PlanStats = { remote: number; localFallbacks: number; open: number }
-const current = new AsyncLocalStorage<{ link?: ReturnType<typeof connectPlanner> }>()
 
 // One connection per submit; the socket itself is the old worker's lease.
 // It may carry pure calculations only. Never retry or re-dispatch a model
 // request after disconnect. A failed socket stays local for the whole call.
-function connectPlanner(target: PlanTarget, stats: PlanStats, directory: string) {
+export function connectPlanner(
+  target: { nonce: string; digest: string }, stats: { open: number }, directory: string,
+) {
   if (!/^[a-f0-9]{24}$/.test(target.nonce) || !/^[a-f0-9]{64}$/.test(target.digest)) return
   const socket = createConnection({ path: directory + '/' + target.nonce + '/turn.sock' })
   socket.unref()
@@ -65,7 +61,7 @@ function connectPlanner(target: PlanTarget, stats: PlanStats, directory: string)
   })
   deadline = setTimeout(close, 1000).unref()
   return {
-    stats, close,
+    close,
     request(input: number[]) {
       if (ended || pending) return undefined
       return new Promise<number[] | undefined>(resolve => {
@@ -76,34 +72,4 @@ function connectPlanner(target: PlanTarget, stats: PlanStats, directory: string)
       })
     },
   }
-}
-
-export async function withTurnPlanner<T>(
-  target: PlanTarget | undefined, stats: PlanStats, invoke: () => Promise<T>,
-  directory = '/run/oc/platform/turn-generations',
-): Promise<T> {
-  let link: ReturnType<typeof connectPlanner>
-  if (target) {
-    try { link = connectPlanner(target, stats, directory) } catch { stats.localFallbacks++ }
-  }
-  const scope = { link }
-  try { return await current.run(scope, invoke) }
-  finally { scope.link = undefined; link?.close() }
-}
-
-export async function planned(input: number[]): Promise<number[]> {
-  const fallback = planTurn(input)
-  const link = current.getStore()?.link
-  if (!link) return fallback
-  const result = await link.request(input)
-  // A worker can tighten an allowed attempt, never increase the host's retry
-  // authority, context budget, or number of attempts. Reject malformed plans.
-  if (!result || result.length !== fallback.length || (input[0] === 2 && result[1]! > result[0]!) ||
-      result.some((v, i) => v > fallback[i]! || (input[0] === 1 && (v === 0 || (i > 0 && v > result[i-1]!))))) {
-    link.stats.localFallbacks++
-    link.close()
-    return fallback
-  }
-  link.stats.remote++
-  return result
 }

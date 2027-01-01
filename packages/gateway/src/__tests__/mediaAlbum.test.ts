@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
-import type { MediaGardenItem } from '../mediaGarden.js'
-import { albumThumb, handleMediaAlbum } from '../routes/mediaAlbum.js'
+import { albumThumb, type MediaGardenItem } from '../mediaGarden.js'
+import { handleMediaAlbum } from '../routes/mediaAlbum.js'
 
 const row: MediaGardenItem = {
   id: '1'.repeat(64),
@@ -29,6 +29,7 @@ async function request(
     query?: string
     data?: unknown
     read?: (ids?: readonly string[]) => Promise<MediaGardenItem[]>
+    thumb?: (item: MediaGardenItem) => Promise<string | undefined>
     change?: (id: string, note: string | null, expected?: number) => Promise<boolean>
   } = {},
 ) {
@@ -49,6 +50,7 @@ async function request(
     enabled: options.enabled ?? true,
     album: {
       readMediaGarden: options.read ?? (async () => [row]),
+      albumThumb: options.thumb ?? (async () => assert.fail('unexpected thumbnail')),
       updateMediaGarden: options.change ?? (async () => assert.fail('unexpected write')),
     },
   })
@@ -116,6 +118,23 @@ test('only the current source and revision can be corrected or forgotten', async
   ])
 })
 
+test('preview uses the album provider and drops any result invalidated while rendering', async () => {
+  const query = `?previews=${row.id}`
+  const thumb = async (item: MediaGardenItem) => item === row ? 'preview' : undefined
+  const visible = await request({ query, thumb })
+  assert.deepEqual(visible.data.previews, { [row.id]: 'preview' })
+  let reads = 0
+  const changed = await request({
+    query, thumb,
+    read: async () => [reads++ === 0 ? row : { ...row, revision: 6 }],
+  })
+  assert.equal(reads, 2)
+  assert.deepEqual(changed.data.previews, {})
+  const missing = await request({ query, thumb: async () => { throw new Error('private path') } })
+  assert.deepEqual(missing.data.previews, {})
+  assert.doesNotMatch(missing.raw, /private path/)
+})
+
 test('thumbnail must match the authorized content and cannot be redirected', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'album-'))
   try {
@@ -131,6 +150,7 @@ test('thumbnail must match the authorized content and cannot be redirected', asy
       /^data:image\/webp;base64,/,
     )
     assert.equal(await albumThumb({ ...row, path }, [dir]), undefined)
+    await assert.rejects(albumThumb({ ...row, path, digest }, [join(dir, 'other')]))
     const alias = join(dir, 'b.png')
     await symlink(path, alias)
     await assert.rejects(albumThumb({ ...row, path: alias, digest }, [dir]))

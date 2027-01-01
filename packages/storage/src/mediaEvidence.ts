@@ -10,6 +10,7 @@ import {
   MEDIA_DEFAULT_MAX_FILE_BYTES, MEDIA_PDF_MAX_PAGES_PER_CHUNK, type MediaChunk, OFFICE_MIME,
   defaultPdfChunkSplitter, isSupportedMediaMime,
 } from './mediaChunker.js'
+import { mediaProbeEnvironment } from './storageRuntimeSettings.js'
 import { TIMELINE_BYTES, timeline, timelineChunks } from './mediaTimeline.js'
 import type { IndexMediaOptions, MediaSearchHit } from './mediaVectorStore.js'
 
@@ -54,7 +55,7 @@ verify(sys.argv[1])
 `
 
 async function renderOffice(src: string, dir: string, signal?: AbortSignal) {
-  const opts = { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, LANG: 'C.UTF-8' }, signal, timeout: 90_000 }
+  const opts = { cwd: dir, env: { ...mediaProbeEnvironment(), HOME: dir, LANG: 'C.UTF-8' }, signal, timeout: 90_000 }
   await run('python3', ['-I', '-S', '-c', inspect, src], opts)
   await run('libreoffice', [
     `-env:UserInstallation=${pathToFileURL(join(dir, 'profile')).href}`,

@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto'
-import type { IncomingMessage } from 'node:http'
 import type Database from 'better-sqlite3'
 import {
   CLUSTER_WEBHOOK_DEFAULT_COOLDOWN_SECONDS,
@@ -11,10 +10,22 @@ import {
   type ConfigureClusterNodeWebhookRequest,
 } from '@openclaude/protocol'
 import { AssistantError } from '../contracts/assistantErrors.js'
+import type {
+  ClusterWebhookAuthHeaders,
+  ClusterWebhookIngressInput,
+  ClusterWebhookIngressResult,
+} from '../contracts/clusterWebhookIngress.js'
 import { maskWebhookSecret } from '../contracts/webhookProjection.js'
 import { equalWireBytes, webhookMacHex } from '../transportIntegrity.js'
 
-export const CLUSTER_WEBHOOK_MAX_BODY_BYTES = 64 * 1024 // limit-registered: assistant.cluster-webhook-max-body-bytes
+export {
+  CLUSTER_WEBHOOK_MAX_BODY_BYTES,
+  extractClusterWebhookAuthHeaders,
+  type ClusterWebhookAuthHeaders,
+  type ClusterWebhookIngressInput,
+  type ClusterWebhookIngressResult,
+} from '../contracts/clusterWebhookIngress.js'
+
 export const CLUSTER_WEBHOOK_MAX_TEMPLATE_CHARS = 4_000 // limit-registered: assistant.cluster-webhook-max-template-chars
 export const CLUSTER_WEBHOOK_DEDUPE_TTL_MS = 5 * 60_000 // limit-registered: assistant.cluster-webhook-dedupe-ttl-ms
 export const CLUSTER_WEBHOOK_DEDUPE_MAX_ENTRIES = 1_000 // limit-registered: assistant.cluster-webhook-dedupe-max-entries
@@ -78,29 +89,6 @@ export interface ClusterNodeWebhookRawRow {
   webhookLastFiredAt: number | null
   webhookLastStatus: string | null
   webhookLastError: string | null
-}
-
-export interface ClusterWebhookAuthHeaders {
-  readonly signature?: string
-  readonly secretHeader?: string
-  readonly authorization?: string
-}
-
-export interface ClusterWebhookIngressInput {
-  readonly hookId: string
-  readonly rawBody: string
-  readonly headers: ClusterWebhookAuthHeaders
-  readonly bridgeVerified: boolean
-}
-
-export interface ClusterWebhookIngressResult {
-  readonly ok: true
-  readonly nodeId: string
-  readonly deduplicated?: boolean
-  readonly jobId?: string
-  readonly runId?: string
-  readonly approvalPending?: boolean
-  readonly confirmationId?: string
 }
 
 export function generateClusterWebhookId(): string {
@@ -179,26 +167,6 @@ export function normalizeConfigureWebhookInput(
     ...(raw.promptTemplate !== undefined ? { promptTemplate: raw.promptTemplate } : {}),
     ...(raw.cooldownSeconds !== undefined ? { cooldownSeconds: raw.cooldownSeconds } : {}),
     ...(raw.rotateSecret !== undefined ? { rotateSecret: raw.rotateSecret } : {}),
-  }
-}
-
-function headerFirst(value: string | string[] | undefined): string | undefined {
-  const raw = Array.isArray(value) ? value[0] : value
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  return trimmed || undefined
-}
-
-export function extractClusterWebhookAuthHeaders(
-  headers: IncomingMessage['headers'],
-): ClusterWebhookAuthHeaders {
-  const signature = headerFirst(headers['x-hub-signature-256'] ?? headers['x-signature'])
-  const secretHeader = headerFirst(headers['x-webhook-secret'])
-  const authorization = headerFirst(headers.authorization)
-  return {
-    ...(signature ? { signature } : {}),
-    ...(secretHeader ? { secretHeader } : {}),
-    ...(authorization ? { authorization } : {}),
   }
 }
 

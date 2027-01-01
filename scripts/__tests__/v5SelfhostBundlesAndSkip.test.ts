@@ -809,6 +809,7 @@ describe('findUnsafeDynamicImports & seedDeclarationLoader plain-Node bundle con
     const module = 'packages/gateway/src/session/turnGeneration.ts'
     for (const source of [module, 'packages/gateway/src/session/turnExecutionLink.ts',
       'packages/gateway/src/session/turnCodexPort.ts', 'packages/gateway/src/session/turnFactory.ts',
+      'packages/gateway/src/session/turnPlanner.ts',
       'packages/gateway/src/session/turnPlan.ts', 'packages/gateway/src/transport/turnPlanClient.ts',
       'packages/gateway/src/session/turnDriverReceipt.ts',
       'packages/gateway/src/assistant/peekProjection.ts']) {

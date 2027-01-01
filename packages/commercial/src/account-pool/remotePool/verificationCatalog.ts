@@ -8,7 +8,7 @@
  */
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool, PoolClient } from 'pg'
-import { scopeFromAuthz, type UserModelAuthzLoader } from '../../auth/userModelAuthz.js'
+import { scopeFromAuthz, type UserModelAuthzLoader } from '../../types/userModelScope.js'
 import {
   type ModelCapabilityProfile,
   type ModelCatalogEntry,

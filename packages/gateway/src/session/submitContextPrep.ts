@@ -18,7 +18,7 @@ import {
 } from '../sessionCheckpointStore.js'
 import { log } from '../sessionManagerLog.js'
 import { personalChatSuffix } from './personalChatContext.js'
-import { planned } from '../transport/turnPlanClient.js'
+import { planned } from './turnPlanner.js'
 import type { AgentSession } from '../sessionTypes.js'
 import {
   buildNativeModelHandoffPayload,

@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startTurnPlanServer } from '../session/turnPlanServer.js'
-import { planned, withTurnPlanner } from '../transport/turnPlanClient.js'
+import { planned, withTurnPlanner } from '../session/turnPlanner.js'
+import { listenTurnPlans } from '../transport/turnPlanServer.js'
 
 const digest = createHash('sha256').update('sealed').digest('hex')
 const a = 'a'.repeat(24)
@@ -168,4 +169,38 @@ test('real planner client pins A through B and falls back without restarting a s
     assert.deepEqual(await planned([2, 0, 2, 1, 0, 0]), [0, 0])
   }, root)
   assert.deepEqual(stats, { open: 0, remote: 3, localFallbacks: 2 })
+})
+
+test('a valid planning socket can tighten but never extend host budgets or authorize a retry', { timeout: 5000 }, async t => {
+  const { root } = await fixture(t)
+  const directory = join(root, a)
+  await mkdir(directory)
+  const target = { nonce: a, digest, release: `rel-${a.slice(0, 12)}` }
+  const stats = { open: 0, remote: 0, localFallbacks: 0 }
+  const frames: number[][] = []
+  const worker = await listenTurnPlans({
+    directory, nonce: a, digest, published: async () => true,
+    plan(input) {
+      frames.push([...input])
+      if (input[0] === 2) return [1, 1]
+      return input[1] === 128 ? [16, 4, 1] : [100, 8, 1]
+    },
+  })
+  try {
+    await withTurnPlanner(target, stats, async () => {
+      assert.deepEqual(await planned([1, 128]), [16, 4, 1])
+      assert.deepEqual(await planned([2, 0, 2, 1, 0, 0]), [0, 0])
+      assert.deepEqual(stats, { open: 0, remote: 1, localFallbacks: 1 })
+      // A rejected connection stays local for the rest of the same submit.
+      assert.deepEqual(await planned([1, 128]), [32, 8, 2])
+    }, root)
+    await withTurnPlanner(target, stats, async () => {
+      assert.deepEqual(await planned([1, 256]), [64, 16, 4])
+      assert.equal(stats.open, 0)
+    }, root)
+    assert.deepEqual(frames, [[1, 128], [2, 0, 2, 1, 0, 0], [1, 256]])
+  } finally {
+    worker.retire()
+    await worker.closed
+  }
 })

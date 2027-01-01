@@ -19,7 +19,7 @@ import {
   extractClusterWebhookAuthHeaders,
   type ClusterWebhookIngressInput,
   type ClusterWebhookIngressResult,
-} from '../assistant/clusterWebhook.js'
+} from '../contracts/clusterWebhookIngress.js'
 import { checkToken, verifyPassword, signJwt } from '../auth.js'
 import { LOCAL_RELAY_ROUTES } from '../contracts/localRelayRoutes.js'
 import { decideSkillLocalRelay, SKILL_LOCAL_RELAY_PREFIX } from '../contracts/skillLocalRelay.js'

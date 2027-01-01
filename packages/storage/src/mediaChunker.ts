@@ -13,6 +13,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { mediaProbeEnvironment, pdfSplitEnvironment } from './storageRuntimeSettings.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -195,7 +196,7 @@ export async function probeVideoDurationWithFfprobe(filePath: string, signal?: A
         'default=noprint_wrappers=1:nokey=1',
         filePath,
       ],
-      { env: { PATH: process.env.PATH }, signal, timeout: 10_000, maxBuffer: 1024 * 1024 },
+      { env: mediaProbeEnvironment(), signal, timeout: 10_000, maxBuffer: 1024 * 1024 },
     )
     const parsed = Number.parseFloat(stdout.trim())
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
@@ -249,7 +250,7 @@ async function splitPdfWithPyPdf(
     const { stdout } = await execFileAsync(
       'python3',
       ['-c', PYPDF_SPLIT_SCRIPT, filePath, String(maxPagesPerChunk), outDir],
-      { env: { PATH: process.env.PATH, HOME: process.env.HOME }, signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
+      { env: pdfSplitEnvironment(), signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
     )
     const manifest = JSON.parse(stdout.trim()) as PyPdfSplitManifest
     if (!Number.isInteger(manifest.totalPages) || manifest.totalPages < 0) return null
@@ -301,7 +302,7 @@ async function countPdfPagesWithGs(filePath: string, signal?: AbortSignal): Prom
         '-c',
         'PDFNAME (r) file runpdfbegin pdfpagecount = quit',
       ],
-      { env: { PATH: process.env.PATH }, signal, timeout: 15_000, maxBuffer: 1024 * 1024 },
+      { env: mediaProbeEnvironment(), signal, timeout: 15_000, maxBuffer: 1024 * 1024 },
     )
     const lines = stdout
       .trim()
@@ -358,7 +359,7 @@ async function splitPdfWithGs(
           `-sOutputFile=${outPath}`,
           filePath,
         ],
-        { env: { PATH: process.env.PATH, HOME: process.env.HOME }, signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
+        { env: pdfSplitEnvironment(), signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
       )
       const data = await readFile(outPath)
       chunks.push({

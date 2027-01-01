@@ -11,6 +11,7 @@ import { rootLogger } from '../logging/logger.js'
 import { loadRemoteDriverRegistry, type RemoteDriverRegistryEntry } from './remotePool/registry.js'
 import type { ModelExecutionDescriptor } from '../billing/modelCatalog.js'
 import { verifyProfileReadyForV4 } from './remotePool/driftCoordinator.js'
+import { matchesCodexDriverRoute } from '../providers/engineRouting.js'
 
 const log = rootLogger.child({ subsys: 'codex-remote-profile' })
 
@@ -90,8 +91,8 @@ export function verifiedCodexOfferProbe(profile: Record<string, any>): RemotePro
 
 function checkedCodexProbe(profile: Record<string, unknown>, reg: RemoteDriverRegistryEntry | undefined): RemoteProbeSnapshot | undefined {
   const manifest = profile.execution_manifest
-  if (!reg || profile.engine !== 'codex' || profile.driver_id !== reg.driverId ||
-      profile.engine_id !== reg.engineId || !isRecord(manifest) || manifest.backendKind !== REMOTE_DRIVER_BACKEND ||
+  if (!reg || !matchesCodexDriverRoute(profile, reg) ||
+      !isRecord(manifest) || manifest.backendKind !== REMOTE_DRIVER_BACKEND ||
       manifest.driverDigest !== reg.driverDigest || manifest.coreDigest !== reg.coreDigest) {
     return undefined
   }

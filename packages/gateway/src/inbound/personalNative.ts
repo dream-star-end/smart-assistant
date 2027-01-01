@@ -1,6 +1,7 @@
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
 import { userSentTurnFrames } from '../contracts/routeWireFrames.js'
 import { isRegisteredAssistantOrchestrator } from '../engine/assistantOrchestratorHook.js'
+import { supportsLocalNativeMedia } from '../engine/inboundMediaPolicy.js'
 import { isEngineLocalTurnExempt, type TurnExecutionDescriptor } from '../modelAuthority.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { ExtendedInboundMessage, ExtractedTurnOptions } from './types.js'
@@ -21,9 +22,7 @@ export function allowsPersonalNative({ frame, session, turnOpts, authority }: Pe
     isTopLevelInteractiveSessionKey(session.sessionKey) && isTopLevelCollabAgent(session.agentId) &&
     !session.parentSessionKey && !isRegisteredAssistantOrchestrator(session.sessionKey) &&
     turnOpts.inboundCollabMode !== 'advisor' && session.executionTarget?.kind === 'local' &&
-    session.runner.executionTarget?.kind !== 'remote' && !session.runner.executionBackend &&
-    session.runner.engineId === 'codex' && !authority?.executionBackend &&
-    (!authority || authority.engine === 'codex') && turnOpts.safeCodexRoute?.requiresOpenaiAuth === true
+    supportsLocalNativeMedia(session.runner, authority) && turnOpts.safeCodexRoute?.requiresOpenaiAuth === true
 }
 
 // Derive suggestions only from an admitted web user's own text. A callback

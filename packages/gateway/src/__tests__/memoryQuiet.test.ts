@@ -51,7 +51,9 @@ test('default automatic learning never posts a receipt to the inbox', async t =>
   try {
     env.OPENCLAUDE_V3_MASTER_BASE_URL = `http://127.0.0.1:${addr.port}`
     env.OPENCLAUDE_V3_CONTAINER_TOKEN = 'fixture'
-    const service = createDreamService({ runModel: async () => '', inflightSurface: () => undefined, log: () => {} })
+    const service = createDreamService({
+      runModel: async () => '', inflightSurface: () => undefined, log: () => {}, indexMedia: () => {},
+    })
     const { notifyResult: notify } = service as unknown as Required<Pick<AutoDreamDeps, 'notifyResult'>>
     await notify({
       status: 'success', finishedAt: new Date().toISOString(), sessionsReviewed: 1,

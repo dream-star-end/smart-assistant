@@ -1486,6 +1486,7 @@
       "expect": "只取有效且登记匹配的版本；晚到结果不污染后续任务",
       "counterexample": "过期、内容变更、未登记、上下文被截断",
       "tests": [
+        "packages/gateway/src/__tests__/memoryQuiet.test.ts",
         "packages/storage/src/__tests__/projectMemoryDir.test.ts",
         "packages/storage/src/__tests__/memoryDecision.test.ts",
         "packages/gateway/src/__tests__/memoryDecisionRecall.test.ts",
@@ -1719,6 +1720,7 @@
         "deploy"
       ],
       "paths": [
+        "packages/gateway/src/session/turnPlanner.ts",
         "scripts/v5-lease*",
         "scripts/lib/v5_lease*",
         "scripts/lib/deploy-selfhost/",
@@ -1813,6 +1815,7 @@
       "expect": "按目标版本有真实结果，四个发布轴不互相代替",
       "counterexample": "主服务新容器旧、已投递未验、后续撤回",
       "tests": [
+        "scripts/__tests__/v5SelfhostBundlesAndSkip.test.ts",
         "packages/commercial/src/__tests__/releaseNotices.test.ts",
         "packages/commercial/src/__tests__/desktopReleases.test.ts",
         "packages/commercial/src/__tests__/cutoverReadiness.test.ts",
@@ -2395,6 +2398,7 @@
       "expect": "结果仅回本轮，拒绝或中止有明确终态",
       "counterexample": "拒绝后不得产生写入，迟到结果不得冒充新请求",
       "tests": [
+        "packages/gateway/src/inbound/__tests__/mediaPrepareVideoHint.test.ts",
         "packages/gateway/src/execEnv/__tests__/execEnvLayer3.test.ts",
         "packages/gateway/src/execEnv/__tests__/cowSandbox.test.ts",
         "packages/gateway/src/execEnv/__tests__/toolBrokerOcpBridge.test.ts",
@@ -2460,6 +2464,7 @@
         "isolated-runtime"
       ],
       "readerPaths": [
+        "packages/gateway/src/engine/inboundMediaPolicy.ts",
         "packages/web-react/src/components/ToolCard.tsx",
         "packages/gateway/src/roundtable/leaderExecution.ts",
         "packages/mcp-memory/src/assistantToolDefs.ts"
@@ -2727,6 +2732,7 @@
         "consumer"
       ],
       "readerPaths": [
+        "packages/commercial/src/codex-auth/projectBoundHeaders.ts",
         "packages/protocol/ws-frames-snapshot.json",
         "packages/web-react/src/lib/assistantClusterApi.ts",
         "packages/gateway/src/delegateInflightSurface.ts",
@@ -3215,6 +3221,7 @@
         "packages/gateway/src/assistant/callbackInbox.ts"
       ],
       "readerPaths": [
+        "packages/gateway/src/contracts/clusterWebhookIngress.ts",
         "packages/gateway/src/assistant/clusterStoreHelpers.ts",
         "packages/gateway/src/assistant/inflight.ts",
         "packages/gateway/src/assistant/inflightPush.ts",

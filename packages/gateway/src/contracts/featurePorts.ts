@@ -32,7 +32,15 @@ export type ProjectInspectionPort = Readonly<{
 
 export const projectInspection = () => resolveGatewayPort<ProjectInspectionPort>('projectInspection')
 
+export type MediaAlbum = Pick<
+  typeof import('../mediaGarden.js'),
+  'readMediaGarden' | 'updateMediaGarden' | 'albumThumb'
+>
+export type LoadMediaAlbum = () => Promise<MediaAlbum>
+export const loadMediaAlbum = () => resolveGatewayPort<LoadMediaAlbum>('mediaAlbum')()
+
 export type MemoryControlsPort = Readonly<{
+  locateEvidenceSpan: typeof import('../memoryProvenance.js').locateEvidenceSpan
   matchMemorySource: typeof import('../memoryProvenance.js').matchMemorySource
   rememberMemoryOrigin: typeof import('../memoryProvenance.js').rememberMemoryOrigin
   reconcileMemoryRetirements: typeof import('../memoryProvenance.js').reconcileMemoryRetirements

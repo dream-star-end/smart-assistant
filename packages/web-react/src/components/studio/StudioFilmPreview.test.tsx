@@ -418,15 +418,20 @@ describe('T20 scoped trim', () => {
     const draft = vi.fn()
     render(<StudioFilmPreview auth={auth} view={view} onPatchCut={apply} onAskDirector={draft} />)
     fireEvent.change(screen.getByRole('slider'), { target: { value: '13' } })
-    fireEvent.click(button(/试剪此镜/))
+    // 等模拟素材票据及 URL 切换后的播放状态重置完成，不能把 video 首次挂载当成播放就绪。
+    await act(async () => {
+      fireEvent.click(button(/试剪此镜/))
+    })
     expect(screen.getByText('第 3 镜 · 试剪')).toBeVisible()
     expect(button(/采纳试剪/)).toBeDisabled()
     expect(apply).not.toHaveBeenCalled()
-    const sample = (await screen.findByLabelText('局部素材预览')) as HTMLVideoElement
+    const sample = screen.getByLabelText('局部素材预览') as HTMLVideoElement
     expect(sample.src).toContain('/t/sourceSha')
     Object.defineProperty(sample, 'duration', { configurable: true, value: 5 })
     fireEvent.loadedMetadata(sample)
     fireEvent.click(button(/看试剪/))
+    expect(button(/暂停试剪/)).toBeEnabled()
+    expect(button(/采纳试剪/)).toBeDisabled()
     sample.currentTime = 1
     fireEvent.timeUpdate(sample)
     expect(button(/采纳试剪/)).toBeEnabled()
@@ -436,6 +441,8 @@ describe('T20 scoped trim', () => {
     expect(sample.currentTime).toBe(3)
     sample.currentTime = 3.8
     fireEvent.timeUpdate(sample)
+    expect(button(/采纳试剪/)).toBeEnabled()
+    expect(apply).not.toHaveBeenCalled()
     fireEvent.click(button(/采纳试剪/))
     const undo = await screen.findByRole('button', { name: '撤回试剪' })
     expect(apply).toHaveBeenCalledTimes(1)

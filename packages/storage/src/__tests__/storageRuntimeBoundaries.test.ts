@@ -22,6 +22,8 @@ import {
   isProjectSearchEnabled,
   liveSessionsHomeOverride,
   managedRuntimeFlag,
+  mediaProbeEnvironment,
+  pdfSplitEnvironment,
 } from '../storageRuntimeSettings.js'
 
 const originalFetch = globalThis.fetch
@@ -55,6 +57,23 @@ test('runtime reads stay lazy; explicit empty input stays empty and imported pat
   assert.equal(configFromEnv({}).apiKey, '')
   setting('OPENCLAUDE_HOME', '')
   assert.equal(liveSessionsHomeOverride(), '')
+})
+
+test('media tool environments only project current search paths; only PDF splitters inherit HOME', () => {
+  setting('PATH', '/tools')
+  setting('HOME', '/profile')
+  setting('EMBEDDING_API_KEY', 'fixture')
+  assert.deepEqual(mediaProbeEnvironment(), { PATH: '/tools' })
+  assert.deepEqual(pdfSplitEnvironment(), { PATH: '/tools', HOME: '/profile' })
+  setting('PATH', '')
+  assert.deepEqual(mediaProbeEnvironment(), { PATH: '' })
+  assert.deepEqual(pdfSplitEnvironment({}), { PATH: undefined, HOME: undefined })
+  const source = {
+    PATH: '/injected',
+    get HOME(): string { throw new Error('probes must not read HOME') },
+    get OTHER(): string { throw new Error('never copy the full environment') },
+  }
+  assert.deepEqual(mediaProbeEnvironment(source), { PATH: '/injected' })
 })
 
 test('disabled embedding pool members must not even read their ambient fallback', () => {

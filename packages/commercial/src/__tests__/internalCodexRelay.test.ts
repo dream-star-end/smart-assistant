@@ -2406,7 +2406,7 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
   const inventoryUrl = 'https://chatgpt.com/backend-api/ps/plugins/installed?scope=GLOBAL&limit=200&includeDisplayAssets=false'
   const empty = { plugins: [], pagination: { next_page_token: null } }
 
-  async function start(opts: { prod?: boolean; disabled?: boolean; user?: number; stale?: boolean } = {}) {
+  async function start(opts: { prod?: boolean; disabled?: boolean; user?: number; stale?: boolean; provider?: string } = {}) {
     const user = opts.user ?? 3
     const calls: string[] = []
     const tokens: Buffer[] = []
@@ -2422,7 +2422,7 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
         const row = await makeRepo().findActiveByHostAndBoundIp(host, ip)
         return row && { ...row, user_id: user }
       } },
-      db: makeDb({ userId: BigInt(user), accountStatus: opts.stale ? 'cooldown' : 'active' }),
+      db: makeDb({ userId: BigInt(user), accountStatus: opts.stale ? 'cooldown' : 'active', provider: opts.provider ?? 'codex' }),
       appsPluginsEnabled: !opts.disabled,
       flavorIdentity: opts.prod ? { status: 'ok', flavor: 'commercial', deployEnv: 'prod' } :
         { status: 'ok', flavor: 'selfhost', deployEnv: 'dogfood' },
@@ -2584,7 +2584,7 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
   })
 
   test('reject cross-user, commercial, unbound, off, mistyped and mutating requests without an upstream call', async t => {
-    for (const options of [{ prod: true }, { user: 42 }, { stale: true }, { disabled: true }]) {
+    for (const options of [{ prod: true }, { user: 42 }, { stale: true }, { disabled: true }, { provider: 'claude' }]) {
       const ctx = await start(options)
       t.after(ctx.close)
       assert.ok((await ctx.get(id)).status >= 400)
@@ -2599,6 +2599,9 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
     assert.equal((await ctx.get(id, {}, 'POST')).status, 404)
     assert.equal((await ctx.get(id, { authorization: 'Bearer invalid' })).status, 401)
     assert.equal((await ctx.get(id, { [CODEX_UPSTREAM_AUTH_HEADER]: 'Bearer mismatch' })).status, 403)
+    const sameLength = `Bearer ${synthetic.slice(0, -1)}x`
+    assert.equal((await ctx.get(id, { [CODEX_UPSTREAM_AUTH_HEADER]: sameLength })).status, 403)
+    assert.ok(ctx.tokens.length >= 2 && ctx.tokens.every(b => b.every(v => v === 0)))
     assert.equal((await ctx.get(id, { 'chatgpt-account-id': 'another' })).status, 403)
     assert.equal(ctx.calls.length, 0)
   })
