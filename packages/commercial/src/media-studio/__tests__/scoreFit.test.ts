@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { test } from 'node:test'
+import { type ComposeSpec, type MusicEdit, buildCommand } from '../compose/spec.js'
+
+const cut: ComposeSpec = {
+  width: 128,
+  height: 72,
+  fps: 24,
+  clips: [
+    { file: 'a.mp4', inSec: 0, outSec: 3.25 },
+    { file: 'b.mp4', inSec: 0, outSec: 3.25, seam: 'fade' },
+  ],
+  transitions: { kind: 'fade', durSec: 0.5 },
+}
+function graph(edit?: MusicEdit, narration = false) {
+  const spec: ComposeSpec = {
+    ...cut,
+    ...(edit ? { music: { file: 'm.wav', ...edit } } : {}),
+    ...(narration ? { voice: [{ file: 'v.wav', startSec: 2 }] } : {}),
+  }
+  const { argv } = buildCommand({ op: 'compose', spec })
+  return argv[argv.indexOf('-filter_complex') + 1]!
+}
+
+test('auto music follows the overlapped film clock; no music means no new audio path', () => {
+  const g = graph({ fadeOutSec: 1.5 })
+  assert.match(g, /acrossfade=d=0\.1:.*aloop=loop=60:start=4800:size=288000/)
+  assert.match(g, /atrim=end=6,volume=-8dB,afade=t=in:st=0:d=1,afade=t=out:st=4\.5:d=1\.5/)
+  assert.doesNotMatch(g, /sidechaincompress|apad\[/)
+  assert.doesNotMatch(graph(), /\[mus|\[aout|aloop/)
+  assert.doesNotMatch(graph(undefined, true), /\[mus|sidechaincompress|aloop/)
+})
+
+test('manual placements never restart, shift earlier, or fade after source out', () => {
+  const trim = graph({ startSec: 2, inSec: 0.5, outSec: 1.7 })
+  assert.doesNotMatch(trim, /aloop|acrossfade/)
+  assert.match(trim, /atrim=end=1\.2,afade=t=in:st=0:d=0\.6,afade=t=out:st=0\.6:d=0\.6,adelay=2000/)
+  assert.match(graph({ startSec: 5.9 }), /atrim=end=0\.1,.*adelay=5900\|5900,apad=whole_dur=6/)
+  assert.match(graph({ startSec: 7 }), /atrim=end=0,adelay=6000\|6000,apad=whole_dur=6/)
+  assert.doesNotMatch(graph({ endSec: 3, fadeInSec: 0, fadeOutSec: 0 }), /afade|aloop/)
+  assert.doesNotMatch(
+    graph({ fadeInSec: 0, fadeOutSec: 0, duckDb: 0 }, true),
+    /afade|sidechaincompress/,
+  )
+})
+
+// Measure one frequency in a 50 ms window so the 960 Hz key can't mask the 400 Hz bed.
+function magnitude(pcm: Buffer, at: number, hz = 400) {
+  let x = 0
+  let y = 0
+  for (let i = 0; i < 400; i++) {
+    const sample = pcm.readInt16LE(2 * (Math.round(at * 8000) + i))
+    const phase = (2 * Math.PI * hz * i) / 8000
+    x += sample * Math.cos(phase)
+    y += sample * Math.sin(phase)
+  }
+  return Math.hypot(x, y) / 200
+}
+
+test('FFmpeg: decoded short source loops through the cut, fades, ducks and recovers', (t) => {
+  // Synthetic test tones only. Run the actual compose graph (including loudnorm), tap pre-AAC PCM.
+  function render(edit: MusicEdit, narration: boolean) {
+    const inputs = [
+      'color=blue:size=128x72:rate=24:duration=3.25',
+      'color=black:size=128x72:rate=24:duration=3.25',
+      ...(narration ? ['sine=frequency=960:duration=1:sample_rate=32000,volume=3'] : []),
+      'sine=frequency=400:duration=1.2:sample_rate=44100',
+    ]
+    const result = spawnSync(
+      'ffmpeg',
+      [
+        '-nostdin',
+        '-loglevel',
+        'error',
+        '-filter_complex_threads',
+        '2',
+        ...inputs.flatMap((source) => ['-f', 'lavfi', '-i', source]),
+        '-filter_complex',
+        graph({ fadeInSec: 0.4, fadeOutSec: 0.5, ...edit }, narration),
+        '-map',
+        '[vcat]',
+        '-f',
+        'null',
+        '-',
+        '-map',
+        '[aout]',
+        '-ac',
+        '1',
+        '-ar',
+        '8000',
+        '-f',
+        's16le',
+        '-',
+      ],
+      { timeout: 15000 },
+    )
+    if ((result.error as NodeJS.ErrnoException)?.code === 'ENOENT') return undefined
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr.toString())
+    assert.equal(result.stdout.length, 6 * 8000 * 2)
+    return result.stdout
+  }
+
+  const solo = render({}, false)
+  if (!solo) return t.skip('ffmpeg executable unavailable; filter-graph assertions still run')
+  const body = magnitude(solo, 0.9)
+  assert.ok(body > 100)
+  assert.ok(magnitude(solo, 0.01) < body / 5)
+  for (const seam of [1.15, 2.25, 3.35, 4.45, 5.4]) assert.ok(magnitude(solo, seam) > body / 2)
+  assert.ok(magnitude(solo, 5.94) < body / 5)
+
+  const ducked = render({ duckDb: 12 }, true)!
+  const bypass = render({ duckDb: 0 }, true)!
+  const ratio = magnitude(ducked, 2.35) / magnitude(bypass, 2.35)
+  assert.ok(ratio > 0.23 && ratio < 0.45, `12 dB duck: ${ratio}`)
+  assert.ok(magnitude(ducked, 2.35, 960) > 0.9 * magnitude(bypass, 2.35, 960))
+  assert.ok(magnitude(ducked, 4) > 0.85 * magnitude(bypass, 4))
+
+  const manual = render({ outSec: 1.2 }, false)!
+  assert.ok(magnitude(manual, 0.6) > 100)
+  assert.ok(magnitude(manual, 1.14) < magnitude(manual, 0.6) / 5)
+  assert.equal(magnitude(manual, 4), 0)
+})

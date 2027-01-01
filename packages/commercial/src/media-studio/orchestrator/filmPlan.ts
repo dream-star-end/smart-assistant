@@ -115,6 +115,45 @@ export function exactSchedule(durations: number[], target: number): number[] | n
   })
 }
 
+type PlannedShot = Pick<StudioPlan['shots'][number], 'entry' | 'exit' | 'axis' | 'direction'> & {
+  anchors: string[]
+  exclude: string[]
+}
+
+// Join only adjacent, explicitly continuous beats. A boundary belongs to both
+// shots, but two different notes can be deliberate (e.g. a motivated reversal).
+// Preserve both in that case so generation and review see the same transition.
+function joinBoundary(before: PlannedShot, after: PlannedShot, cast: string[]) {
+  const dropped = before.anchors.filter((name) => !after.anchors.includes(name))
+  const blocked = [...dropped, ...after.exclude]
+  const allowed = (value?: string) =>
+    value && !blocked.some((name) => value.includes(name)) ? value : undefined
+  // Don't transfer an off-screen actor's pose, even if the note uses a pronoun.
+  const exit = dropped.some((name) => cast.includes(name)) ? undefined : allowed(before.exit)
+  const axis = allowed(before.axis)
+  const direction = allowed(before.direction)
+  const entry = after.entry
+  if (
+    !before.exit &&
+    entry &&
+    after.anchors.every((name) => before.anchors.includes(name)) &&
+    !before.exclude.some((name) => entry.includes(name))
+  ) {
+    before.exit = entry
+  }
+  const changes = {
+    ...(exit && after.entry && exit !== after.entry ? { exit } : {}),
+    ...(axis && after.axis && axis !== after.axis ? { axis } : {}),
+    ...(direction && after.direction && direction !== after.direction ? { direction } : {}),
+  }
+  return {
+    entry: after.entry ?? exit,
+    axis: after.axis ?? axis,
+    direction: after.direction ?? direction,
+    ...(Object.keys(changes).length ? { relayFrom: changes } : {}),
+  }
+}
+
 export function buildFilmPlan(
   plan: StudioPlan,
   input: { brief: string; targetSec: number },
@@ -123,39 +162,36 @@ export function buildFilmPlan(
 ) {
   const rules = directorBrief(input.brief, input.targetSec)
   const { structure } = rules.strategy
-  const characters = plan.bible.filter((a) => a.kind === 'character')
+  const characters = plan.bible.filter((a) => a.kind === 'character').map((a) => a.name)
   const scenes = plan.bible.filter((a) => a.kind === 'scene')
-  let previous: string[] = []
+  let previous: PlannedShot | undefined
   const shots = plan.shots.map((shot, ordinal) => {
     const action = [shot.title, shot.framing, shot.action].join(' ')
     const empty = /空镜|无人空景|无人出镜|无角色入画/.test(action)
-    const mentioned = characters.filter((a) => action.includes(a.name))
-    const inferred = plan.bible.filter(
-      (a) =>
-        a.kind === 'style' ||
-        action.includes(a.name) ||
-        (a.kind === 'character' &&
-          !mentioned.length &&
-          (characters.length === 1 || previous.includes(a.name))) ||
-        (a.kind === 'scene' && scenes.length === 1),
-    )
+    const prior = !empty && shot.link === 'relay' ? previous : undefined
+    const mentioned = new Set(plan.bible.filter((a) => action.includes(a.name)).map((a) => a.kind))
+    const inferred = plan.bible.filter((a) => {
+      if (mentioned.has(a.kind)) return action.includes(a.name)
+      if (prior) return prior.anchors.includes(a.name)
+      if (a.kind === 'style') return true
+      // Only legacy plans without a link use the single-subject default.
+      return !shot.link && (a.kind === 'character' ? characters.length === 1 : scenes.length === 1)
+    })
     const include = new Set(shot.anchors ?? inferred.map((a) => a.name))
     const exclude = [
-      ...new Set([...(shot.exclude ?? []), ...(empty ? characters.map((a) => a.name) : [])]),
+      ...new Set([...(shot.exclude ?? []), ...(empty ? characters : [])]),
     ]
-    const anchors = plan.bible
-      .filter((a) => include.has(a.name) && !exclude.includes(a.name))
-      .map((a) => a.name)
-    previous = anchors
+    const anchors = [...include].filter((name) => !exclude.includes(name))
+    const local = { ...shot, anchors, exclude }
+    const joined = prior ? joinBoundary(prior, local, characters) : {}
     const beat = Math.round((ordinal * (structure.length - 1)) / Math.max(1, plan.shots.length - 1))
-    return {
-      ...shot,
+    const result = {
+      ...local,
+      ...joined,
       shotId: ids.get(ordinal)!,
       ordinal,
-      anchors,
-      exclude,
       purpose: shot.purpose || structure[beat],
-      link: ordinal && !empty && shot.link === 'relay' ? 'relay' : 'independent',
+      link: prior ? 'relay' : 'independent',
       ...(shot.dialogue && plan.narration
         ? {
             voiceId: shot.voiceId ?? plan.narration.voiceId,
@@ -164,6 +200,8 @@ export function buildFilmPlan(
           }
         : {}),
     }
+    previous = result
+    return result
   })
   return {
     version: 1,

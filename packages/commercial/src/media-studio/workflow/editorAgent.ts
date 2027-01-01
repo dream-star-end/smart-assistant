@@ -4,7 +4,7 @@
 import { editorListeningNotes } from './codexCaptionProof.js'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
-import { studioTiming } from '@openclaude/protocol/mediaGeneration'
+import { studioTiming, studioTrackStart } from '@openclaude/protocol/mediaGeneration'
 
 import type { GrokRunner } from '../../grok/visionProxy.js'
 import type { StudioBlobStore } from '../blobs.js'
@@ -21,7 +21,7 @@ import { StudioWorkflowStore } from './store.js'
 import {
   type ComposeEditMode, type TimelineAudioTrack, type TimelineClip,
   type WorkflowEdge, type WorkflowGraphView, type WorkflowNode, type WorkflowTimeline,
-  isUserLockedTimeline,
+  DEFAULT_TIMELINE, isUserLockedTimeline,
 } from './types.js'
 import { REVIEW_CLIP_POINTS, type VideoReviewMode, buildVideoReviewGuidance, prepareVideoReviewMedia } from './videoReviewPrep.js'
 
@@ -593,31 +593,122 @@ export async function runStudioEditorAgent(args: RunStudioEditorAgentArgs): Prom
   }
 }
 
-function parseSuggestedClipTrims(raw: unknown): FinalCutSuggestedClipTrim[] | undefined {
-  if (!Array.isArray(raw)) return undefined
+type ReviewedClip = {
+  clipId: string; nodeId?: string; startSec: number; endSec: number; inSec: number; outSec: number
+}
+
+// Shortening a clip also moves every downstream shot. Project the same anchors
+// as planCut; absolute dialogue stays put. Never fix picture by cutting a line.
+function wouldCutDialogue(
+  clips: readonly ReviewedClip[], trims: readonly FinalCutSuggestedClipTrim[], tracks: readonly TimelineAudioTrack[],
+): boolean {
+  const starts = new Map<string, number>()
+  let removed = 0
+  for (const [i, clip] of clips.entries()) {
+    starts.set(clip.clipId, round2(clip.startSec - removed))
+    const trim = trims.find(t => t.clipIndex === i)
+    if (trim) removed += (trim.inSec ?? clip.inSec) - clip.inSec + clip.outSec - (trim.outSec ?? clip.outSec)
+  }
+  const end = round2(clips.at(-1)!.endSec - removed)
+  return tracks.some(track => {
+    if (track.kind !== 'voice' || track.muted || track.gain <= 0.01) return false
+    const length = Math.min(track.outSec ?? track.durationSec, track.durationSec) - (track.inSec ?? 0)
+    return round2(studioTrackStart(track, starts) + length) > end
+  })
+}
+
+type ReviewScope = {
+  clips: readonly ReviewedClip[]
+  timeline?: Partial<WorkflowTimeline>
+  coveredSec: number
+  fadeSec: number
+}
+
+function reviewedOccurrence(
+  rec: Record<string, unknown>, trim: FinalCutSuggestedClipTrim, scope: ReviewScope,
+): number | undefined {
+  const { clips, timeline, coveredSec, fadeSec } = scope
+  const clipId = str(rec.clipId)
+  const matches = clips.flatMap((c, i) =>
+    (trim.clipIndex === undefined || i === trim.clipIndex) && (!clipId || c.clipId === clipId) &&
+    (!trim.nodeId || c.nodeId === trim.nodeId) ? [i] : [])
+  if (matches.length !== 1) return
+  const index = matches[0]!
+  const clip = clips[index]!
+  const base = timeline?.clips?.[index]
+  if (clip.endSec > coveredSec ||
+      (rec.revisionId !== undefined && rec.revisionId !== timeline?.revisionId) ||
+      (rec.takeId !== undefined && rec.takeId !== base?.takeId)) return
+  // Rendered in-points can include an automatic relay advance. Writing
+  // them back as raw timeline points would apply the seam a second time.
+  // With no saved edit the runner reconstructs each upstream clip from zero.
+  if (timeline && (base?.inSec ?? 0) !== clip.inSec) return
+  if (base && (base.id !== clip.clipId || base.nodeId !== clip.nodeId ||
+      base.outSec !== clip.outSec || clip.outSec > base.durationSec)) return
+  const head = round2((trim.inSec ?? clip.inSec) - clip.inSec)
+  const tail = round2(clip.outSec - (trim.outSec ?? clip.outSec))
+  const kept = round2(clip.outSec - clip.inSec - head - tail)
+  if (head < 0 || tail < 0 || Math.max(head, tail) < 0.02 || kept < Math.max(MIN_CLIP_SEC, 2 * fadeSec)) return
+  // Large changes are editorial decisions, not local dead-frame cleanup.
+  if (round2(head + tail) > Math.min(1, kept)) return
+  const at = rec.issueAtSec
+  // One observed defect can justify trimming that edge only, not both.
+  if (typeof at !== 'number' || !Number.isFinite(at) || at < clip.startSec || at >= clip.endSec ||
+      (head > 0 && tail > 0) || (at >= round2(clip.startSec + head) && at < round2(clip.endSec - tail)) ||
+      clips.some(c => c !== clip && c.startSec <= at && at < c.endSec)) return
+  return index
+}
+
+function parseSuggestedClipTrims(
+  raw: unknown, clips: readonly ReviewedClip[] | undefined, coveredSec: number, timeline?: Partial<WorkflowTimeline>,
+): FinalCutSuggestedClipTrim[] | undefined {
+  if (!Array.isArray(raw) || raw.length > 8 || isUserLockedTimeline(timeline)) return undefined
+  if (clips && (!clips.length || (timeline?.clips?.length && timeline.clips.length !== clips.length))) return undefined
+  // studioTiming bounds *all* dissolves by half the shortest clip. An edge
+  // polish must not silently change the transition length across the film.
+  const fadeSec = clips?.reduce((max, clip, i) => i ? Math.max(max, round2(clips[i - 1]!.endSec - clip.startSec)) : max, 0) ?? 0
   const out: FinalCutSuggestedClipTrim[] = []
-  for (const item of raw.slice(0, 8)) {
+  const conflicts = new Set<number>()
+  for (const item of raw) {
     if (!item || typeof item !== 'object') continue
     const rec = item as Record<string, unknown>
     const clipIndex = typeof rec.clipIndex === 'number' && Number.isInteger(rec.clipIndex) && rec.clipIndex >= 0 ? rec.clipIndex : undefined
     const nodeId = str(rec.nodeId) || undefined
+    // A malformed selector must not be dropped to retry a broader selector.
+    if ((rec.clipIndex !== undefined && clipIndex === undefined) || (rec.nodeId !== undefined && !nodeId) ||
+        (rec.clipId !== undefined && !str(rec.clipId)) || (clipIndex === undefined && !nodeId && !(clips && rec.clipId))) continue
+    if (rec.confidence !== undefined && rec.confidence !== 'high') continue
     const inSec = typeof rec.inSec === 'number' && Number.isFinite(rec.inSec) && rec.inSec >= 0 ? round2(rec.inSec) : undefined
     const outSec = typeof rec.outSec === 'number' && Number.isFinite(rec.outSec) && rec.outSec > 0 ? round2(rec.outSec) : undefined
     if ((rec.inSec !== undefined && inSec === undefined) || (rec.outSec !== undefined && outSec === undefined)) continue
-    if (inSec !== undefined && outSec !== undefined && inSec >= outSec) continue
-    const reason = str(rec.reason).slice(0, 160) || undefined
-    if ((clipIndex !== undefined || nodeId) && (inSec !== undefined || outSec !== undefined)) {
-      out.push({ ...(clipIndex !== undefined ? { clipIndex } : {}), ...(nodeId ? { nodeId } : {}), ...(inSec !== undefined ? { inSec } : {}), ...(outSec !== undefined ? { outSec } : {}), ...(reason ? { reason } : {}) })
+    if (inSec === undefined && outSec === undefined) continue
+    if (inSec !== undefined && outSec !== undefined && round2(outSec - inSec) < MIN_CLIP_SEC) continue
+    const reason = str(rec.reason).slice(0, 160)
+    const trim = { ...(clipIndex !== undefined ? { clipIndex } : {}), ...(nodeId ? { nodeId } : {}),
+      ...(inSec !== undefined ? { inSec } : {}), ...(outSec !== undefined ? { outSec } : {}), ...(reason ? { reason } : {}) }
+    if (!clips) { out.push(trim); continue } // suggestions only, no execution map
+    const index = reviewedOccurrence(rec, trim, { clips, timeline, coveredSec, fadeSec })
+    if (index === undefined) continue
+    // Don't compose two different directives into an unreviewed third edit.
+    const prior = out.find(t => t.clipIndex === index)
+    if (!prior) out.push({ ...trim, clipIndex: index })
+    else {
+      const clip = clips[index]!
+      if ((prior.inSec ?? clip.inSec) !== (inSec ?? clip.inSec) ||
+          (prior.outSec ?? clip.outSec) !== (outSec ?? clip.outSec)) conflicts.add(index)
     }
   }
-  return out.length > 0 ? out : undefined
+  const accepted = out.filter(t => t.clipIndex === undefined || !conflicts.has(t.clipIndex))
+  if (!accepted.length || (clips && timeline?.audioTracks?.length && wouldCutDialogue(clips, accepted, timeline.audioTracks))) return undefined
+  return accepted
 }
 
 export async function verifyComposedFinalCut(args: {
   pool: Pool; compose: ComposeRunnerLike; grok: GrokRunner; userId: string | bigint; projectId: string
   modelId: string; finalVideoPath: string; durationSec: number; editSummary?: string; signal?: AbortSignal
   brief?: string; targetSec?: number; settings?: Record<string, unknown>
-  clipMap?: readonly { clipId: string; nodeId?: string; startSec: number; endSec: number; inSec: number; outSec: number }[]
+  clipMap?: readonly ReviewedClip[]
+  renderedSourceAudio?: boolean
 }): Promise<FinalCutAvReviewResult> {
   args.signal?.throwIfAborted()
   const uidBig = typeof args.userId === 'bigint' ? args.userId : BigInt(args.userId)
@@ -636,6 +727,7 @@ export async function verifyComposedFinalCut(args: {
   args.signal?.throwIfAborted()
   const filmPlan = filmPlanSummary(args.settings ?? {})
   const constraints = readFilmPlan(args.settings ?? {})
+  const timeline = args.settings ? (args.settings.workflowTimeline ?? DEFAULT_TIMELINE) as Partial<WorkflowTimeline> : undefined
   const prompt = [
     `你是专业影视成片终审质检员，正在验收刚压制完成的成片（约 ${round2(durationSec)} 秒）。`,
     args.brief ? `成片需求（仅作验收依据）：${JSON.stringify(args.brief.slice(0, 600))}` : '',
@@ -651,9 +743,10 @@ export async function verifyComposedFinalCut(args: {
       ? '结合实际听到的口误、吞字、重复、对白情绪与停顿、爆音和 BGM 遮挡，核对可见字幕与原声、音画错位；保留表达需要的停顿。'
       : '本次只核对可见画面，不评判原声、音画同步或对白内容。',
     '未覆盖的部分须在 summary 说明。issues 逐条写明成片时间和镜号。audioInspected 只在实际听过所附声音时为 true。',
-    '只在确有证据、且知道镜头编号和源片入出点时提出裁剪。使用源素材的绝对时间，不裁掉正常停顿、片尾或台词，否则 suggestedClipTrims 为空数组。',
+    '仅对高置信的单镜首尾废帧提出裁剪，逐条照抄本版 clipIndex 和 clipId。issueAtSec 是废帧在成片中的秒数；inSec 或 outSec 是源片绝对秒数，只写对应一端。每镜最多一条，最多裁 1 秒且不得超过该镜一半，至少留 0.5 秒。',
+    '检查相邻镜的轴线、动作方向、视线与原声衔接。不可裁台词、正常停顿、转场或片尾，不可凭单帧推断卡顿；证据不足或需重排的仅写入 issues，suggestedClipTrims 留空。',
     '只输出一个合法 JSON 对象（严禁 Markdown 代码块）：',
-    '{"verdict":"pass|revise|fail","summary":"一句中文终审结论","audioInspected":false,"issues":[],"suggestedClipTrims":[{"clipIndex":0,"inSec":0.1,"outSec":4.8,"reason":"裁掉片头静止帧"}]}',
+    '{"verdict":"pass|revise|fail","summary":"一句中文终审结论","audioInspected":false,"issues":[],"suggestedClipTrims":[{"clipIndex":0,"clipId":"照抄镜头时间表","confidence":"high","issueAtSec":0,"inSec":0.1,"reason":"首帧黑场"}]}',
   ].filter(Boolean).join('\n')
 
   try {
@@ -686,16 +779,12 @@ export async function verifyComposedFinalCut(args: {
     }
     // Don't turn a contact sheet, a truncated proxy, or a repeated source with
     // ambiguous clip identity into automatic destructive trims.
+    const coveredSec = (args.renderedSourceAudio ?? timeline?.keepVideoAudio)
+      ? Math.min(coverage.videoDurationSec ?? 0, coverage.audioDurationSec ?? 0)
+      : coverage.videoDurationSec ?? 0
     const suggestedClipTrims = verdict === 'fail' && prepared.mode === 'native_video' &&
       !constraints?.strictDuration && constraints?.titlePlacement !== 'end'
-      ? parseSuggestedClipTrims(parsed.suggestedClipTrims)?.filter(trim => {
-          if (!args.clipMap?.length) return true // suggestions only, no execution map
-          const matches = args.clipMap.filter((c, i) =>
-            (trim.clipIndex === undefined || i === trim.clipIndex) && (!trim.nodeId || c.nodeId === trim.nodeId))
-          const clip = matches[0]
-          return matches.length === 1 && clip && clip.endSec <= (coverage.videoDurationSec ?? 0) &&
-            (trim.inSec ?? clip.inSec) >= clip.inSec && (trim.outSec ?? clip.outSec) <= clip.outSec
-        })
+      ? parseSuggestedClipTrims(parsed.suggestedClipTrims, args.clipMap, coveredSec, timeline)
       : undefined
     return {
       verdict, summary,

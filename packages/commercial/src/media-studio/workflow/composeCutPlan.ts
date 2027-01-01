@@ -516,3 +516,18 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
     clipKnownHasAudio: videos.map((v) => v.hasAudio),
   }
 }
+
+// Check the *resolved* mix before re-rendering. Direct audio edges do not
+// necessarily have a timeline track, and their starts can move with a shot.
+// Unknown lengths are advisory only: don't shorten an unmeasured line.
+export function polishPreservesAudio(
+  plan: Pick<ReturnType<typeof planCut>, 'spec' | 'files' | 'expectedSec'>,
+  sources: readonly Pick<UpstreamMediaItem, 'blobSha' | 'durationMs'>[],
+): boolean {
+  return (plan.spec.voice ?? []).every(voice => {
+    const source = sources.find(a => a.blobSha === plan.files[voice.file])
+    const out = voice.outSec ?? voice.durationSec ?? (source?.durationMs ?? 0) / 1000
+    const length = out - (voice.inSec ?? 0)
+    return length > 0 && Math.round((voice.startSec + length) * 1000) <= Math.round(plan.expectedSec * 1000)
+  })
+}

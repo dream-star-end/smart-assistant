@@ -299,7 +299,9 @@ async function probeReviewStreams(
     } | null
     const vidDur = Number(json?.streams?.find((s) => s?.codec_type === 'video')?.duration)
     const fmtDur = Number(json?.format?.duration)
-    const video = Number.isFinite(vidDur) && vidDur > 0 ? vidDur : fmtDur
+    // For source scheduling a container estimate is useful. For the submitted
+    // proxy it could instead be the length of a longer audio stream.
+    const video = Number.isFinite(vidDur) && vidDur > 0 ? vidDur : typeof source === 'string' ? fmtDur : Number.NaN
     const audio = json?.streams?.find((s) => s?.codec_type === 'audio')
     const audDur = Number(audio?.duration)
     return {

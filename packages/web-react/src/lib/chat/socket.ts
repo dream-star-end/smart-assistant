@@ -15,7 +15,7 @@ import type {
 import { ChatSocketCore } from '@openclaude/client-core/chat/socketCore/chatSocketCore'
 import {
   type ChatSnapshot,
-  type ChatSocketDeps,
+  type ChatSocketDeps as CoreChatSocketDeps,
   type ChatSocketHostAdapter,
   type DispatchStatus,
   type InterruptedContinuationTarget,
@@ -175,7 +175,13 @@ function pinnedSocket(raw: WebSocketLike, id: string): WebSocketLike {
 
 type Route = { user?: string; device: string | null; unregister?: () => void }
 
-function createWebChatSocketHostAdapter(route: Route): ChatSocketHostAdapter {
+type ChatSocketDeps = CoreChatSocketDeps & {
+  onStudioDelivery?: (owner: string, projectId: string, eventId: string) => void
+}
+
+function createWebChatSocketHostAdapter(route: Route, deps: ChatSocketDeps): ChatSocketHostAdapter {
+  // Bind to the identity that actually opened this link, not the latest React render.
+  let owner: { user?: string; epoch: number } | undefined
   const runtimeEnv = createBrowserSocketRuntimeEnv()
   return {
     runtimeEnv,
@@ -188,6 +194,7 @@ function createWebChatSocketHostAdapter(route: Route): ChatSocketHostAdapter {
     },
     openWebSocket: (url, protocols) => {
       const raw = runtimeEnv.createWebSocket(url, protocols)
+      owner = { user: route.user, epoch: deps.getAuthEpoch() }
       return route.device ? pinnedSocket(raw, route.device) : raw
     },
     isOnline: () => runtimeEnv.isOnline(),
@@ -197,7 +204,13 @@ function createWebChatSocketHostAdapter(route: Route): ChatSocketHostAdapter {
     onUserMessageAdded: ensureFirstTextPaintVisibilityTracking,
     onFrontendBuild: (build) => appUpdate.onServerBuild(build),
     onIncident: (frame) => incidentStore.ingest(frame),
-    onStudioPush: (projectId) => emitStudioPush(projectId),
+    onStudioPush: (projectId, event) => {
+      if (owner && (owner.user !== route.user || owner.epoch !== deps.getAuthEpoch())) return
+      emitStudioPush(projectId)
+      if (owner?.user && projectId && event?.type === 'compose.delivered') {
+        deps.onStudioDelivery?.(owner.user, projectId, event.id)
+      }
+    },
     onAssistantInflightPush: (frame) => emitAssistantInflightPush(frame),
     registerBusyProbe: (probe) => { route.unregister = appUpdate.registerBusyProbe(probe) },
     scheduleFrame: (cb) =>
@@ -308,7 +321,7 @@ export class ChatSocket extends ChatSocketCore {
 
   constructor(deps: ChatSocketDeps) {
     const route: Route = { device: null }
-    super({ ...deps, host: createWebChatSocketHostAdapter(route) })
+    super({ ...deps, host: createWebChatSocketHostAdapter(route, deps) })
     this.route = route
   }
 }
