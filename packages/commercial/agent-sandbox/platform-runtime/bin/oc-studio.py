@@ -10,17 +10,21 @@ the platform master via `/internal/v3/studio/*`.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import html
 import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from urllib import error, parse, request
 
@@ -1992,7 +1996,262 @@ def _build_motion_files(*, template: str, title: str, subtitle: str | None, acce
     return comp_id, html_doc, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
 
 
+def _motion_render(preflight: dict, source: Path, target: Path, quality: str, fmt: str, fps: int | None,
+                   *, locks: tuple[int, ...] = ()) -> None:
+    argv = [*_motion_cli_prefix(preflight), "render", str(source), "--quality", quality,
+            "--format", fmt, "--output", str(target)]
+    if fps:
+        argv.extend(["--fps", str(fps)])
+    # Keep the serial lock through the renderer even if the queue worker dies.
+    env = _motion_run_env(preflight)
+    if locks:
+        env.pop(TOKEN_ENV, None)
+        env.pop(AUTH_FILE_ENV, None)
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          env=env, start_new_session=bool(locks), pass_fds=locks) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=1800 if locks else 300)
+        except subprocess.TimeoutExpired:
+            if locks:
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+            proc.wait()
+            raise StudioFailure("STUDIO_MOTION_RENDER_TIMEOUT", "HyperFrames render timed out") from None
+        if proc.returncode or not target.is_file():
+            detail = (stderr or stdout or f"exit {proc.returncode}").strip()[-600:]
+            raise StudioFailure("STUDIO_MOTION_RENDER_FAILED", f"HyperFrames render failed: {detail}")
+
+
+def _motion_source(source: Path, snapshot: Path | None = None) -> str:
+    """Fingerprint a self-contained project. Render a verified copy, never a mutable queue entry."""
+    if source.resolve() != source or not (source / "index.html").is_file():
+        raise StudioFailure("STUDIO_INVALID_INPUT", "A local HyperFrames project with index.html is required")
+    h = hashlib.sha256()
+    for base, dirs, files, fd in os.fwalk(source):
+        dirs[:] = sorted(set(dirs) - {".git", ".hyperframes"})  # HyperFrames writes its own history
+        rel = Path(base).relative_to(source)
+        if snapshot:
+            (snapshot / rel).mkdir(exist_ok=True)
+        for name in dirs:
+            if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                raise StudioFailure("STUDIO_INVALID_INPUT", "Queued projects cannot contain symlinks")
+        for name in sorted(files):
+            if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                raise StudioFailure("STUDIO_INVALID_INPUT", "Queued projects require regular files")
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as src:
+                digest = hashlib.sha256()
+                with (snapshot / rel / name).open("xb") if snapshot else nullcontext() as dst:
+                    for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                        if snapshot:
+                            dst.write(chunk)
+            h.update(os.fsencode(rel / name) + b"\0" + digest.digest())
+    return h.hexdigest()
+
+
+def _motion_digest(video: Path, fmt: str) -> str:
+    with os.fdopen(os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode) or detect_upload_mime(Path("video"), fh.read(128)) != "video/" + fmt:
+            raise StudioFailure("STUDIO_MOTION_RENDER_FAILED", "Unexpected video format")
+        fh.seek(0)
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+        return digest.hexdigest()
+
+
+def _motion_save(path: Path, job: dict, status: str, **updates) -> None:
+    job.update(status=status, updatedAt=int(time.time()), **updates)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as fh:
+        json.dump(job, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(fh.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)  # upload intent must survive a crash before the POST
+    finally:
+        os.close(fd)
+
+
+def _motion_lock(path: Path, *, wait: bool = False):
+    fh = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        return fh
+    except BlockingIOError:
+        fh.close()
+        return None
+
+
+def _motion_worker(path: Path, job: dict, target: Path, preflight: dict, lease: int) -> None:
+    req = job["request"]
+    try:
+        with _motion_lock(path.parent / "render.lock", wait=True) as serial:
+            _motion_save(path, job, "running", startedAt=int(time.time()))
+            with tempfile.TemporaryDirectory(dir=path.parent) as snapshot, \
+                    tempfile.TemporaryDirectory(dir=target.parent, prefix=".motion-") as stage:
+                if _motion_source(Path(req["dir"]), Path(snapshot)) != req["sourceSha"]:
+                    raise StudioFailure("STUDIO_MOTION_SOURCE_CHANGED", "Project changed while queued")
+                video = Path(stage) / target.name
+                _motion_render(preflight, Path(snapshot), video, req["quality"], req["format"], req["fps"],
+                               locks=(lease, serial.fileno()))
+                if not stat.S_ISREG(video.lstat().st_mode) or video.stat().st_nlink != 1:
+                    raise StudioFailure("STUDIO_MOTION_RENDER_FAILED", "Invalid render output")
+                # Persist the checksum before no-clobber publication, so a local result is
+                # recoverable even if interrupted between linking it and saving the receipt.
+                _motion_save(path, job, "running", outputSha256=_motion_digest(video, req["format"]))
+                os.link(video, target, follow_symlinks=False)
+                job.update(outputPath=str(target))
+                if req["projectId"]:
+                    _motion_save(path, job, "uploading", uploadStarted=True)
+                    asset = upload_file(req["projectId"], str(video))
+                    if not asset.get("id") or asset.get("blobSha") != job["outputSha256"]:
+                        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "Upload receipt did not match the render")
+                    job.update(assetId=asset["id"], blobSha=asset["blobSha"])
+                _motion_save(path, job, "succeeded")
+    except Exception as exc:
+        # Never persist arbitrary child stderr, request bodies, tokens or signed URLs.
+        code = exc.code if isinstance(exc, StudioFailure) else "STUDIO_MOTION_QUEUE_ERROR"
+        _motion_save(path, job, "failed", code=code)
+
+
+def _motion_dispatch(path: Path, job: dict, target: Path, lease: int) -> None:
+    if os.path.lexists(target):
+        raise StudioFailure("STUDIO_INVALID_INPUT", "Queued renders require a new output file")
+    preflight = _motion_preflight()
+    if not preflight["ready"]:
+        raise StudioFailure("STUDIO_MOTION_DEPS_MISSING", preflight["guidance"], missing=preflight["missing"])
+    credentials = auth() if job["request"]["projectId"] else None
+    # Bound detached waiters per container. A waiting job keeps only its own invocation's
+    # credentials and toolchain in memory; no background scan/replay under another caller.
+    for i in range(16):
+        slot = _motion_lock(path.parent / f"slot-{i}.lock")
+        if slot:
+            break
+    else:
+        raise StudioFailure("STUDIO_MOTION_QUEUE_FULL", "Local render queue full", retryable=True)
+    with slot:
+        _motion_save(path, job, "queued", queuedAt=int(time.time()))
+        ready, notify = os.pipe()
+        if os.fork() == 0:
+            try:
+                os.setsid()
+                with open(os.devnull, "r+b") as null:
+                    for fd in range(3):
+                        os.dup2(null.fileno(), fd)
+                # Drop the dispatch gate, shell pipes and any unrelated caller locks.
+                first = 3
+                for fd in sorted((slot.fileno(), lease, notify)):
+                    os.closerange(first, fd)
+                    first = fd + 1
+                os.closerange(first, os.sysconf("SC_OPEN_MAX"))
+                if credentials:
+                    os.environ[MASTER_ENV], os.environ[TOKEN_ENV] = credentials
+                os.write(notify, b"1")
+                os.close(notify)
+                _motion_worker(path, job, target, preflight, lease)
+            finally:
+                os._exit(0)
+        os.close(notify)
+        with os.fdopen(ready, "rb") as signal_pipe:
+            if not signal_pipe.read(1):
+                raise StudioFailure("STUDIO_MOTION_QUEUE_ERROR", "Worker did not detach", jobId=job["jobId"])
+
+
+def _motion_queue(ns: argparse.Namespace) -> dict:
+    root = Path.home() / ".openclaude" / "studio-motion"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.resolve() != root or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise StudioFailure("STUDIO_MOTION_QUEUE_ERROR", "A private local queue directory is required")
+    out = resolve_out_dir().resolve()
+    submitting = ns.motion_action == "render"
+    if submitting:
+        source = Path(ns.dir).expanduser().resolve()
+        take = ns.take if ns.take is not None else 1
+        dest = Path(ns.out).expanduser() if ns.out else None
+        if take < 1 or out.is_relative_to(source) or root.is_relative_to(source) or source.is_relative_to(root):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "Use an isolated project directory and positive --take")
+        if dest and (".." in dest.parts or dest.parent.resolve() != out or dest.suffix != "." + ns.format):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "--out must be a matching video directly in generated/")
+        req = {"dir": str(source), "sourceSha": _motion_source(source), "quality": ns.quality,
+               "format": ns.format, "fps": ns.fps, "take": take, "outDir": str(out),
+               "name": dest.name if dest else None,
+               "projectId": _studio_uuid(ns.project, "--project") if ns.project else None}
+        job_id = hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()
+    else:
+        job_id = ns.job_id
+        if not SHA_RE.fullmatch(job_id):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "Invalid motion job ID")
+    path = root / f"{job_id}.json"
+    with _motion_lock(root / "dispatch.lock", wait=True):
+        exists = os.path.lexists(path)
+        if not exists and not submitting:
+            raise StudioFailure("STUDIO_MOTION_JOB_NOT_FOUND", "Unknown local render job")
+        # Test ownership before reading the receipt: an owner exiting between read
+        # and lock acquisition must never turn its just-finished POST into a retry.
+        with (_motion_lock(root / f"{job_id}.lock") or nullcontext()) as lease:
+            if exists:
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as fh:
+                    job = json.loads(fh.read(65536))
+                req = job["request"]
+                if job["jobId"] != job_id or hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest() != job_id:
+                    raise StudioFailure("STUDIO_MOTION_QUEUE_ERROR", "Mismatched job receipt")
+            else:
+                job = {"jobId": job_id, "request": req}
+            fmt = req["format"]
+            name = req["name"] or f"motion-{job_id[:24]}.{fmt}"
+            if (req["outDir"] != str(out) or Path(name).name != name or Path(name).suffix != "." + fmt
+                    or fmt not in ("mp4", "webm") or req["quality"] not in ("draft", "looks", "delivery")
+                    or req["fps"] not in (None, 24, 25, 30)):
+                raise StudioFailure("STUDIO_MOTION_QUEUE_ERROR", "Invalid render request or different output root")
+            if req["projectId"]:
+                _studio_uuid(req["projectId"], "--project")
+            target = out / name
+            if exists and lease and job["status"] in ("queued", "running", "uploading"):
+                job.update(status="interrupted", interruptedDuring=job["status"])
+            resumable = bool(lease and job.get("status") == "interrupted" and not job.get("uploadStarted")
+                             and job["interruptedDuring"] in ("queued", "running") and not os.path.lexists(target))
+            if ns.motion_action == "resume":
+                if not resumable:
+                    raise StudioFailure("STUDIO_MOTION_NOT_RESUMABLE", "Only interrupted local renders can resume")
+                if _motion_source(Path(req["dir"])) != req["sourceSha"]:
+                    raise StudioFailure("STUDIO_MOTION_SOURCE_CHANGED", "Original project has changed")
+                job = {"jobId": job_id, "request": req}
+            if not exists or ns.motion_action == "resume":
+                if not lease:
+                    raise StudioFailure("STUDIO_MOTION_QUEUE_ERROR", "Job lease unavailable")
+                _motion_dispatch(path, job, target, lease.fileno())
+                resumable = False
+    job.pop("outputPath", None)
+    if job.get("outputSha256"):
+        try:
+            job["outputAvailable"] = _motion_digest(target, fmt) == job["outputSha256"]
+        except (OSError, StudioFailure):
+            job["outputAvailable"] = False
+        if job["outputAvailable"]:
+            job["outputPath"] = str(target)
+    if job["status"] in ("queued", "running", "uploading"):
+        job["elapsedSec"] = max(0, int(time.time()) - job["queuedAt"])
+    return {"ok": True, **job, "projectId": req["projectId"], "canResume": resumable,
+            "reused": submitting and exists}
+
+
 def cmd_motion(ns: argparse.Namespace) -> None:
+    if ns.motion_action in ("status", "resume") or getattr(ns, "queue", False):
+        try:
+            job = _motion_queue(ns)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise StudioFailure("STUDIO_MOTION_QUEUE_ERROR", f"Cannot open render queue: {exc}") from None
+        summary = f"jobId={job['jobId']} status={job['status']}"
+        for key in ("outputPath", "assetId", "blobSha", "code"):
+            if job.get(key):
+                summary += f"\n{key}={job[key]}"
+        if job["canResume"]:
+            summary += f"\noc-studio motion resume {job['jobId']}"
+        emit(job, summary, ns.json)
+        return
     if ns.motion_action == "preflight":
         info = _motion_preflight()
         status_label = "READY" if info["ready"] else f"MISSING ({', '.join(info['missing'])})"
@@ -2043,6 +2302,8 @@ def cmd_motion(ns: argparse.Namespace) -> None:
         emit(out_data, output_text or f"HyperFrames check passed: {proj_dir}", ns.json)
         return
     if ns.motion_action == "render":
+        if ns.take is not None:
+            raise StudioFailure("STUDIO_INVALID_INPUT", "--take requires --queue")
         if str(ns.dir).startswith("-") or (ns.out and str(ns.out).startswith("-")):
             raise StudioFailure("STUDIO_INVALID_INPUT", "paths must not start with '-'")
         proj_dir = Path(ns.dir).expanduser().resolve()
@@ -2054,13 +2315,7 @@ def cmd_motion(ns: argparse.Namespace) -> None:
         fmt = getattr(ns, "format", "mp4") or "mp4"
         out_path = Path(ns.out).expanduser().resolve() if ns.out else (resolve_out_dir(None) / f"motion-{int(time.time())}-{uuid.uuid4().hex[:8]}.{fmt}").resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        argv = [*_motion_cli_prefix(preflight), "render", str(proj_dir), "--quality", ns.quality, "--format", fmt, "--output", str(out_path)]
-        if getattr(ns, "fps", None):
-            argv.extend(["--fps", str(ns.fps)])
-        proc = subprocess.run(argv, capture_output=True, text=True, check=False, env=_motion_run_env(preflight), timeout=300)
-        if proc.returncode != 0 or not out_path.is_file():
-            detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-600:]
-            raise StudioFailure("STUDIO_MOTION_RENDER_FAILED", f"HyperFrames render failed: {detail}")
+        _motion_render(preflight, proj_dir, out_path, ns.quality, fmt, ns.fps)
         out_data: dict = {
             "ok": True, "engine": "hyperframes", "license": "Apache-2.0",
             "dir": str(proj_dir), "quality": ns.quality, "format": fmt,
@@ -2384,7 +2639,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptl.add_argument("--expected-revision", required=True, help="Current revision UUID from timeline get")
     ptl.set_defaults(func=cmd_timeline)
 
-    p_mo = subparsers.add_parser("motion", parents=[common], help="Apache-2.0 HyperFrames motion graphics workflow (preflight/scaffold/check/render)")
+    p_mo = subparsers.add_parser("motion", parents=[common], help="Apache-2.0 HyperFrames motion graphics workflow (preflight/scaffold/check/render/status/resume)")
     mo_sub = p_mo.add_subparsers(dest="motion_action", required=True)
     pmo = mo_sub.add_parser("preflight", parents=[common], help="Check local node, headless chrome/chromium, ffmpeg, ffprobe & hyperframes readiness")
     pmo.set_defaults(func=cmd_motion)
@@ -2412,7 +2667,14 @@ def build_parser() -> argparse.ArgumentParser:
     pmo.add_argument("--fps", type=int, choices=(24, 25, 30))
     pmo.add_argument("--out", help="Target output video path")
     pmo.add_argument("--project", help="Optional project ID to auto-upload rendered video")
+    pmo.add_argument("--queue", action="store_true", help="Detach and serialize locally; --out must be a new file in generated/")
+    pmo.add_argument("--take", type=int, help="Explicit new queued take (default 1); same input and take reuse a receipt")
     pmo.set_defaults(func=cmd_motion)
+    for action, help_text in (("status", "Look up a queued render and its output"),
+                              ("resume", "Resume only an interrupted local render; never repeat an upload")):
+        pmo = mo_sub.add_parser(action, parents=[common], help=help_text)
+        pmo.add_argument("job_id")
+        pmo.set_defaults(func=cmd_motion)
 
     p = subparsers.add_parser("wait", parents=[common], help="Wait for project/node/asset tasks to settle")
     p.add_argument("project_id")

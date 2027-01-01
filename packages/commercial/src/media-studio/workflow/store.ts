@@ -6,7 +6,9 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../../http/util.js'
 import { appendStudioEvent } from '../store.js'
+import { readCaptionTrack } from './captionTrack.js'
 import { readCut, readCutHistory, saveCut, validateCutShape, verifyHead } from './cutRevisions.js'
+import { type DeliveryRequest, type FinalDelivery, pinDelivery } from './finalDelivery.js'
 import { nodeFeature, requireFilmFeature, studioFilmFeatures } from './filmFeatures.js'
 import { builtinTemplatesFor } from './templates.js'
 import {
@@ -38,6 +40,7 @@ const ALLOWED_PATCH_KEYS = new Set([
   'timeline',
   'autoStale',
   'expectedNodeIds',
+  'finalDelivery',
   'expectedRevisionId',
   'restoreRevisionId',
 ])
@@ -50,6 +53,12 @@ export function validateWorkflowPatchKeys(raw: unknown): WorkflowGraphPatch {
   if (unknown.length > 0) {
     throw new HttpError(400, 'INVALID_PATCH', `包含未知的 workflow patch 字段: ${unknown.join(', ')}`)
   }
+  const pin = (raw as WorkflowGraphPatch).finalDelivery
+  if (pin !== undefined && (
+    !pin || typeof pin !== 'object' || Object.keys(raw).length !== 1 ||
+    ![pin.composeNodeId, pin.takeId, pin.revisionId].every(v => typeof v === 'string' && UUID_RE.test(v)) ||
+    !(pin.previousTakeId === null || (typeof pin.previousTakeId === 'string' && UUID_RE.test(pin.previousTakeId)))
+  )) throw new HttpError(400, 'INVALID_PATCH', '请单独提交定稿，附上合成、成片、剪辑版本及上一份定稿标识。')
   const expected = (raw as WorkflowGraphPatch).expectedNodeIds
   if (expected !== undefined && (!Array.isArray(expected) || expected.length > WORKFLOW_BOUNDS.nodes ||
     expected.some(id => typeof id !== 'string' || !UUID_RE.test(id)) || new Set(expected).size !== expected.length)) {
@@ -240,7 +249,7 @@ export function normalizeTimeline(raw: unknown): WorkflowTimeline {
   const resolution = obj.resolution === '720p' || obj.resolution === 'vertical' ? obj.resolution : '1080p'
   const composeNodeId = typeof obj.composeNodeId === 'string' && UUID_RE.test(obj.composeNodeId) ? obj.composeNodeId : undefined
   const editedBy =
-    obj.editedBy === 'user' || obj.editedBy === 'editor_agent' ? obj.editedBy : undefined
+    obj.editedBy === 'user' || obj.editedBy === 'agent' || obj.editedBy === 'editor_agent' ? obj.editedBy : undefined
   const editSummary =
     typeof obj.editSummary === 'string' && obj.editSummary.trim()
       ? obj.editSummary.trim().slice(0, 500)
@@ -262,6 +271,7 @@ export function normalizeTimeline(raw: unknown): WorkflowTimeline {
     ...(typeof obj.clipAudioGainDb === 'number' && Number.isFinite(obj.clipAudioGainDb) ?
       {clipAudioGainDb: Math.max(-30,Math.min(0,obj.clipAudioGainDb))} : {}),
     ...(typeof obj.keepVideoAudio === 'boolean' ? { keepVideoAudio: obj.keepVideoAudio } : {}),
+    ...(obj.captionTrack !== undefined ? { captionTrack: readCaptionTrack(obj.captionTrack) } : {}),
     ...(editedBy ? { editedBy } : {}),
     ...(editSummary ? { editSummary } : {}),
     ...(editedAt ? { editedAt } : {}),
@@ -287,6 +297,7 @@ export interface WorkflowEdgeUpsert {
 }
 
 export interface WorkflowGraphPatch {
+  finalDelivery?: DeliveryRequest
   upsertNodes?: WorkflowNodeUpsert[]
   deleteNodeIds?: string[]
   upsertEdges?: WorkflowEdgeUpsert[]
@@ -297,6 +308,47 @@ export interface WorkflowGraphPatch {
   expectedNodeIds?: string[]
   expectedRevisionId?: string | null
   restoreRevisionId?: string
+}
+
+/** Short IDs belong only to new nodes in this request. Never treat an unknown
+ * reference as an update, guess an existing node, or rewrite free-form text. */
+function resolveLocalNodeIds(patch: WorkflowGraphPatch): WorkflowGraphPatch {
+  const aliases = new Map<string, string>()
+  for (const item of patch.upsertNodes ?? []) {
+    const id = item.id
+    if (!id || UUID_RE.test(id)) continue
+    if (!item.kind || typeof id !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(id)) {
+      throw badReq('新节点可用字母开头的短标识，更新已有节点须使用完整 UUID。')
+    }
+    if (aliases.has(id)) throw badReq(`新节点的短标识重复：${id}`)
+    aliases.set(id, randomUUID())
+  }
+  if (!aliases.size) return patch
+  const ref = (id: string) => aliases.get(id) ?? id
+  const timeline = patch.timeline
+  return {
+    ...patch,
+    upsertNodes: patch.upsertNodes?.map(n => {
+      const node = { ...n }
+      if (node.id) node.id = ref(node.id)
+      for (const k of ['videoOrder', 'audioOrder', 'cuesOrder']) {
+        const order = node.config?.[k]
+        if (Array.isArray(order)) node.config = { ...node.config, [k]: order.map(ref) }
+      }
+      return node
+    }),
+    upsertEdges: patch.upsertEdges?.map(e => ({
+      ...e, sourceNodeId: ref(e.sourceNodeId), targetNodeId: ref(e.targetNodeId),
+    })),
+    ...(timeline && Array.isArray(timeline.clips) && Array.isArray(timeline.audioTracks) ? {
+      timeline: {
+        ...timeline,
+        ...(timeline.composeNodeId ? { composeNodeId: ref(timeline.composeNodeId) } : {}),
+        clips: timeline.clips.map(c => c?.nodeId ? { ...c, nodeId: ref(c.nodeId) } : c),
+        audioTracks: timeline.audioTracks.map(t => t?.nodeId ? { ...t, nodeId: ref(t.nodeId) } : t),
+      },
+    } : {}),
+  }
 }
 
 export class StudioWorkflowStore {
@@ -669,12 +721,27 @@ export class StudioWorkflowStore {
     projectId: string,
     patch: WorkflowGraphPatch,
     validateChanged?: (node: WorkflowNode, edges: WorkflowEdge[], settings: Record<string, unknown>) => void,
-  ): Promise<{ nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline: WorkflowTimeline; cutHistory?: WorkflowGraphView['cutHistory']; branchTimelines?: WorkflowGraphView['branchTimelines']; staleNodeIds: string[] }> {
+    manualSource?: 'user' | 'agent',
+  ): Promise<{ nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline: WorkflowTimeline; cutHistory?: WorkflowGraphView['cutHistory']; branchTimelines?: WorkflowGraphView['branchTimelines']; staleNodeIds: string[]; finalDelivery?: FinalDelivery }> {
     validateWorkflowPatchKeys(patch)
+    patch = resolveLocalNodeIds(patch)
     return inTx(this.pool, async (c) => {
       await c.query('SELECT id FROM studio_projects WHERE id = $1 AND user_id = $2 FOR UPDATE', [projectId, userId])
       const project = await this.ensureOwned(c, userId, projectId)
       const features = studioFilmFeatures(userId)
+      if (patch.finalDelivery) {
+        requireFilmFeature(features, 'revisions')
+        const graph = await this.loadGraphTx(c, projectId, project.settings)
+        const finalDelivery = await pinDelivery(c, projectId, userId, project.settings, graph.nodes, patch.finalDelivery)
+        if ((project.settings.finalDelivery as FinalDelivery | undefined)?.takeId !== finalDelivery.takeId) {
+          await appendStudioEvent(c, projectId, 'workflow.graph_updated', {
+            nodeCount: graph.nodes.length, edgeCount: graph.edges.length, staleNodeIds: [],
+            finalTakeId: finalDelivery.takeId,
+          })
+        }
+        const { directorTurns: _turns, ...view } = graph
+        return { ...view, staleNodeIds: [], finalDelivery }
+      }
       const finishing = this.admission === 'leased' && patch.timeline?.editedBy === 'editor_agent'
       if (patch.restoreRevisionId || (patch.timeline && !finishing)) requireFilmFeature(features, 'revisions')
       const previous = normalizeTimeline(project.settings.workflowTimeline)
@@ -808,6 +875,11 @@ export class StudioWorkflowStore {
       for (const item of patch.upsertEdges ?? []) {
         if (!item.sourceNodeId || !item.targetNodeId || !item.sourcePort || !item.targetPort) {
           throw badReq('连线缺少节点或端口字段')
+        }
+        for (const endpoint of [item.sourceNodeId, item.targetNodeId]) {
+          if (!nodeMap.has(endpoint)) {
+            throw badReq(`连线引用了不存在的节点「${String(endpoint).slice(0, 64)}」，请在本次补丁中创建或使用已有节点 UUID。`)
+          }
         }
         const duplicate = [...edgeMap.values()].find(
           (e) =>
@@ -968,26 +1040,26 @@ export class StudioWorkflowStore {
         const restored = patch.restoreRevisionId ? await readCut(c, projectId, patch.restoreRevisionId) : undefined
         timeline = normalizeTimeline(restored ?? patch.timeline)
         if (restored) {
-          timeline.editedBy = 'user'
+          timeline.editedBy = manualSource ?? 'user'
           timeline.editSummary = '恢复历史剪辑'
           timeline.editedAt = new Date().toISOString()
         }
         if (previous.revisionId && patch.expectedRevisionId === undefined && !patch.timeline?.revisionId &&
-            previous.editedBy === 'user') {
+            (previous.editedBy === 'user' || previous.editedBy === 'agent' || previous.captionTrack)) {
           throw new HttpError(409, 'STUDIO_REVISION_CHANGED', '已有手工剪辑，请先读取最新时间轴后再提交。')
         }
         if (timeline.composeNodeId && nodeMap.get(timeline.composeNodeId)?.kind !== 'compose_cut') {
           throw badReq('合成节点已更改，请重新打开精剪时间轴。')
         }
         if (
-          timeline.editedBy !== 'editor_agent' &&
-          (timeline.clips.length > 0 || timeline.audioTracks.length > 0 ||
+          (manualSource || timeline.editedBy !== 'editor_agent') &&
+          (manualSource || timeline.captionTrack || timeline.clips.length > 0 || timeline.audioTracks.length > 0 ||
             timeline.audioMode === 'manual' || timeline.clipMode === 'manual')
         ) {
           timeline = {
             ...timeline,
-            editedBy: 'user',
-            editedAt: timeline.editedAt ?? new Date().toISOString(),
+            editedBy: manualSource ?? 'user',
+            editedAt: new Date().toISOString(),
           }
         }
         timeline = await saveCut(c, projectId, previous, timeline, nodeMap, patch.restoreRevisionId)
@@ -1039,7 +1111,11 @@ export class StudioWorkflowStore {
               t.created_at AS "createdAt", t.finished_at AS "finishedAt", t.cost_credits::text AS "costCredits",
               t.error_code AS "errorCode", t.qa,
               CASE WHEN jsonb_typeof(t.meta->'durationMs') = 'number'
-                   THEN (t.meta->>'durationMs')::float8 END AS "durationMs"
+                   THEN (t.meta->>'durationMs')::float8 END AS "durationMs",
+              CASE WHEN t.owner_kind = 'final' THEN jsonb_build_object(
+                'variant', t.meta->'variant', 'variantKey', t.meta->'variantKey',
+                'srtSha', t.meta->'srtSha', 'credits', t.meta->'credits', 'revisionId', t.meta->'revisionId',
+                'detached', t.meta->'detached', 'qa', t.meta->'qa') END AS final
          FROM studio_workflow_nodes n
          JOIN studio_projects p ON p.id = n.project_id
          JOIN studio_takes t ON t.project_id = p.id

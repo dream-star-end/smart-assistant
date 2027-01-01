@@ -167,7 +167,7 @@ export function planClipTrial(
     const timeline = {
       ...base,
       clips,
-      editedBy: 'user',
+      editedBy: 'user' as const,
       editedAt: new Date().toISOString(),
       editSummary: `第 ${index + 1} 镜 · 裁${side === 'head' ? '头' : '尾'}`,
     }

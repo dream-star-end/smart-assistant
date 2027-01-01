@@ -53,7 +53,6 @@ import {
   resolveStudioDirectorSessionId,
 } from "../../lib/studio/containerContext";
 import { filmNodePaused, filmState, pausedFilmNode } from "../../lib/studio/filmState";
-import { formatCredits, workflowFailureText, workflowResultUncertain } from "../../lib/studio/format";
 import { directorInProgress } from "../../lib/studio/directorMessages";
 import { buildStoryboardWorkflowPatch, saveWorkflowProposal } from "../../lib/studio/storyboardExpand";
 import type {
@@ -70,7 +69,6 @@ import type {
   ProvidersView,
   StudioProject,
   StudioProjectView,
-  StudioStatus,
 } from "../../lib/studio/types";
 import { isActiveNode, legacyStoryboardCopies, needsRun } from "../../lib/studio/workflowProposal";
 import type { WorkflowGraphView, WorkflowNode as StudioWorkflowNode } from "../../lib/studio/workflowTypes";
@@ -81,6 +79,7 @@ import { cacheDraft, readDraft } from "./directorDraft";
 import { resolveNodeTakes } from "../../lib/studio/workflowMedia";
 import { layoutKey } from "./StudioCanvasLayout";
 import { StudioFilmPreview } from "./StudioFilmPreview";
+import { StudioFilmStatus } from "./StudioFilmStatus";
 import { StudioContainerDirector, createStudioAttachmentDraft } from "./StudioContainerDirector";
 import { useDirectorFiles } from "./StudioDirectorAttachments";
 import { StudioDirectorLive, type StudioDirectorLiveProps } from "./StudioDirectorLive";
@@ -1283,9 +1282,11 @@ function StudioWorkflowShellBody(
         </div>
       </header>
 
-      {(mode === "film" || state.plan || project.status === "planning" || state.needsAction) && (
+      {(mode === "film" || state.active || state.needsAction ||
+        (mode === "workflow" && (state.hasFilm || view.takes.length > 0))) && (
         <StudioFilmStatus
-          project={project}
+          auth={auth}
+          view={filmView}
           state={state}
           failure={firstFailure}
           showExport={mode === "film"}
@@ -1380,10 +1381,18 @@ function StudioWorkflowShellBody(
                 auth={auth}
                 view={filmView}
                 previewEnabled={flags?.preview}
-                onPatchCut={flags?.revisions === false || flags?.preview === false ? undefined :
-                  patch => wf.patchGraph(hideCopies && patch.expectedNodeIds
+                onPatchCut={flags?.revisions === false ? undefined : patch => {
+                  if (patch.finalDelivery) {
+                    const epoch = auth.snapshot().epoch;
+                    // patchGraph synchronizes only the graph; a pin lives on the project.
+                    return wf.patchGraph(patch).finally(() => {
+                      if (auth.snapshot().epoch === epoch) refresh();
+                    });
+                  }
+                  return wf.patchGraph(hideCopies && patch.expectedNodeIds
                     ? { ...patch, expectedNodeIds: wf.nodes.map(n => n.id) }
-                    : patch)}
+                    : patch);
+                }}
                 onAskDirector={(args) => {
                   if (!args.nodeId) setSelectedNodeIds([]);
                   askDirector(args);
@@ -1896,58 +1905,6 @@ function StudioCompareNodeDialog({
           </StudioIuiContext.Provider>
         </div>
       </section>
-    </div>
-  );
-}
-
-const STAGE_NAME: Record<StudioStatus, string> = {
-  draft: "尚未导出", planning: "导演正在写分镜", running: "制作中", composing: "正在合成",
-  awaiting_user: "等你确认", done: "已有成片", canceled: "已取消", failed: "制作遇到问题", paused: "已暂停",
-};
-
-function StudioFilmStatus({ project, state, failure, showExport, onSettings, onExport, onDiagnose, onAsk }: {
-  project: StudioProject;
-  state: ReturnType<typeof filmState>;
-  failure?: StudioWorkflowNode;
-  showExport: boolean;
-  onSettings: () => void;
-  onExport: () => void;
-  onDiagnose: () => void;
-  onAsk: () => void;
-}) {
-  const estimate = project.settings?.estimateCredits;
-  const composeFailed = project.settings?.awaitingReason === "compose_failed" && project.status === "awaiting_user";
-  const [label, action] = state.plan ? ["看分镜与预估", onSettings] as const
-    : composeFailed ? ["查看合成与重试", onExport] as const
-    : state.failed && state.status === "failed" ? ["请导演排查", onDiagnose] as const
-    : state.needsAction ? ["查看与处理", onSettings] as const
-    : showExport && state.hasFilm ? ["查看与导出", onExport] as const
-    : showExport && state.status !== "canceled" ? ["告诉导演", onAsk] as const
-    : [null, null] as const;
-  return (
-    <div className="flex shrink-0 items-center gap-3 border-b border-border bg-surface px-4 py-2 text-meta max-sm:order-last max-sm:border-t max-sm:border-b-0 max-sm:px-3 max-sm:pb-[max(8px,env(safe-area-inset-bottom,0px))]">
-      <div role="status" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-muted">
-        <strong className={state.needsAction ? "text-warning" : "text-fg"}>
-          {state.plan ? "分镜待确认" : STAGE_NAME[state.status]}
-        </strong>
-        {state.shotCount > 0 && <span>{state.plan ? `${state.shotCount} 镜` : `已完成 ${state.readyCount}/${state.shotCount} 镜`}</span>}
-        {state.plan && typeof estimate === "string" && <span>预估 {formatCredits(estimate)} 积分</span>}
-        {state.failed > 0 && (
-          <details className="min-w-0 max-w-full">
-            <summary className="cursor-pointer truncate text-danger">
-              {workflowResultUncertain(failure?.lastError) ? "结果待核实" : `${state.failed} 项失败`}
-              {failure?.label ? " · " + failure.label : ""}
-            </summary>
-            <p className="mt-1 max-h-20 overflow-auto break-words">{workflowFailureText(failure?.lastError)}</p>
-          </details>
-        )}
-        {state.hasFilm && (state.status !== "done" || state.stale) && <span>旧版可播{state.stale ? " · 有修改未导出" : ""}</span>}
-      </div>
-      {action && <button
-        type="button"
-        onClick={action}
-        className="inline-flex min-h-8 shrink-0 items-center rounded-lg bg-accent px-3 text-meta font-semibold text-accent-fg hover:bg-accent-strong max-sm:min-h-11"
-      >{label}</button>}
     </div>
   );
 }

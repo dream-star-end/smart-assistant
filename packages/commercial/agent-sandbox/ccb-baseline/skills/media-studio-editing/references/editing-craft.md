@@ -12,7 +12,7 @@ AI 生成视频与合成语音在原始首尾普遍存在物理瑕疵。未剪�
 |---|---|---|---|
 | **1. 起幅冻结帧**<br>（Leading Freeze） | 图生视频（`i2v`）前 `3–6` 帧常保持静止首帧才开始加速运动 | `extract-frame --position first` 对比 `0.25s` 处画面位移 | 将该镜头 `clips[i].inSec` 从 `0` 推进至 **`0.12`–`0.25`**，让切入瞬间即处于运动进行态（Cutting on Action） |
 | **2. 尾帧衰减与伪影**<br>（Trailing Decay / Flash） | 生成模型临近指定秒数末尾常出现动作骤停、边缘糊化或末帧黑闪 | `extract-frame --position last --offset-sec 0.02` 与 `0.20` 对比 | 将 `clips[i].outSec` 从原长回退 **`0.10`–`0.25`**（如 `5.0s` 原片取 `outSec: 4.82`） |
-| **3. 尾帧接力重复帧**<br>（Relay Duplicate Seam） | 用上镜 `offsetSec: 0.08` 抽帧喂给下镜 `i2v` 首帧，两镜交界存在高度重合画面 | 查看画布边拓扑是否经 `proc_extract_frame` 接力 | 下镜 `clips[i].inSec` 至少设为 **`0.08`–`0.12`**，且 `clips[i].transition` 强制设为 **`"cut"`**（严禁对同构接力帧加溶叠重影） |
+| **3. 尾帧接力重复帧**<br>（Relay Duplicate Seam） | 用上镜 `offsetSec: 0.08` 抽帧喂给下镜 `i2v` 首帧，两镜交界存在高度重合画面 | 查看画布边拓扑是否经 `proc_extract_frame` 接力 | 优先硬切；确认引擎微裁后的实际帧，仍重复才加裁，别重复扣时 |
 | **4. 口播首尾死寂与拖沓气口**<br>（Dead Air & Long Pauses） | TTS 合成音频首尾自带 `0.15s–0.45s` 空白静音，多段顺排会拉垮叙事密度 | `oc-studio analyze <pid> --node <ttsNodeId> --json` 读取 `leadingSilenceSec`、`trailingSilenceSec` 与 `suggestedTrim` | 依据 `suggestedTrim`（默认保留 `0.08s` 自然垫底）设置 `audioTracks[k].inSec` 与 `outSec`，消除死寂同时保留字头辅音完整性 |
 
 > **有效时长硬边界**：裁剪后每段视频片段的净时长 `outSec - inSec` 必须满足 **`0.5s <= 净时长 <= 60s`**（建议叙事短镜净时长控制在 `2.2s–6.5s`，科普核心演示镜 `4.0s–9.0s`）。
@@ -21,11 +21,11 @@ AI 生成视频与合成语音在原始首尾普遍存在物理瑕疵。未剪�
 
 ## 二、逐段转场决策矩阵：硬切（`cut`）vs 溶叠（`fade` / `dissolve`）
 
-在 `workflowTimeline.clips` 数组中，**`clips[i].transition`（`i >= 1`）定义从 `clips[i-1]` 切入 `clips[i]` 的接缝方式**（首段 `clips[0]` 为成片起幅，不产生前向镜头间转场）。切忌全片无脑一刀切全用 `fade`——过度溶叠会削弱视觉冲击力并造成画面发灰重影。
+手工混排用 `clipMode:"manual"`。在 `workflowTimeline.clips` 数组中，**`clips[i].transition`（`i >= 1`）定义从 `clips[i-1]` 切入 `clips[i]` 的接缝方式**（首段 `clips[0]` 为成片起幅，不产生前向镜头间转场）。切忌全片无脑一刀切全用 `fade`——过度溶叠会削弱视觉冲击力并造成画面发灰重影。
 
 | 镜头衔接关系 | 推荐 `transition` | 推荐 `transitionDurSec` | 剪辑美学与工程依据 |
 |---|---|---|---|
-| **尾帧接力连续动作**（同一主体连贯运动） | `"cut"` | — | 首尾像素空间连续，硬切配 `inSec: 0.08` 可实现肉眼无痕长镜头感；加 `fade` 反而会出现双影鬼影 |
+| **尾帧接力连续动作**（同一主体连贯运动） | `"cut"` | — | 首尾像素空间连续，硬切后查接力微裁；加 `fade` 反而会出现双影鬼影 |
 | **同场景景别递进 / 对话正反打**（全景→特写、A 说→B 听） | `"cut"` | — | 遵循影视轴线与动接动（Match on Action）法则，硬切最干脆利落 |
 | **音乐强拍 / 鼓点快剪蒙太奇**（配合 `peakTimestampsSec`） | `"cut"` | — | 切点必须精确落在瞬态能量峰值前沿，溶叠会吞掉节拍瞬态冲击 |
 | **跨时空 / 跨场景转换**（实验室切向宇宙深空、白天切夜晚） | `"fade"`（或 `"dissolve"`） | `0.30` – `0.45` | 柔和缓冲大幅度色温与构图跳变，向观众传递时间流逝或章节跨越 |
@@ -34,17 +34,17 @@ AI 生成视频与合成语音在原始首尾普遍存在物理瑕疵。未剪�
 
 ### 溶叠时长扣减公式（对齐音轨 `startSec` 必算！）
 
-当相邻镜头采用 `"fade"` / `"dissolve"` 时，FFmpeg `xfade` 会将两段画面交叠 `d = transitionDurSec` 秒（默认 `0.35s`）。因此每个片段在成片时间轴上的真实起点 `clipStartSec[i]` 计算公式为：
+先算有效入点：首镜不微裁；其余镜头若显式设正值 `seamTrimSec` 则统一加该值（最多 0.25s），否则仅已识别的接力加 0.08s；若加后不足 0.5s 则不加。手工混排时，叠化时长 d 取 `transitionDurSec`（默认 0.35s，范围 0.2–1s）与全片最短有效镜长一半的较小值。
 
 ```text
 clipStartSec[0] = 0
 对于 i >= 1:
-  prevDur = clips[i - 1].outSec - clips[i - 1].inSec
-  overlap = (clips[i].transition === "fade" || clips[i].transition === "dissolve") ? transitionDurSec : 0
+  prevDur = clips[i - 1].outSec - effectiveInSec[i - 1]
+  overlap = (clips[i].transition === "fade" || clips[i].transition === "dissolve") ? d : 0
   clipStartSec[i] = clipStartSec[i - 1] + prevDur - overlap
 ```
 
-在手动编排 `audioTracks[].startSec` 做音画对齐或 J/L-cut 时，**必须基于扣减溶叠后的真实 `clipStartSec[i]` 计算**，否则经过 3–4 个溶叠转场后音轨会累积滞后 `1s` 以上！
+成片预期时长 = 最后一镜起点 + 其有效镜长。按此校准绝对时码音轨和字幕；有 `clipId` 及 `clipOffsetSec` 的轨按镜头起点加偏移。硬时长不足优先调镜头留白、微裁或叠化，不截断人声；最终以实测成片为准。
 
 ---
 
@@ -83,8 +83,8 @@ clipStartSec[0] = 0
 1. **口播信息密度与气口标准**：
    - 中文科普/商业旁白黄金语速为 **3.8–4.5 字/秒（CPS）**。
    - 段与段之间严禁 `0.00s` 紧贴拼接（听感窒息机械），也忌超过 `0.80s` 的无意义断档（除非配合画面大转场或章节标题卡留白 `1.0s–1.5s`）。常规句间保留 **`0.18s–0.32s`** 呼吸间隙最自然。
-2. **基于 `peakTimestampsSec` 的确定性音乐卡点**：
-   - 对配乐节点或原曲资产运行 `oc-studio analyze <pid> --node <musicNodeId> --buckets 160 --json`，读取按时间升序排列的局部能量峰值 `peakTimestampsSec`（重拍/鼓点时刻）。
+2. **用 `peakTimestampsSec` 辅助音乐卡点**：
+   - 对配乐节点或原曲资产运行 `oc-studio analyze <pid> --node <musicNodeId> --buckets 160 --json`，读取局部能量峰值 `audio.peakTimestampsSec`。峰值不一定是鼓点；实听核重音，按入点和裁剪换算到成片时间。
    - 人类视听感知对画面滞后于鼓点极度敏感，而对画面略微抢先高度宽容：将镜头硬切点 `clipStartSec[i]` 对齐到目标鼓点峰值 `peakSec` 的 **`-0.04s` 至 `0.00s`**（提前 1 帧或正拍切入），卡点爽感最强。
 
 ---
@@ -101,4 +101,4 @@ clipStartSec[0] = 0
 | **L1 主干人声** (`voice`) | 叙事第一优先级，字字清晰 | `gain: 1.0`（`0 dB` 基准） | 绝不允许任何背景层盖过人声中频（1kHz–4kHz） |
 | **L2 点睛拟音** (`sfx`) | 转场提示音、卡片弹出音、关键动作重音 | `gain: 0.5`–`0.8`（约 `-6` 至 `-2 dB`） | 尽量嵌入人声句间气口或转场接缝处，避免与重音字撞车 |
 | **L3 情绪配乐** (`music`) | 贯穿全片的情绪底色 | 基础 `-8 dB` + **`ducking: true`** | 人声发声期间侧链压缩自动再压低 `12 dB`，句间与片尾平顺回升 |
-| **L4 原片环境音** (`keepVideoAudio`) | 画面空间呼吸感与物理临场感 | `clipAudioGainDb: -18`（口播密集 `-22`~`-18`；纯纪实无口播 `-12`~`-8`） | 先用 `analyze` 核实原片音轨无杂音乱语；若生成视频自带胡言乱语伪人声，必须保持 `keepVideoAudio: false`（或在对应 `clips[i]` 设 `volume: 0`） |
+| **L4 原片环境音** (`keepVideoAudio`) | 画面空间呼吸感与物理临场感 | `clipAudioGainDb: -18`（口播密集 `-22`~`-18`；纯纪实无口播 `-12`~`-8`） | `analyze` 只证实有轨；实听有伪对白或杂音时按用户要求处理，不依赖片段 `volume` 单独静音 |

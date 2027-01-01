@@ -151,15 +151,20 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 - **如实降级**：`skipped`、`unavailable` 或无校对结果时，明确区分“已有 STT 字幕”和“已用 Codex 听校”。仅检查片段须标明范围，未听部分不推断；不得为补校私自切换付费通道。
 - **两条硬红线**：
   1. **严禁把 `qa_inspect.cues`（视觉质检报告）连到 `compose_cut.cues`**（连线规划器会直接抛错拒绝）。
-  2. `proc_stt` 依赖实例开通私有识别引擎（`cap.engine === true` 且非 `audioOnly`）；若 `oc-studio status --json` 显示无私有引擎，切勿强建 `proc_stt` 节点导致整条 DAG 失败，应改设 `compose_cut.config.subtitles: "none"` 并向用户说明。
+  2. `proc_stt` 依赖实例开通私有识别引擎（`cap.engine === true` 且非 `audioOnly`）；不可用时不要强建节点或擅自取消字幕；如有已核实的成片字幕，可用 `timeline.captionTrack`。
 
 ---
 
 ## 四、原创配乐、曲库、音效与环境音指南
 
-### 4.1 Lyria 3.5 / Flow Music 原创配乐 Prompt 公式
+### 4.1 配乐先核可用性，再写旋律与段落
 
-工坊原创配乐包含托管通道 `flow-music` 与 API 通道 `lyria-3.5`（`channel: "api"`），按影片情绪弧线、器乐编制与 BPM 量身定制最高音乐贴合度的背景配乐或主题曲。**高可用结构化提示词公式**：
+- `oc-studio status --json` 不只看工坊是否开通。查 `creative`：`flow-music` 需 `sharedAudio` 和 `subscriptionMusic`；`api` 需 `sharedAudio` 和 `apiMusicReady`（缺此字段才看 `audioReady`）；点名 Sound 核 `sound`。按授权显式填通道，不能靠省略参数碰运气。曲库看实际检索结果，个人曲目也要核权限；有入口不等于有可用曲目。
+- 无可用音乐时明确哪一步受阻；可以保留画面和人声预览，但别把风声、提示音、持续音垫或无配乐版本当成完成的旋律。指定渠道不可用不暗换，回执不明不重交。
+- 先标叙事转折、留白与结尾落点，再写专属原创主题：例如开场让一件主奏提出短句，讲解时减成轻伴奏，揭示答案时以变奏回应，片尾自然收束。无旁白不等于无音乐；需静音则禁加声。不要仿写现成曲调。
+- 先核本次音频文件、实测长度和实听。检验主题可辨、段落递进、转折落点、结尾完整；时长参数不是保证，音轨有能量也不证明有旋律。只换配乐时按 `media-studio-editing` 的 `references/timeline-and-qa.md` §2.4 限定更改范围。
+
+**原创配乐提示词**：
 
 ```text
 [角色与中频避让声明] + [曲风流派 Genre] + [主奏与铺底乐器 Instrumentation] + [情绪弧线与动态 Mood & Dynamics] + [BPM 节拍感] + [混音质感/排除项]
@@ -204,7 +209,7 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 1. **商用原曲版权红线**：若用户点名某首受版权保护的商业流行歌曲但仅提供歌名、未上传音频，**严禁用风格描述生成 AI 配乐后谎称“已匹配该原曲”**。必须明确说明工坊仅使用免版税曲库、AI 原创配乐或用户自有授权音频，并引导用户从曲库挑选相近情绪曲目或自行上传已获授权的音频文件。
 2. **听觉诚实与真数据卡点红线**：
    - 转写与元数据（`durationMs` / `bpm` / `cues`）只证明其对应信息；**未实际听音，严禁声称“已听过音频旋律/台词内容”或编造毫秒级鼓点卡点**。
-   - **合规卡点做法**：① 配乐卡点严格按已知 `bpm` 计算拍长（`单拍秒数 = 60 / bpm`，4/4 拍每小节 `240 / bpm` 秒，例如 `120 BPM` 每小节恰好 `2.0s`，据此将分镜时长设为 `4s`/`6s`/`8s` 整数小节倍）；② 台词卡点严格按 `proc_stt` 返回的真实 `cues[].startSec` / `endSec` 对齐画面切点。
+   - `60 / bpm` 仅估算拍长，不能证明首拍在哪或全曲无变速。实听定位重音，结合配乐入点、裁剪和叠化换算成片时间；台词用真实 `proc_stt` 时间码核准。
 
 ---
 
@@ -254,10 +259,10 @@ oc-studio voice-create --project <pid> --mode clone --name "本人讲师音色" 
 
 # 4. AI 原创配乐（Flow Music / Lyria 3.5 / Sound）与免版税曲库检索绑定
 oc-studio music "Background bed under narration, warm felt piano and soft strings, no busy lead melody" \
-  --project <pid> --bpm 92 --wait --download --json
+  --project <pid> --channel flow-music --bpm 92 --wait --download --json
 
 oc-studio music "Upbeat indie folk pop song, bright acoustic guitar and clear female soprano vocals" \
-  --project <pid> --bpm 112 --vocal --lyrics $'[Verse]\nMorning light across the bay...' --wait --download --json
+  --project <pid> --channel api --bpm 112 --vocal --lyrics $'[Verse]\nMorning light across the bay...' --wait --download --json
 
 oc-studio music-search --provider music-catalog --text "lofi" --bpm-min 75 --bpm-max 105 --vocals false --limit 10 --json
 oc-studio music-use <pid> <trackId> --provider music-catalog --json
@@ -270,15 +275,15 @@ oc-studio ambient rain --project <pid> --seconds 10 --wait --download --json
 oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
 ```
 
-### 5.2 DAG 工作流节点 `config` 与连线权威模板
+### 5.2 CLI 音频节点与连线示例
 
-以下节点配置严格对齐工坊工作流与音频校验规范（可通过 `oc-studio workflow patch <pid> --patch-json '<JSON>'` 或导演 `apply_workflow_patch` 提交）：
+以下为一个已具视频输入的合成分支追加口播、配乐和自动字幕。`<cut_final_uuid>` 必须是本项目目标合成节点；其余新节点各生成一次完整小写 UUID，同名引用替换为同值。先查是否已有音轨，勿叠加旧配乐；已有手工轨时须同步编辑时间轴。
 
 ```json
 {
   "upsertNodes": [
     {
-      "id": "tts_mm_hd",
+      "id": "<tts_mm_hd_uuid>",
       "kind": "gen_tts",
       "label": "主旁白 (MiniMax HD)",
       "position": { "x": 420, "y": 120 },
@@ -291,105 +296,32 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
       }
     },
     {
-      "id": "tts_gemini",
-      "kind": "gen_tts",
-      "label": "角色独白 (Gemini TTS)",
-      "position": { "x": 420, "y": 320 },
-      "config": {
-        "channel": "gemini",
-        "voice": "Aoede",
-        "style": "温柔克制的回忆独白，语速略慢",
-        "text": "那年冬天的风很冷，但灯塔的光一直亮着。"
-      }
-    },
-    {
-      "id": "tts_sound",
-      "kind": "gen_tts",
-      "label": "定长旁白 (OpenAI Sound)",
-      "position": { "x": 420, "y": 520 },
-      "config": {
-        "channel": "sound",
-        "soundVoice": "female",
-        "seconds": 8,
-        "style": "清晰亲切的引导旁白",
-        "text": "仅在用户点名 OpenAI Sound 时启用，注意使用 soundVoice 而非 voiceId。"
-      }
-    },
-    {
-      "id": "bgm_gen",
+      "id": "<bgm_gen_uuid>",
       "kind": "gen_music",
       "label": "原创电影感铺底配乐",
       "position": { "x": 420, "y": 720 },
       "config": {
         "channel": "flow-music",
-        "prompt": "Background score under narration, warm ambient piano and low cello pad, steady calm mood, no lead vocal melody",
+        "prompt": "Original instrumental score: a brief warm piano theme, sparse low cello under narration, piano variation at the reveal, resolved ending. No vocals.",
         "instrumental": true,
         "bpm": 88
       }
     },
     {
-      "id": "bgm_catalog",
-      "kind": "source_music",
-      "label": "曲库免版税配乐",
-      "position": { "x": 420, "y": 900 },
-      "config": {
-        "providerId": "music-catalog",
-        "trackId": "00000000-0000-0000-0000-000000000000",
-        "title": "曲库检索返回的真实曲目名"
-      }
-    },
-    {
-      "id": "sfx_whoosh",
-      "kind": "gen_sfx",
-      "label": "转场呼啸音效",
-      "position": { "x": 420, "y": 1080 },
-      "config": {
-        "mode": "sfx",
-        "prompt": "Soft airy cinematic whoosh transition, clean studio foley",
-        "seconds": 2
-      }
-    },
-    {
-      "id": "amb_rain",
-      "kind": "gen_sfx",
-      "label": "雨夜环境底噪",
-      "position": { "x": 420, "y": 1240 },
-      "config": {
-        "mode": "ambient",
-        "sound": "rain",
-        "seconds": 12
-      }
-    },
-    {
-      "id": "stt_main",
+      "id": "<stt_main_uuid>",
       "kind": "proc_stt",
       "label": "口播字幕识别",
       "position": { "x": 780, "y": 120 },
       "config": {
         "language": "zh"
       }
-    },
-    {
-      "id": "cut_final",
-      "kind": "compose_cut",
-      "label": "多轨自动闪避合成",
-      "position": { "x": 1140, "y": 420 },
-      "config": {
-        "resolution": "1080p",
-        "subtitles": "burn",
-        "ducking": true,
-        "grade": "film",
-        "transition": "auto",
-        "keepVideoAudio": false
-      }
     }
   ],
   "upsertEdges": [
-    { "sourceNodeId": "tts_mm_hd", "sourcePort": "audio", "targetNodeId": "stt_main", "targetPort": "audio" },
-    { "sourceNodeId": "tts_mm_hd", "sourcePort": "audio", "targetNodeId": "cut_final", "targetPort": "audio" },
-    { "sourceNodeId": "bgm_gen", "sourcePort": "audio", "targetNodeId": "cut_final", "targetPort": "audio" },
-    { "sourceNodeId": "amb_rain", "sourcePort": "audio", "targetNodeId": "cut_final", "targetPort": "audio" },
-    { "sourceNodeId": "stt_main", "sourcePort": "cues", "targetNodeId": "cut_final", "targetPort": "cues" }
+    { "sourceNodeId": "<tts_mm_hd_uuid>", "sourcePort": "audio", "targetNodeId": "<stt_main_uuid>", "targetPort": "audio" },
+    { "sourceNodeId": "<tts_mm_hd_uuid>", "sourcePort": "audio", "targetNodeId": "<cut_final_uuid>", "targetPort": "audio" },
+    { "sourceNodeId": "<bgm_gen_uuid>", "sourcePort": "audio", "targetNodeId": "<cut_final_uuid>", "targetPort": "audio" },
+    { "sourceNodeId": "<stt_main_uuid>", "sourcePort": "cues", "targetNodeId": "<cut_final_uuid>", "targetPort": "cues" }
   ]
 }
 ```
@@ -406,4 +338,4 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
 - **分段口播与分镜自动对齐**：多镜短片默认按镜拆多段 `gen_tts`（锁死同一 `channel`、精确音色与 `style`）接 `compose_cut.audio`，对应多路 `proc_stt` 接 `compose_cut.cues`（引擎自动对齐分镜起点、偏移合并字幕并切分短句）；按中文 4.0–4.5 字/秒、英文 2.4–2.7 词/秒双向对齐台词字数与 `durationSec`（留 0.4s 呼吸尾音）。
 - **原创配乐、闪避与原生环境音**：非静音科普/短片默认配齐纯器乐 BGM（Flow Music / `lyria-3.5` `instrumental: true` 中频避让或 `source_music` 免版税曲库）并开启 `compose_cut` `ducking: true`（自动 -12dB 闪避）；需保留视频原生 48kHz 动作/环境声时开 `keepVideoAudio: true`（可调 `clipAudioGainDb`）。
 - **音效分层与环境底噪**：具体动作转场/拟音选 ElevenLabs `gen_sfx`（`mode: "sfx"`，≤400 字，1–15s）；雨/风/海浪/提示音/重击持续环境铺底按需选用本地 `mode: "ambient"`（`rain`/`wind`/`sea`/`chime`/`impact`）。
-- **字幕链路与听觉诚实红线**：字幕唯一走 `音频/视频 → proc_stt → compose_cut.cues`（严禁把 `qa_inspect.cues` 接字幕轨）；无真实音频/转写与 BPM 数据前严禁声称听过原曲、伪造商用版权原曲或编造鼓点卡点。
+- **字幕链路与听觉诚实红线**：自动字幕走 `音频/视频 → proc_stt → compose_cut.cues`（严禁把 `qa_inspect.cues` 接字幕轨）；无真实音频/转写与 BPM 数据前严禁声称听过原曲、伪造商用版权原曲或编造鼓点卡点。

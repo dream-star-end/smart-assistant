@@ -356,7 +356,7 @@ async function handleTemplatesAndWorkflow(c: RouteCtx): Promise<boolean> {
   const [, pid, act] = wf
   if (!act && method === 'GET') sendJson(res, 200, await studio.workflowStore.getGraph(uid, pid!))
   else if (!act && method === 'PATCH')
-    sendJson(res, 200, await studio.workflowStore.patchGraph(uid, pid!, validateWorkflowPatchKeys(bodyRecord(await readJsonBody(req))) as WorkflowGraphPatch))
+    sendJson(res, 200, await studio.workflowStore.patchGraph(uid, pid!, validateWorkflowPatchKeys(bodyRecord(await readJsonBody(req))) as WorkflowGraphPatch, undefined, 'agent'))
   else if (act === 'apply-template' && method === 'POST') {
     const body = bodyRecord(await readJsonBody(req))
     sendJson(res, 200, await studio.workflowStore.applyTemplate(uid, pid!, typeof body.templateId === 'string' ? body.templateId : '', body.replace !== false))

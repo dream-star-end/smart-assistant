@@ -8,7 +8,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useBlobUrl } from '../../hooks/useBlobUrl'
 import { type ClipTrial, branchTimeline, planClipTrial } from '../../lib/studio/clipTrial'
 import {
@@ -21,6 +21,7 @@ import {
 } from '../../lib/studio/filmPreview'
 import { formatTimecode } from '../../lib/studio/format'
 import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
+import type { StudioFinalDelivery } from '../../lib/studio/workflowApi'
 import type {
   WorkflowGraphPatch,
   WorkflowNode,
@@ -29,6 +30,7 @@ import type {
 import type { AuthSession } from '../../lib/types'
 import { Button } from '../ui/Button'
 import { StudioClipTrial } from './StudioClipTrial'
+import { useFinalDelivery } from './StudioFinalDelivery'
 
 export interface StudioFilmPreviewProps {
   auth: AuthSession
@@ -38,7 +40,9 @@ export interface StudioFilmPreviewProps {
   preferredComposeId?: string
   onComposeChange?: (id: string) => void
   previewEnabled?: boolean
-  onPatchCut?: (patch: WorkflowGraphPatch) => Promise<{ timeline: WorkflowTimeline }>
+  onPatchCut?: (
+    patch: WorkflowGraphPatch,
+  ) => Promise<{ timeline: WorkflowTimeline; finalDelivery?: StudioFinalDelivery }>
 }
 
 const tap = 'min-h-11 @[640px]/preview:min-h-8 px-2'
@@ -50,6 +54,7 @@ export function StudioFilmPreview(props: StudioFilmPreviewProps) {
   const [choice, setChoice] = useState<string>()
   const { cuts, cut, film } = previewBranch(view, preferredComposeId ?? choice)
   const cutId = cut?.id
+  const delivery = useFinalDelivery(auth, view, cut, film, props.onPatchCut)
   useEffect(() => {
     if (cutId && cutId !== preferredComposeId && cutId !== choice) onComposeChange?.(cutId)
   }, [cutId, preferredComposeId, choice, onComposeChange])
@@ -83,12 +88,14 @@ export function StudioFilmPreview(props: StudioFilmPreviewProps) {
             </select>
           </label>
         )}
+        {delivery.links}
         {(cut || cuts.length <= 1) && (
           <FilmPlayer
             key={`${auth.snapshot().epoch}:${view.project.id}:${cut?.id ?? ''}:${props.previewEnabled !== false}`}
             {...props}
             cut={cut}
             film={film}
+            deliveryAction={delivery.action}
           />
         )}
       </div>
@@ -101,6 +108,7 @@ function FilmPlayer({
   view,
   cut,
   film,
+  deliveryAction,
   onAskDirector,
   onPatchCut,
   previewEnabled = true,
@@ -108,6 +116,7 @@ function FilmPlayer({
 }: StudioFilmPreviewProps & {
   cut?: WorkflowNode
   film?: StudioTake
+  deliveryAction?: ReactNode
 }) {
   const board = useMemo(
     () => (previewEnabled ? filmBoard(view, cut) : { duration: 0, frames: [], voices: [] }),
@@ -350,6 +359,7 @@ function FilmPlayer({
               分镜预演
             </Button>
           )}
+          {showing && !saving && !proposal && deliveryAction}
           {onOpenTimeline && cut && (
             <Button
               size="sm"

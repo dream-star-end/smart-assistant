@@ -287,6 +287,7 @@ export interface TimelineAudioTrack {
 }
 
 export interface WorkflowTimeline {
+  captionTrack?: import('./captionTrack.js').CaptionTrack
   revisionId?: string
   /** Absent on legacy projects; manual empty tracks are intentional deletions. */
   audioMode?: 'auto' | 'manual'
@@ -299,7 +300,7 @@ export interface WorkflowTimeline {
   audioTracks: TimelineAudioTrack[]
   subtitles: 'burn' | 'srt' | 'none'
   resolution: '1080p' | '720p' | 'vertical'
-  editedBy?: 'user' | 'editor_agent'
+  editedBy?: 'user' | 'agent' | 'editor_agent'
   editSummary?: string
   editedAt?: string
 }
@@ -308,10 +309,12 @@ export function isUserLockedTimeline(
   timeline: Partial<WorkflowTimeline> | null | undefined,
   composeNodeId?: string,
 ): boolean {
-  if (!timeline || timeline.editedBy !== 'user') return false
+  if (!timeline) return false
   if (composeNodeId && timeline.composeNodeId && timeline.composeNodeId !== composeNodeId) {
     return false
   }
+  if (timeline.captionTrack) return true
+  if (timeline.editedBy !== 'user' && timeline.editedBy !== 'agent') return false
   return timeline.clipMode === 'manual' || timeline.audioMode === 'manual' ||
     (timeline.clips?.length ?? 0) > 0 || (timeline.audioTracks?.length ?? 0) > 0
 }

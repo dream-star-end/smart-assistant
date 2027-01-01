@@ -1,6 +1,6 @@
 # HyperFrames 可编程动态包装指南（`oc-studio motion` · Apache 2.0）
 
-针对片头/章节大标题、科普重点术语批注、高光金句字幕卡与多指标对比数据卡，生成式 AI 视频模型容易出现小字笔画粘连、数字跳变或排版歪斜。此时应采用**确定性可编程动态包装（Programmatic Motion Graphics）**渲染出帧级精准、字字锐利的 1080p/竖屏 MP4 片段，再经 `oc-studio upload` 无缝编入媒体工坊时间轴。
+**优先按内容自由定制**，不要把多镜叙事做成一排内置卡片。先锁本版经核实的文字、单位和配音时码；用统一视点、尺度、主体和方向串联动作。上一镜的终态应成为下一镜的起点，转场让观众看懂变化。对照结果宜同屏保留足够阅读时间。
 
 ---
 
@@ -11,9 +11,9 @@
    - **绝对禁止安装、引入、脚手架生成或推荐 AGPL-3.0 传染性许可组件及 Remotion（`remotion` / `@remotion/*`）**。即便用户口头提到“用代码做动画卡片”，也一律路由至 Apache 2.0 的 `oc-studio motion`（`HyperFrames`）完成。
 2. **中文字体与离线自包含确定性**：
    - 容器渲染严禁外链不可靠的境外 WebFont CDN（防止无外网或超时退化为方框豆腐块 `□□□`）。
-   - 统一使用 `oc-studio motion scaffold` 内置的 CJK 安全字体栈：`Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif`，确保中英文、数字与标点在无头浏览器中 100% 确定性锐利呈现。
+   - 优先用本地 CJK 字体栈：`Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif`。实看数字、小数点、单位和标点，字体栈不保证实际安装。
 3. **XSS 转义与路径安全**：
-   - 动态文案写入包装模板时优先通过 `oc-studio motion scaffold` 自动完成严格 HTML/JS 转义，严禁将未转义外部文本直接拼接为可执行代码，输出目录严禁包含 `..` 路径穿越。
+   - 外部文案按文本处理，写入 HTML/JS 前正确转义，严禁将未转义外部文本直接拼接为可执行代码，输出目录严禁包含 `..` 路径穿越。
 
 ---
 
@@ -30,24 +30,14 @@ oc-studio motion preflight --json
 - 检查项：`node` 运行时、无头浏览器（`google-chrome` / `chromium`）、`ffmpeg` 编码器、以及 `hyperframes`（本地或 `npx`）可用性。
 - 若返回 `ready: false`（或在 `render` 时报 `STUDIO_MOTION_DEPS_MISSING`），读取返回的 `missing` 与 `guidance` 字段如实说明，切勿强行盲装非白名单软件或切换 AGPL 工具。
 
-### Step 2：4 大高审美模板脚手架生成（`scaffold`）
+### Step 2：定制工程（`scaffold` 可选）
+
+单独建只含本次素材的自包含目录，入口 `index.html`。按时间轴驱动可定位到任意秒的动效；声明尺寸、时长、帧率，核局部动画不超过镜长。避免依赖外链、墙钟或随机序列；排队工程不用符号链接，输出放工程外。已有自定义工程不跑 `scaffold` 覆写入口。
 
 `oc-studio motion scaffold` 会在目标目录一键生成符合 HyperFrames 规范的 `index.html`（含 `data-composition-id`、`data-width`、`data-height`、`data-duration`、`data-fps` 声明与确定性时间轴动画）与 `hyperframes.json` 清单：
 
 ```bash
-# 示例 1：电影感章节大标题卡（16:9 横屏，3.5 秒）
-oc-studio motion scaffold \
-  --template title_card \
-  --title "第一章 · 事件视界之外" \
-  --subtitle "引力透镜如何扭曲黑洞背后的星光" \
-  --accent "ASTROPHYSICS · 01" \
-  --duration 3.5 \
-  --width 1920 --height 1080 --fps 30 \
-  --theme cinema \
-  --out-dir ./motion-ch1 \
-  --json
-
-# 示例 2：多维核心指标数据卡（支持多组 --metric k=v）
+# 可选示例：多维核心指标数据卡（支持多组 --metric k=v）
 oc-studio motion scaffold \
   --template data_card \
   --title "M87* 黑洞观测关键参数" \
@@ -80,38 +70,26 @@ oc-studio motion scaffold \
 
 ### Step 3：静态契约检查与关键帧快照验证（`lint` & `check`）
 
-正式渲染成片前，直接在包装工程目录执行 `oc-studio motion check`（自动挂载容器内 Playwright `chrome-headless-shell`，一次性完成静态 lint、运行时校验、WCAG 对比度与 Craft 构图检查），亦可直接调 `hyperframes lint` / `hyperframes check --snapshots` 细分排查：
+从工程父目录执行 `oc-studio motion check ./motion-data --snapshots --json`；已有本地工具时也可在工程目录用 `hyperframes lint`、`hyperframes check --snapshots` 定位问题。校验输出不是审片。用 `oc-studio motion render ./motion-data --quality draft --json` 实看草稿，核起止帧、字形、关键变化和转场；`looks` 可用于中间检查。预览只给实际生成的文件并标注草稿。
+
+### Step 4：渲染与恢复
+
+短任务可同步 `oc-studio motion render ./motion-data --quality delivery --project <pid> --json`；长任务用本地队列，不叠加 `--wait`：
 
 ```bash
-oc-studio motion check ./motion-data --snapshots --json
-# 或在工程目录内直接调用底层 CLI：
-cd ./motion-data && hyperframes lint && hyperframes check --snapshots
+oc-studio motion render ./motion-data --queue --quality delivery --project <pid> --json
+oc-studio motion status <jobId> --json
+# 仅 interrupted、canResume=true 且原工程未变时：
+oc-studio motion resume <jobId> --json
 ```
 
-### Step 4：分级质量渲染并自动上传入库（`render`）
-
-`oc-studio motion render` 以纯参数数组安全调用 `hyperframes render`（无 shell 注入风险），传入 `--project <pid>` 时会在渲染完成后**自动校验 magic-byte 并上传至当前媒体工坊项目资产库**，直接返回 `assetId` 与 64 位 `blobSha`：
-
-```bash
-# 快速排版草稿预览（--quality draft）
-oc-studio motion render ./motion-data --quality draft --out /home/agent/.openclaude/generated/data-draft.mp4 --json
-
-# 正式交付级渲染并直传项目（--quality delivery --project <pid>）
-oc-studio motion render ./motion-data \
-  --quality delivery \
-  --out /home/agent/.openclaude/generated/data-card.mp4 \
-  --project <pid> \
-  --json
-```
-
-- `--quality` 三档选型：
-  - `draft`：极速验证进出场节奏与文字换行；
-  - `looks`：中等采样核对色彩对比度、阴影层次与与正片 `grade` 的融合度；
-  - `delivery`：最终合成入轨必选，全帧率高码率纯净输出。
+- 保留真实 `jobId`。同目录、工程内容、参数和 `--take`（默认 1）复用回执（`reused:true`）；仅用户明确要另做一版才用 `--queue --take 2`。通常省略 `--out`；排队指定时须是 `generated/` 直属、后缀匹配且未占用的新文件。
+- `elapsedSec` 含排队时间；`queued`、`running`、`uploading` 不代表完成。`succeeded` 后核 `outputAvailable:true` 和 `outputPath`；带 `--project` 时核 `projectId`、`assetId`、`blobSha`，不要再上传。动效完成不等于入轨或全片合成完成。
+- `failed` 查 `code`，`interrupted` 先查 `canResume`。上传失败或中断可能已有本地成品甚至已入库；核文件及项目素材，不能据超时盲目换 take、重渲或重传。
 
 ### Step 5：单独上传外部/既有包装视频（`oc-studio upload`）
 
-若包装 MP4/WebM 已提前渲染落盘，可随时用 `oc-studio upload`（支持 `.mp4` / `.webm` / `.png` / `.jpg` / `.webp` / `.mp3` / `.wav`，单文件 ≤ 25MB）独立上传：
+仅确认本地成品尚未入库时用 `oc-studio upload`（取 `asset.id` 与 `asset.blobSha`；支持 `.mp4` / `.webm` / `.png` / `.jpg` / `.webp` / `.mp3` / `.wav`，单文件 ≤ 25MB）独立上传：
 
 ```bash
 oc-studio upload <pid> /home/agent/.openclaude/generated/data-card.mp4 --json
@@ -119,7 +97,7 @@ oc-studio upload <pid> /home/agent/.openclaude/generated/data-card.mp4 --json
 
 ### Step 6：编入画布或 `workflowTimeline` 合成验收
 
-拿到包装视频的 `assetId` 与 `blobSha` 后，有两种标准入轨方式：
+先读 `timeline get` 及分支，按实测时长和剪辑点插入；保留完整原视频轨、音轨、字幕和版本。仅靠连线不能覆盖手工轨。
 
 1. **直接排入结构化 `workflowTimeline`（最快、零画布拓扑改动）**：
    在 `timeline.json` 的 `clips[]` 目标顺位插入一段引用该 `blobSha` 的 `TimelineClip`：
@@ -134,9 +112,9 @@ oc-studio upload <pid> /home/agent/.openclaude/generated/data-card.mp4 --json
      "transition": "fade"
    }
    ```
-   随后运行 `oc-studio timeline set <pid> --timeline-file timeline.json --json` + `oc-studio workflow run <pid> --mode single --node <composeNodeId> --wait --download --json`。
+   版本保护保存与单跑合成见 `timeline-and-qa.md` §3，注意重算后续绝对时码。
 2. **作为画布资产节点连入 `compose_cut`（适合需在画布可视化留档的场景）**：
-   通过 `oc-studio workflow patch` 新增 `source_asset`（`config: { assetId: "<assetId>", mediaKind: "video", name: "M87 数据卡" }`）连向 `compose_cut.video`，并更新 `compose_cut.config.videoOrder`。
+   通过 `workflow patch` 新增 `source_asset`（`config: { assetId: "<项目素材UUID>", mediaKind: "video", name: "M87 数据卡" }`）。分配一个小写节点 UUID，复用于 `id`、边的 `sourceNodeId` 和 `videoOrder`；`targetNodeId` 是现有合成 UUID，两端端口均为 `video`。回读核素材与顺序，不用 `replace`。
 
 ---
 

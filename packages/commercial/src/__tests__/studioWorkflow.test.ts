@@ -304,6 +304,20 @@ function createMemoryWorkflowDb(initial?: {
       project.settings = { ...project.settings, workflowMaterialized: true }
       return { rows: [], rowCount: 1 }
     }
+    if (sql.startsWith('SELECT t.version, t.blob_sha,') && sql.includes('studio_blob_refs')) {
+      const [pid, take, cut, revision, uid] = params
+      const t = takes.get(String(take))
+      if (t?.blob_sha && blobs.has(t.blob_sha) && t.project_id === pid && project.user_id === uid &&
+        t.owner_id === cut && t.owner_kind === 'final' && t.status === 'succeeded' &&
+        t.meta.revisionId === revision && !t.meta.detached) {
+        return { rows: [{ version: t.version, blob_sha: t.blob_sha, srt_sha: t.meta.srtSha }], rowCount: 1 }
+      }
+      return { rows: [], rowCount: 0 }
+    }
+    if (sql.startsWith('UPDATE studio_projects SET settings =') && sql.includes("'finalDelivery'")) {
+      project.settings = { ...project.settings, finalDelivery: JSON.parse(String(params[1])) }
+      return { rows: [], rowCount: 1 }
+    }
     if (sql.startsWith('UPDATE studio_projects SET settings =')) {
       project.settings = {
         ...project.settings,
@@ -5272,6 +5286,109 @@ describe('Studio film editing and execution boundaries', () => {
     await store.patchGraph(USER_ID, PROJECT_ID, { deleteNodeIds: edited.nodes.map(n=>n.id) })
     assert.equal((await store.getGraph(USER_ID, PROJECT_ID)).nodes.length, 0)
   })
+  it('resolves new node names within one patch only, including edges, order and timeline', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const link = { sourceNodeId: 'shot', targetNodeId: 'cut', sourcePort: 'video', targetPort: 'video' }
+    const created = await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [
+        { id: 'shot', kind: 'gen_video', label: 'shot' },
+        { id: 'cut', kind: 'compose_cut', config: { videoOrder: ['shot'] } },
+      ],
+      upsertEdges: [link],
+      timeline: {
+        composeNodeId: 'cut', subtitles: 'srt', resolution: '1080p', audioTracks: [],
+        clips: [{ id: 'shot-1', nodeId: 'shot', label: 'shot', durationSec: 3, inSec: 0, outSec: 3 }],
+      },
+    })
+    const shot = created.nodes.find(n => n.kind === 'gen_video')!
+    const cut = created.nodes.find(n => n.kind === 'compose_cut')!
+    assert.match(shot.id, /^[a-f0-9-]{36}$/)
+    assert.equal(shot.label, 'shot')
+    assert.deepEqual(cut.config.videoOrder, [shot.id])
+    assert.equal(created.timeline.clips[0]?.nodeId, shot.id)
+    assert.equal(created.timeline.composeNodeId, cut.id)
+    assert.equal(created.edges[0]?.targetNodeId, cut.id)
+    assert.equal(link.sourceNodeId, 'shot')
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, { upsertEdges: [link] }), /不存在的节点「shot」/)
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [{ id: 'dupe', kind: 'gen_video' }, { id: 'dupe', kind: 'gen_image' }],
+    }), /短标识重复/)
+    assert.equal(db.tasks.size, 0)
+  })
+
+  it('saves a hand timed caption layer as a new revision with route provenance and restores it', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const captionTrack = { cues: [{ startSec: 0, endSec: 1.34, text: '刚好横跨一滴水' }], style: { outline: 0 } }
+    const first = await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [{ id: CMP_ID, kind: 'compose_cut' }],
+      timeline: { composeNodeId: CMP_ID, clips: [], audioTracks: [], captionTrack,
+        editedBy: 'user', subtitles: 'burn', resolution: '1080p' },
+    }, undefined, 'agent')
+    assert.equal(first.timeline.editedBy, 'agent')
+    assert.deepEqual(first.timeline.captionTrack, captionTrack)
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, {
+      timeline: { ...first.timeline, revisionId: undefined, captionTrack: undefined },
+    }), { code: 'STUDIO_REVISION_CHANGED' })
+    const second = await store.patchGraph(USER_ID, PROJECT_ID, {
+      timeline: { ...first.timeline, captionTrack: undefined },
+    }, undefined, 'user')
+    assert.notEqual(second.timeline.revisionId, first.timeline.revisionId)
+    assert.equal(second.timeline.editedBy, 'user')
+    assert.equal(second.timeline.captionTrack, undefined)
+    const restored = await store.patchGraph(USER_ID, PROJECT_ID, {
+      restoreRevisionId: first.timeline.revisionId, expectedRevisionId: second.timeline.revisionId,
+    }, undefined, 'agent')
+    assert.deepEqual(restored.timeline.captionTrack, captionTrack)
+    assert.equal(restored.timeline.editedBy, 'agent')
+  })
+
+  it('pins a verified final take independently of future edits, not a stale, detached or unrelated file', async () => {
+    const cut = makeNodeRow(CMP_ID, 'compose_cut', '成片', {}, 'succeeded')
+    const takeId = VID1_ID
+    const sha = 'b'.repeat(64)
+    const revisionId = P1_ID
+    cut.active_take_id = takeId
+    cut.output_data = { takeId, blobSha: sha, revisionId }
+    const db = createMemoryWorkflowDb({ nodes: [cut] })
+    db.project.settings.workflowTimeline = {
+      composeNodeId: CMP_ID, revisionId, clips: [], audioTracks: [], clipMode: 'manual',
+      subtitles: 'burn', resolution: '1080p', editedBy: 'user',
+    }
+    const store = new StudioWorkflowStore(db.pool)
+    const finalDelivery = { takeId, revisionId, composeNodeId: CMP_ID, previousTakeId: null }
+    const pin = () => store.patchGraph(USER_ID, PROJECT_ID, { finalDelivery })
+    const conflict = { code: 'STUDIO_REVISION_CHANGED' }
+    await assert.rejects(pin(), conflict)
+    const take: MemTakeRow = {
+      id: takeId, owner_id: CMP_ID, owner_kind: 'final', project_id: PROJECT_ID, version: 2,
+      provider: 'compose', model: 'ffmpeg', op: 'compose', status: 'succeeded', blob_sha: sha,
+      cost_credits: '0', provider_ref: null, qa: null, meta: { revisionId }, error_code: null, created_at: new Date(),
+    }
+    db.takes.set(takeId, take)
+    await assert.rejects(pin(), conflict)
+    db.blobs.set(sha, { sha, mime: 'video/mp4', bytes: Buffer.from('film') })
+    take.meta.detached = true
+    await assert.rejects(pin(), conflict)
+    take.meta.detached = false
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, {
+      finalDelivery: { ...finalDelivery, previousTakeId: IMGA_ID },
+    }), conflict)
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, { finalDelivery, deleteNodeIds: [CMP_ID] }),
+      { code: 'INVALID_PATCH' })
+    assert.equal(db.project.settings.finalDelivery, undefined)
+    const saved = await pin()
+    assert.deepEqual(saved.finalDelivery, { takeId, composeNodeId: CMP_ID, revisionId, version: 2, blobSha: sha })
+    const count = db.events.length
+    assert.deepEqual((await pin()).finalDelivery, saved.finalDelivery)
+    assert.equal(db.events.length, count)
+    db.nodes.get(CMP_ID)!.stale = true
+    await assert.rejects(pin(), conflict)
+    assert.deepEqual(db.project.settings.finalDelivery, saved.finalDelivery)
+    assert.equal(db.tasks.size, 0)
+  })
+
   it('T11 restores a saved explicit empty timeline as a new revision and refuses stale writes',async()=>{
     const db=createMemoryWorkflowDb()
     const store=new StudioWorkflowStore(db.pool)

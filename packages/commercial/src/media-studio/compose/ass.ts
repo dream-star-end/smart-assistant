@@ -6,14 +6,21 @@
  * characters are neutralised so a line cannot restyle or reposition itself.
  */
 
+import { STUDIO_CAPTION_LIMITS } from '@openclaude/protocol/mediaGeneration'
+
 export interface SubtitleCue {
   startSec: number
   endSec: number
   text: string
 }
 
-const MAX_CUES = 400
-const MAX_CUE_CHARS = 200
+export interface SubtitleStyle {
+  sizePct?: number
+  position?: 'top' | 'bottom'
+  outline?: number
+}
+
+const { cues: MAX_CUES, chars: MAX_CUE_CHARS } = STUDIO_CAPTION_LIMITS
 
 export class SubtitleError extends Error {
   readonly code = 'COMPOSE_INVALID'
@@ -64,7 +71,7 @@ function validate(cues: SubtitleCue[]): SubtitleCue[] {
       !Number.isFinite(c.endSec) ||
       c.startSec < 0 ||
       c.endSec <= c.startSec ||
-      c.endSec > 600
+      c.endSec > STUDIO_CAPTION_LIMITS.endSec
     ) {
       throw new SubtitleError(`cue ${i} has an invalid time range`)
     }
@@ -73,20 +80,33 @@ function validate(cues: SubtitleCue[]): SubtitleCue[] {
   })
 }
 
-/** Fixed house style: white text, crisp dark outline, soft shadow, bottom centre, Noto Sans CJK SC. */
+/** Default house style: white text, crisp dark outline, soft shadow, bottom centre, Noto Sans CJK SC. */
 export function toAss(
   cues: SubtitleCue[],
   width: number,
   height: number,
   polish?: { title?: string; duration: number; startSec?: number },
+  style?: SubtitleStyle,
 ): string {
   const list = validate(cues)
-  const fontSize = Math.round(
-    polish ? Math.min(height * 0.067, width * 0.062) : Math.min(height * 0.045, width * 0.046),
-  )
+  const fontSize =
+    style?.sizePct !== undefined && Number.isFinite(style.sizePct)
+      ? Math.round((height * Math.max(3, Math.min(8, style.sizePct))) / 100)
+      : Math.round(
+          polish
+            ? Math.min(height * 0.067, width * 0.062)
+            : Math.min(height * 0.045, width * 0.046),
+        )
   const marginV = Math.round(height * (polish ? 0.095 : 0.075))
   const outlineColour = polish ? '&H64000000' : '&H14000000'
-  const styleMetrics = polish ? '-1,0,0,0,100,100,1,0,1,3,2' : '-1,0,0,0,100,100,0,0,1,3,1'
+  const outline =
+    typeof style?.outline === 'number' && Number.isFinite(style.outline)
+      ? Math.max(0, Math.min(6, style.outline))
+      : 3
+  const alignment = style?.position === 'top' ? 8 : 2
+  const styleMetrics = polish
+    ? `-1,0,0,0,100,100,1,0,1,${outline},2`
+    : `-1,0,0,0,100,100,0,0,1,${outline},1`
   const head = [
     '[Script Info]',
     'ScriptType: v4.00+',
@@ -97,7 +117,7 @@ export function toAss(
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Default,Noto Sans CJK SC,${fontSize},&H00FFFFFF,&H00FFFFFF,${outlineColour},&H80000000,${styleMetrics},2,60,60,${marginV},1`,
+    `Style: Default,Noto Sans CJK SC,${fontSize},&H00FFFFFF,&H00FFFFFF,${outlineColour},&H80000000,${styleMetrics},${alignment},60,60,${marginV},1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',

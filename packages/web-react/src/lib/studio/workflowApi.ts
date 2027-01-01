@@ -29,12 +29,22 @@ export type WorkflowRunRequest = {
   expectedRevisionId?: string | null;
 } & ({ operationId?: string; receiptOnly?: false } | { operationId: string; receiptOnly: true });
 
+export interface StudioFinalDelivery {
+  composeNodeId: string;
+  takeId: string;
+  revisionId: string;
+  blobSha: string;
+  srtSha?: string;
+  version: number;
+}
+
 export const studioWorkflowApi = {
   getWorkflow: (auth: AuthSession, projectId: string, signal?: AbortSignal) =>
     wfCall<WorkflowGraphView>(auth, `/projects/${encodeURIComponent(projectId)}/workflow`, { signal }),
 
   patchWorkflow: (auth: AuthSession, projectId: string, patch: WorkflowGraphPatch) =>
     wfCall<{
+      finalDelivery?: StudioFinalDelivery;
       nodes: WorkflowNode[];
       edges: WorkflowEdge[];
       timeline: WorkflowTimeline;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { toAss, toSrt } from '../compose/ass.js'
 import { phrases } from '../compose/finish.js'
+import { repairTranscriptBoundaries } from '../compose/subtitleSegments.js'
 import { parseTranscript } from '../orchestrator/creativeContract.js'
 
 describe('OCV5-1604 subtitle full-chain fixes', () => {
@@ -93,6 +94,87 @@ describe('OCV5-1604 subtitle full-chain fixes', () => {
       'The northern lights dance quietly across the arctic horizon every winter night',
     )
     for (const c of eng) assert.ok(c.text.length <= 20)
+  })
+
+  test('STT repairs a cut inside a word at the nearest pause without retiming either cue', () => {
+    const raw = [
+      '[00:00] 假设这颗硅藻直径100微米，',
+      '[00:02] 30颗排成一行，刚好横',
+      '[00:04.366] 跨一滴直径3毫米的水。',
+    ].join('\n')
+    const cues = parseTranscript(raw, 6.732)
+    assert.deepEqual(cues, [
+      { startSec: 0, endSec: 2, text: '假设这颗硅藻直径100微米，' },
+      { startSec: 2, endSec: 4.366, text: '30颗排成一行，' },
+      { startSec: 4.366, endSec: 6.732, text: '刚好横跨一滴直径3毫米的水。' },
+    ])
+    const portrait = cues.flatMap((c) => phrases(c, 10))
+    assert.equal(portrait.map((c) => c.text).join(''), cues.map((c) => c.text).join(''))
+    for (const word of ['硅藻', '直径100微米', '30颗', '横跨', '直径3毫米']) {
+      assert.ok(
+        portrait.some((c) => c.text.includes(word)),
+        word,
+      )
+    }
+    assert.ok(portrait.every((c) => c.endSec - c.startSec >= 0.65))
+    assert.equal(portrait[0]?.startSec, 0)
+    assert.equal(portrait.at(-1)?.endSec, 6.732)
+    for (let i = 1; i < portrait.length; i++) {
+      assert.equal(portrait[i]?.startSec, portrait[i - 1]?.endSec)
+    }
+  })
+
+  test('STT repair respects real gaps, natural word boundaries and separate English words', () => {
+    const gap = [
+      { startSec: 0, endSec: 2, text: '30颗排成一行，刚好横' },
+      { startSec: 2.2, endSec: 5, text: '跨一滴直径3毫米的水。' },
+    ]
+    assert.deepEqual(repairTranscriptBoundaries(gap), gap)
+    for (const [first, second] of [
+      ['30颗排成一行，刚好', '横跨一滴直径3毫米的水。'],
+      ['Heading to', 'the river'],
+      ['风', '雨'],
+    ]) {
+      const track = [
+        { startSec: 0, endSec: 2, text: first },
+        { startSec: 2, endSec: 5, text: second },
+      ]
+      assert.deepEqual(repairTranscriptBoundaries(track), track)
+    }
+    for (const [left, right, quantity] of [
+      ['水珠的直径为3.', '5毫米左右。', '3.5毫米'],
+      ['直径约为100', '微米的硅藻。', '100微米'],
+      ['直径约为3.5', 'mm的水珠。', '3.5mm'],
+    ]) {
+      const parts = parseTranscript(`[00:00] ${left}\n[00:02] ${right}`, 5)
+      assert.ok(
+        parts.some((c) => c.text.includes(quantity)),
+        quantity,
+      )
+      assert.equal(parts.map((c) => c.text).join(''), left + right)
+      assert.equal(parts[0]?.endSec, 2)
+      assert.equal(parts[1]?.startSec, 2)
+    }
+  })
+
+  test('short captions keep values, units, model names and closing marks together', () => {
+    for (const [text, word] of [
+      ['每滴水的直径3.5毫米左右。', '3.5毫米'],
+      ['里程为1,203.5公里左右。', '1,203.5公里'],
+      ['实验一共耗时 1.5 秒左右。', '1.5 秒'],
+      ['总量约为12.5%左右。', '12.5%'],
+      ['升级 omni-1.2-flash 之后速度大幅提升。', 'omni-1.2-flash'],
+      ['“这颗硅藻的直径非常微小！”', '！”'],
+    ]) {
+      const parts = phrases({ startSec: 2, endSec: 10, text }, 10)
+      assert.ok(parts.length > 1)
+      assert.ok(
+        parts.some((c) => c.text.includes(word)),
+        word,
+      )
+      assert.equal(parts.map((c) => c.text).join(''), text)
+      assert.ok(parts.every((c) => !/^[，。！”]/u.test(c.text)))
+    }
   })
 
   test('parseTranscript enforces <= 240 cues and <= 200 chars on dense long transcripts', () => {

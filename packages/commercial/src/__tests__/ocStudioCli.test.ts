@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -807,6 +807,122 @@ exit 9
     assert.equal(renderJson.ok, true)
     assert.equal(renderJson.projectId, PROJECT_ID)
     assert.equal(renderJson.blobSha, REAL_MP4_SHA)
+  })
+
+  test('OCV5-1764: detached motion queue serializes takes, deduplicates uploads and resumes only interrupted local work', async () => {
+    const home = await mkdtemp(join(tmpDir, 'queue-'))
+    const source = join(home, 'project')
+    const dest = join(home, 'generated')
+    await mkdir(source)
+    await writeFile(join(source, 'index.html'), 'first')
+    const env = {
+      HOME: home,
+      PATH: `${home}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      OC_STUDIO_OUT_DIR: dest,
+      OPENCLAUDE_V3_MASTER_BASE_URL: baseUrl,
+      OPENCLAUDE_V3_CONTAINER_TOKEN: 'test-token',
+      HYPERFRAMES_BROWSER_PATH: join(home, 'node'),
+      HYPERFRAMES_FFMPEG_PATH: join(home, 'ffmpeg'),
+      HYPERFRAMES_FFPROBE_PATH: join(home, 'ffprobe'),
+    }
+    for (const name of ['ffmpeg', 'ffprobe', 'node']) {
+      await writeFile(join(home, name), '#!/bin/sh\necho "$(basename "$0") version 7"\n', { mode: 0o755 })
+    }
+    // The first renderer cannot finish until both submitting CLI processes have exited.
+    const renderer = [
+      '#!/usr/bin/env python3',
+      'import os, signal, sys, time',
+      'from pathlib import Path',
+      'home = Path.home()',
+      'if "OPENCLAUDE_V3_CONTAINER_TOKEN" in os.environ: sys.exit(3)',
+      'if (home / "crash").exists():',
+      '    os.kill(os.getppid(), signal.SIGKILL)',
+      '    sys.exit(1)',
+      'for _ in range(200):',
+      '    if (home / "go").exists(): break',
+      '    time.sleep(0.05)',
+      'else: sys.exit(2)',
+      'target = Path(sys.argv[sys.argv.index("--output") + 1])',
+      `target.write_bytes(bytes.fromhex("${REAL_MP4_BYTES.toString('hex')}"))`,
+    ]
+    await writeFile(join(home, 'hyperframes'), renderer.join('\n'), { mode: 0o755 })
+    async function motion(...args: string[]) {
+      const r = await runCli(['motion', ...args, '--json'], env)
+      assert.equal(r.code, 0, r.stderr)
+      assert.ok(!r.stdout.includes('test-token'))
+      return JSON.parse(r.stdout)
+    }
+    async function waitFor(id: string, expected: string) {
+      for (let i = 0; i < 30; ++i) {
+        const job = await motion('status', id)
+        if (job.status === expected) return job
+        assert.ok(['queued', 'running', 'uploading'].includes(job.status), JSON.stringify(job))
+        await new Promise((resolveWait) => setTimeout(resolveWait, 50))
+      }
+      assert.fail(`render queue did not reach ${expected}`)
+    }
+    const submit = ['render', source, '--queue', '--project', PROJECT_ID]
+    recorded.length = 0
+    const [a, b] = await Promise.all([motion(...submit), motion(...submit)])
+    assert.equal(a.jobId, b.jobId)
+    assert.notEqual(a.reused, b.reused)
+    const running = await waitFor(a.jobId, 'running')
+    assert.equal(running.canResume, false)
+    const next = await motion(...submit, '--take', '2')
+    assert.notEqual(a.jobId, next.jobId)
+    assert.equal((await motion('status', next.jobId)).status, 'queued')
+    await writeFile(join(home, 'go'), '')
+    const first = await waitFor(a.jobId, 'succeeded')
+    const second = await waitFor(next.jobId, 'succeeded')
+    assert.notEqual(first.outputPath, second.outputPath)
+    assert.deepEqual(await readFile(first.outputPath), REAL_MP4_BYTES)
+    assert.equal(first.blobSha, REAL_MP4_SHA)
+    assert.equal(first.outputSha256, REAL_MP4_SHA)
+    await writeFile(second.outputPath, 'not the rendered video')
+    const replaced = await motion('status', next.jobId)
+    assert.equal(replaced.outputAvailable, false)
+    assert.equal(replaced.outputPath, undefined)
+    assert.equal(first.assetId, '44444444-4444-4444-8444-444444444444')
+    assert.equal((await motion(...submit)).outputPath, first.outputPath)
+    assert.equal(recorded.filter((r) => r.url.endsWith('/uploads')).length, 2)
+
+    // A killed worker leaves its lease behind only until its renderer exits.
+    await writeFile(join(home, 'crash'), '')
+    const killed = await motion(...submit, '--take', '3')
+    assert.equal((await waitFor(killed.jobId, 'interrupted')).canResume, true)
+    await rm(join(home, 'crash'))
+    assert.equal((await motion(...submit, '--take', '3')).status, 'interrupted')
+    await writeFile(join(source, 'index.html'), 'changed')
+    const changed = await runCli(['motion', 'resume', killed.jobId], env)
+    assert.equal(JSON.parse(changed.stderr).code, 'STUDIO_MOTION_SOURCE_CHANGED')
+    await writeFile(join(source, 'index.html'), 'first')
+    assert.equal((await motion('resume', killed.jobId)).jobId, killed.jobId)
+    assert.equal((await waitFor(killed.jobId, 'succeeded')).blobSha, REAL_MP4_SHA)
+
+    // A failed POST must preserve the finished video but never be auto-replayed.
+    env.OPENCLAUDE_V3_CONTAINER_TOKEN = 'wrong'
+    const denied = await motion(...submit, '--take', '4')
+    const failed = await waitFor(denied.jobId, 'failed')
+    assert.equal(failed.code, 'UNAUTHORIZED')
+    assert.equal(failed.canResume, false)
+    assert.deepEqual(await readFile(failed.outputPath), REAL_MP4_BYTES)
+    assert.equal((await motion(...submit, '--take', '4')).status, 'failed')
+    const refused = await runCli(['motion', 'resume', denied.jobId], env)
+    assert.equal(JSON.parse(refused.stderr).code, 'STUDIO_MOTION_NOT_RESUMABLE')
+    assert.equal(recorded.filter((r) => r.url.endsWith('/uploads')).length, 4)
+    const link = join(dest, 'linked.mp4')
+    await symlink(first.outputPath, link)
+    for (const args of [
+      ['status', '../bad'],
+      [...submit, '--out', join(home, 'outside.mp4')],
+      [...submit, '--out', link],
+      [...submit, '--out', first.outputPath],
+    ]) {
+      const invalid = await runCli(['motion', ...args], env)
+      assert.equal(JSON.parse(invalid.stderr).code, 'STUDIO_INVALID_INPUT')
+    }
+    await symlink(first.outputPath, join(source, 'linked.mp4'))
+    assert.equal((await runCli(['motion', ...submit], env)).code, 1)
   })
 
   test('OCV5-1711: oc-studio voices queries /voices with query/channel/limit/includeUnavailable and formats output', async () => {

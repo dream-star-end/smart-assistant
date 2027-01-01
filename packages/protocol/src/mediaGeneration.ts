@@ -83,3 +83,6 @@ export const SysMediaJob = Type.Object({
 export type SysMediaJob = Static<typeof SysMediaJob>
 
 export { studioTiming, studioVoiceStarts, studioAudioSchedule, studioTrackStart, studioClipGainDb } from './studioTiming.js'
+
+/** Existing ASS/SRT file format bounds, shared with the interactive film editor. */
+export const STUDIO_CAPTION_LIMITS = { cues: 400, endSec: 600, chars: 200 } as const

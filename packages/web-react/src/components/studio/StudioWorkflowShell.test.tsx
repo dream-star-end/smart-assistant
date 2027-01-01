@@ -198,6 +198,114 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/workflow/run"))).toBe(false);
   });
 
+  test("OCV5-1764: progress distinguishes queued work, settled cost and reservations; preview follows only the selected version", async () => {
+    const view = makeWorkflowView();
+    const graph = view.workflow!;
+    const [prompt, image] = graph.nodes;
+    view.project.reservedCredits = "35";
+    graph.nodes = [
+      prompt,
+      { ...image, status: "succeeded", activeTakeId: "picked" },
+      { ...image, id: "wait", label: "第二帧", status: "queued", progress: 80, progressLabel: "等待服务窗口", activeTakeId: "old" },
+      { ...image, id: "run", label: "第三帧", status: "running", progress: 45, progressLabel: "正在生成图像" },
+      { ...image, id: "outdated", label: "旧构图", status: "succeeded", stale: true, activeTakeId: "stale" },
+    ];
+    const take = {
+      id: "picked", ownerKind: "bible" as const, ownerId: image.id, version: 2, provider: "gpt-image",
+      model: "gpt-image-2", op: "image.generate", status: "succeeded" as const, costCredits: "15",
+      blobSha: "picked-sha", qa: null, errorCode: null,
+      createdAt: "2026-12-18T00:00:00Z", finishedAt: "2026-12-18T00:01:14Z",
+    };
+    view.takes = [
+      { ...take, id: "newer", version: 3, blobSha: "newer-sha" },
+      { ...take, id: "old", ownerId: "wait", blobSha: "old-sha" },
+      { ...take, id: "stale", ownerId: "outdated", blobSha: "stale-sha" },
+      { ...take, id: "busy", ownerId: "run", status: "running", blobSha: null, costCredits: "90",
+        createdAt: new Date(Date.now() - 10000).toISOString(), finishedAt: null },
+      take,
+    ];
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") calls.push(url);
+      if (url.endsWith("/ticket")) return Response.json({ url: "/preview/selected", expiresInSeconds: 900 });
+      return Response.json(view);
+    }));
+    const workspace = (v: StudioProjectView) => (
+      <StudioWorkspace auth={auth} projectId={PROJ_ID} view={v} page="board" film providers={PROVIDERS}
+        navigate={vi.fn()} onEdit={vi.fn()} onProject={vi.fn()} onCycleTheme={vi.fn()} dark={false}
+        reload={async () => {}} refresh={vi.fn()} />
+    );
+    const { rerender } = render(workspace(view));
+    const bar = screen.getByRole("progressbar", { name: "已完成制作步骤" });
+    expect(bar).toHaveAttribute("aria-valuemax", "4");
+    expect(bar).toHaveAttribute("aria-valuenow", "1");
+    fireEvent.click(screen.getByRole("button", { name: "进度与预览" }));
+    const details = within(screen.getByRole("dialog", { name: "制作进度与预览" }));
+    expect(details.getByText("项目已用 120 积分")).toBeVisible();
+    expect(details.getByText("预留 35 积分")).toBeVisible();
+    expect(details.getByText("15 积分")).toBeVisible();
+    expect(details.queryByText("90 积分")).toBeNull();
+    expect(details.getByText("耗时 1:14")).toBeVisible();
+    expect(details.getByText(/^已等 0:1/)).toBeVisible();
+    expect(details.getByText("进行中 45%")).toBeVisible();
+    expect(details.getByText("等待服务窗口")).toBeVisible();
+    expect(details.queryByText(/80%/)).toBeNull();
+    expect(details.getAllByRole("button", { name: /^预览/ })).toHaveLength(1);
+    expect(calls).toEqual([]);
+    fireEvent.click(details.getByRole("button", { name: "预览 首帧画面 v2" }));
+    expect(await details.findByRole("img", { name: "首帧画面" })).toHaveAttribute("src", "/preview/selected");
+    expect(calls).toEqual(["/api/studio/blobs/picked-sha/ticket"]);
+    rerender(workspace({ ...view, project: { ...view.project, reservedCredits: "0", spentCredits: "135" },
+      workflow: { ...graph, nodes: graph.nodes.map(n => n.id === image.id ? { ...n, status: "running" } : n) } }));
+    await waitFor(() => expect(details.queryByRole("img")).toBeNull());
+    expect(details.queryByText(/预留/)).toBeNull();
+    expect(details.getByText("项目已用 135 积分")).toBeVisible();
+    expect(calls).toHaveLength(1);
+  });
+
+  test("OCV5-1764: opens only playable outputs; switching to audio releases the video", async () => {
+    const view = makeWorkflowView();
+    const graph = view.workflow!;
+    const source = graph.nodes[1];
+    graph.nodes = [
+      { ...source, kind: "gen_video", id: "scene", label: "海面", status: "succeeded", activeTakeId: "video" },
+      { ...source, kind: "gen_tts", id: "voice", label: "旁白", status: "succeeded", activeTakeId: "audio" },
+      { ...source, id: "missing", label: "缺文件", status: "succeeded", activeTakeId: "empty" },
+      { ...source, kind: "compose_cut", id: "cut", label: "合成", status: "succeeded", activeTakeId: "archive" },
+    ];
+    graph.edges = [];
+    const take = {
+      id: "video", ownerKind: "bible" as const, ownerId: "scene", version: 1, provider: "flow",
+      model: "video", op: "video.from_image", status: "succeeded" as const, costCredits: "0",
+      blobSha: "video-result", qa: null, errorCode: null, createdAt: "", finishedAt: null,
+    };
+    view.takes = [
+      take,
+      { ...take, id: "audio", ownerId: "voice", op: "voice.tts", blobSha: "voice-result" },
+      { ...take, id: "empty", ownerId: "missing", blobSha: null },
+      { ...take, id: "archive", ownerKind: "final", ownerId: "cut", blobSha: "archived-result",
+        final: { detached: true, variant: null, variantKey: null, credits: null, srtSha: null } },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      Response.json(url.endsWith("/ticket") ? { url: `/ticket${url}`, expiresInSeconds: 900 } : view)));
+    render(<StudioWorkspace auth={auth} projectId={PROJ_ID} view={view} page="board" film providers={PROVIDERS}
+      navigate={vi.fn()} onEdit={vi.fn()} onProject={vi.fn()} onCycleTheme={vi.fn()} dark={false}
+      reload={async () => {}} refresh={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "进度与预览" }));
+    const dialog = screen.getByRole("dialog", { name: "制作进度与预览" });
+    const details = within(dialog);
+    expect(details.getAllByRole("button", { name: /^预览/ })).toHaveLength(2);
+    expect(details.queryByText(/^耗时 \d/)).toBeNull();
+    fireEvent.click(details.getByRole("button", { name: "预览 海面 v1" }));
+    expect(await details.findByLabelText("海面")).toHaveAttribute("playsinline");
+    fireEvent.click(details.getByRole("button", { name: "预览 旁白 v1" }));
+    expect(await details.findByLabelText("旁白")).toHaveAttribute("controls");
+    expect(dialog.querySelector("video")).toBeNull();
+    expect(dialog.querySelector("audio")).toHaveAttribute("src", "/ticket/api/studio/blobs/voice-result/ticket");
+    fireEvent.click(details.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog", { name: "制作进度与预览" })).toBeNull();
+  });
+
   test("T25: closing the works entry keeps the project on its canvas; reopening never starts a job", () => {
     const view = makeWorkflowView();
     const props = {

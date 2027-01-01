@@ -1,6 +1,6 @@
 # 结构化时间轴契约（`WorkflowTimeline`）与原生音画/抽帧 QA 清单
 
-本手册提供媒体工坊 `workflowTimeline` 的精确 JSON 字段契约、`oc-studio analyze` 返回结构判读指南、完整后期精剪 CLI 闭环示例，以及成片交付前必跑的「波形量化 + 原生视频看片听音 + 5 点抽帧精查/兜底」QA 验收清单。
+先核用户范围、合成分支、版本和真实素材，再剪辑。只看建议时不改画布。技术探针、视听审片和用户验收分别记录。
 
 ---
 
@@ -51,11 +51,11 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
 
 ### 剪辑师判读要诀
 
-1. **`probe.durationSec`**：一切 `inSec` / `outSec` 严禁超出 `[0, probe.durationSec]`，否则合成校验会直接拒绝。
+1. **`probe.durationSec`**：一切 `inSec` / `outSec` 严禁超出 `[0, probe.durationSec]`，避免越界造成末尾缺失。
 2. **`probe.hasAudio`**：开启 `compose_cut.config.keepVideoAudio: true` 前，先核对哪些视频镜头 `hasAudio === true` 以及 `audio.peaks` 是否存在异常爆音。
 3. **`suggestedTrim.{inSec, outSec}`**：算法已在静音边界外侧预留默认 `0.08s` 安全缓冲（防切掉字头字尾），可直接作为口播音轨 `audioTracks[k].inSec` / `outSec` 的高可靠初值。
 4. **`speechSegments`**：揭示段内自然停顿位置（如上例 `2.95s–3.22s` 为句中 `0.27s` 换气口），可用于把动态标注卡（`callout_card`）精准卡在下半句起头 `3.22s` 切入。
-5. **`peakTimestampsSec`**：最多 16 个按时间升序排列的局部能量峰值时刻，对配乐轨运行后可直接作为快剪镜头的鼓点对齐坐标。
+5. **`peakTimestampsSec`**：最多 16 个局部能量峰值，仅用于定位候选重音；不是鼓点、节拍或听过旋律的证明。
 
 ---
 
@@ -70,12 +70,13 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
 | 字段 | 类型 | 必填 | 契约说明 |
 |---|---|---|---|
 | `revisionId` | UUID | 有版本时保留 | 当前剪辑基线，禁止臆造或覆盖冲突 |
-| `clipMode` / `audioMode` | `auto` 或 `manual` | 可选 | 明确移除全部片段/音轨时使用对应 manual 与空数组，避免回灌上游 |
+| `clipMode` / `audioMode` | `auto` 或 `manual` | 可选 | 逐镜转场设 clipMode:manual；清空用对应 manual 与空数组，避免回灌。无视频片段不能合成 |
 | `exportMode` | `timeline` | 可选 | 时间轴分辨率和字幕模式优先 |
 | `keepVideoAudio` | boolean | 可选 | 是否保留片段自带音轨，清空外加音轨不等于静音 |
 | `composeNodeId` | `string`（UUID） | 推荐 | 绑定的目标 `compose_cut` 节点完整 UUID（画布存在 `compose_cut` 时填入其真实 `id`） |
 | `clips` | `TimelineClip[]` | 是 | 视频主轨道片段序列（最多 40 段；非空时 `compose_cut` 严格按此顺序、入出点与逐段转场合成） |
 | `audioTracks` | `TimelineAudioTrack[]` | 是 | 多轨音频编排列表（人声/配乐/音效，最多 60 条；非空时按各轨 `startSec` 与裁剪/淡入淡出参数混音） |
+| `captionTrack` | `{cues, style?}` | 可选 | 显式提供完整手工字幕替代自动字幕，见 §2.5 |
 | `subtitles` | `"burn"` \| `"srt"` \| `"none"` | 是 | `"burn"` 硬烧录自适应短句 ASS 字幕；`"srt"` 生成独立外挂字幕；`"none"` 无字幕 |
 | `resolution` | `"1080p"` \| `"720p"` \| `"vertical"` | 是 | 输出规格（`16:9` 项目选 `"1080p"` 得 `1920×1080`，选 `"vertical"` 得 `1080×1920`） |
 
@@ -91,8 +92,8 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
 | `inSec` | `number`（`>= 0`） | 是 | 源视频裁剪入点（秒），用于切除起幅冻结帧或接力重复首帧（如 `0.15` 或 `0.08`） |
 | `outSec` | `number`（`> inSec`） | 是 | 源视频裁剪出点（秒），必须满足 `0.5 <= outSec - inSec <= 60` 且不超过源片真实时长 |
 | `durationSec` | `number` | 是 | 源视频原始总时长（秒，取自 `analyze` 的 `probe.durationSec`） |
-| `transition` | `"cut"` \| `"fade"` \| `"dissolve"` | 推荐 | **逐段转场控制**：在 `clips[i]`（`i >= 1`）上设置表示 `clips[i-1] → clips[i]` 的接缝方式。`"cut"` 为硬切；`"fade"` / `"dissolve"` 为平滑叠化（叠化时长取 `compose_cut.config.transitionDurSec`，默认 `0.35s`）。注意：若 `compose_cut.config.transition` 被显式锁死为 `"cut"` 或 `"fade"` 会覆盖时间轴，**混排逐段转场时请保持 `compose_cut.config.transition` 为默认 `"auto"`（或不显式锁死）** |
-| `volume` | `number`（`0`..`2`） | 可选 | 单片段原声相对音量系数（设 `0` 可单独静音某一段含杂音的原片音频） |
+| `transition` | `"cut"` \| `"fade"` \| `"dissolve"` | 推荐 | `clipMode:"manual"` 时，第 2 段起指定进入该段的接缝。叠化默认 0.35s，按最短有效片段限幅；微裁另计，见 `editing-craft.md` §2 |
+| `volume` | `number`（`0`..`2`） | 可选 | 不可依赖此字段单镜静音；核 `keepVideoAudio`、`clipAudioGainDb` 和实际混音 |
 
 ### 2.3 音频轨道项（`TimelineAudioTrack`）
 
@@ -101,9 +102,9 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
 | `id` | `string` | 是 | 音轨项唯一标识（如 `"vo-1"`、`"sfx-chime-1"`、`"bgm-main"`） |
 | `kind` | `"voice"` \| `"music"` \| `"sfx"` | 是 | 音轨类别：`"voice"` 参与主干人声并触发配乐侧链闪避；`"music"` 作背景配乐轨；`"sfx"` 作音效轨 |
 | `nodeId` | `string`（UUID） | 推荐 | 绑定的画布音频节点 UUID（`gen_tts` / `gen_music` / `source_music` / `gen_sfx` / `source_asset`） |
-| `takeId` | `string`（UUID） | 可选 | 指定音频节点的特定 Take UUID |
+| `takeId` | `string`（UUID） | 可选 | 指定音频 Take UUID，优先于 nodeId；保存时可能自动钉住当前 Take |
 | `label` | `string` | 是 | 音轨说明标签（如 `"镜1 口播"`） |
-| `startSec` | `number`（`>= 0`） | 是 | 该音轨在**最终成片时间轴**上的绝对起始秒数（J-cut 提前或 L-cut 延后均通过精调此值实现） |
+| `startSec` | `number`（`>= 0`） | 是 | 成片绝对起点；存在有效 `clipId` 和 `clipOffsetSec` 时按镜头起点加偏移优先 |
 | `inSec` | `number`（`>= 0`） | 可选 | 源音频裁剪起点（秒），配合 `analyze` 的 `suggestedTrim.inSec` 切除首部死寂（底层执行 `atrim` + `asetpts`） |
 | `outSec` | `number`（`> inSec`） | 可选 | 源音频裁剪终点（秒），切除尾部静音或多余气口 |
 | `durationSec` | `number`（`>= 0.1`） | 是 | 源音频总时长（秒）；当配置 `fadeOutSec` 时，引擎按 `effDur = (outSec - (inSec ?? 0)) || durationSec` 精确计算淡出起点 |
@@ -113,15 +114,43 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
 | `fadeInSec` | `number`（`0`..`5`） | 推荐 | 音频首部淡入秒数（人声防爆音推荐 `0.04`–`0.06`；配乐推荐 `0.8`） |
 | `fadeOutSec` | `number`（`0`..`5`） | 推荐 | 音频尾部淡出秒数（人声防爆音推荐 `0.06`–`0.10`；配乐推荐 `1.5`） |
 
+### 2.4 只换配乐，不重做成片素材
+
+1. `workflow get` 核对目标分支、音乐入边和已选版本，`timeline get` 核对基线。试听新曲，测可用时长，不用文件名或 BPM 猜旋律。需要新音乐时只单跑该节点；已成功的可用素材直接复用。曲库用真实 `trackId` 的 `source_music`，上传音频用 `source_asset`，不能把资产 UUID 填成节点 UUID。
+2. **已有音轨编排**：完整保留 `clips`、人声、音效、字幕、原声开关和导出设置。只换目标 `kind:"music"` 的 `nodeId` 与匹配的新 `takeId`（新源无 Take 则移除该轨旧 `takeId`）；更新实测 `durationSec`，核原入出点、淡出和闪避。不要同时保留两条可听音乐，后者可能按普通音频混入。
+3. **纯自动接线**：若 `audioTracks` 为空且非手工清空，用 `workflow patch`：仅用 `deleteEdgeIds` 解绑旧音乐入边，并用 `upsertEdges` 连新 `gen_music` 或 `source_music` 到同一合成的 `audio`，不删旧节点。上传音频要按配乐处理时应编排完整音轨并设 `kind:"music"`。仅写一条音乐会取代自动人声和音效；切换手工前先还原所有需保留的轨道及落点。旧音乐已混在原片又无分轨时，先说明限制，不直接关掉对白。
+4. 只合成目标分支。对照原版核画面、口播、字幕和片长未变，实听新曲确实替换、无双重音乐、无断尾、无压人声。别把 `music-use` 的项目绑定当成时间轴已改。
+
+### 2.5 只改字幕
+
+有真实时码才编辑。自动字幕走 `proc_stt.cues`；需手工改字、分句或样式时在完整 `timeline` 内提供全轨 `captionTrack`，不是只提交修改的一句。示例片段：
+
+```json
+{
+  "captionTrack": {
+    "cues": [
+      {"startSec": 0.2, "endSec": 2.4, "text": "同一把尺，换一个尺度。"},
+      {"startSec": 2.5, "endSec": 4.9, "text": "注意刻度旁的单位。"}
+    ],
+    "style": {"sizePct": 5, "position": "bottom", "outline": 2}
+  }
+}
+```
+
+1–400 条，每条 1–200 字符；按**成片绝对秒数**升序，百分之一秒精度下起点早于终点，不重叠、不越界；依原声断句，数字与单位、专名、短语不要拆散。移除手工轨才恢复自动字幕，不传空数组。可选样式：字号 `sizePct` 为画高百分比 3–8、位置 `top` 或 `bottom`、描边 `outline` 0–6。烧录用 `burn`；外挂 `srt` 不承载烧录样式。保存后核读回值，重压或导出复看遮挡与节奏。项目保存不等于已写回外部字幕文件；不改字幕时原轨原样保留。
+
 ---
 
 ## 三、完整精剪 JSON 范例（混合 `cut`/`fade` + 动态包装卡 + J/L-Cut）
 
-以下示例展示：片头 `3.0s` HyperFrames 标题卡（`0.0s–3.0s`）→ `0.35s` 溶叠切入镜头 1（真实起点 `2.65s`，净长 `4.60s`，至 `7.25s`；口播采用 **J-cut** 在 `2.45s` 提前 `0.20s` 开口，并采用 **L-cut** 延续至 `7.55s`）→ 硬切（`cut`）接力进入镜头 2（真实起点 `7.25s`，`inSec: 0.08` 裁去接力重复帧）：
+以下示例展示：片头 `3.0s` HyperFrames 标题卡（`0.0s–3.0s`）→ `0.35s` 溶叠切入镜头 1（真实起点 `2.65s`，净长 `4.60s`，至 `7.25s`；口播采用 **J-cut** 在 `2.45s` 提前 `0.20s` 开口，并采用 **L-cut** 延续至 `7.55s`）→ 硬切进入镜头 2（起点 `7.25s`，按已识别接力自动微裁 0.08s、无其他微裁计算，预期总长 `12.05s`）：
 
 ```json
 {
   "composeNodeId": "<真实compose_cut节点UUID>",
+  "clipMode": "manual",
+  "audioMode": "manual",
+  "exportMode": "timeline",
   "resolution": "1080p",
   "subtitles": "burn",
   "clips": [
@@ -146,7 +175,7 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
       "id": "clip-shot-2",
       "nodeId": "<镜头2接力视频节点UUID>",
       "label": "镜头 02 · 吸积盘推镜",
-      "inSec": 0.08,
+      "inSec": 0,
       "outSec": 4.88,
       "durationSec": 5.0,
       "transition": "cut"
@@ -195,18 +224,22 @@ oc-studio analyze <project_id> --blob-sha <64位sha> --buckets 120 --json
 }
 ```
 
-提交并单点触发合成：
+以下演示已有版本：保留未修改字段，只提交 `timeline` 对象。第一步保存用旧版本，第二步必须改用保存回执 `timeline.revisionId`。首次还没有版本才省略第一步的版本参数。`workflow run --expected-revision` 只支持 `single --node` 单个合成，不能与 `dirty` 混用。
 
 ```bash
-oc-studio timeline set <pid> --timeline-file timeline.json --json
-oc-studio workflow run <pid> --mode single --node <真实compose_cut节点UUID> --wait --download --json
+oc-studio timeline set <pid> --timeline-file timeline.json --expected-revision <保存前版本UUID> --json
+oc-studio workflow run <pid> --mode single --node <真实compose_cut节点UUID> --expected-revision <保存返回版本UUID> --operation-id <本次UUID> --wait --download --json
 ```
 
 ---
 
+### 3.1 交付和定稿分开
+
+「已合成」不等于「用户已选定」。审片后，用户可在成片预览选择「设为定稿」；仅支持已保存且与当前合成分支、修订、成功版本对应的成片。定稿保留当时的原片和可选外挂字幕，继续剪辑不会把定稿替换成别的版本。要取定稿时以项目 `settings.finalDelivery` 的版本、文件摘要及实际下载为准，不能拿最新片或后期另行上传的素材冒充。更换定稿前先核对用户选中的具体版本。
+
 ## 四、交付前原生音画验收与 5 点抽帧精查清单
 
-合成成功后，**严禁不看片听音直接盲交 MP4**。首选「`oc-studio analyze`（波形量化）+ 原生视频审片（看画面+听音轨）」双保险闭环，再用 5 点 `oc-studio extract-frame` 精查单帧排版细节或作为无原生视频工具通道的兜底方案：
+核对本版分支、修订、下载 SHA 与时长后再看画面、听音轨。记录「时间码 → 实见/实听证据 → 受影响的镜头或轨 → 最小修复」。获准返修只改该范围；复核新文件及前后接缝，未覆盖部分不宣称通过。`extract-frame` 会写画布，纯审片用现有素材和只读分析。
 
 ### 4.1 首选：原生视频看片听音审片
 
@@ -224,13 +257,13 @@ oc-studio workflow run <pid> --mode single --node <真实compose_cut节点UUID> 
 
 ### 4.2 精查单帧细节 / 无原生视频工具兜底（5 点抽帧）
 
-对 `compose_cut` 节点按以下时间坐标运行 `oc-studio extract-frame` 落盘并用图像读取工具逐张目视核查：
+获准制作时对当前 `compose_cut` 节点按实际切点运行 `oc-studio extract-frame` 落盘并用图像读取工具逐张目视核查：
 
 ```bash
 # 1) 片头起幅/标题卡稳定帧
 oc-studio extract-frame <pid> --video-node <cutId> --position timestamp --time-sec 1.2 --download --json
-# 2) 第一处转场完成瞬间（接缝后 +0.15s）
-oc-studio extract-frame <pid> --video-node <cutId> --position timestamp --time-sec 2.80 --download --json
+# 2) 第一处转场完成后 0.15s
+oc-studio extract-frame <pid> --video-node <cutId> --position timestamp --time-sec 3.15 --download --json
 # 3) 接力硬切处（接缝后 +0.10s）
 oc-studio extract-frame <pid> --video-node <cutId> --position timestamp --time-sec 7.35 --download --json
 # 4) 口播字幕或数据包装卡同屏峰值帧
@@ -246,4 +279,4 @@ oc-studio extract-frame <pid> --video-node <cutId> --position last --offset-sec 
 3. **零包装与字幕叠字打架**：L-cut 口播延续进入 `data_card` / `callout_card` 期间，底部白色黑边字幕未遮挡卡片底部指标或副标题（若遮挡，调高卡片内边距或微调 `startSec` 错开）。
 4. **接缝顺滑与跨镜影调一致**：接力硬切点无重复帧跳顿，多镜色温反差经 `compose_cut.config.grade`（如 `"film"`）统一，无刺眼曝光断层。
 5. **原生音画同步与听感洁净**：无 J/L-cut 抢拍、口播吞字、入出点爆音或 BGM 压人声，多段口播气口顺畅。
-6. **时长与响度闭环**：`compose_cut` 输出 `durationMs` 与预期扣减溶叠后的总时长误差 `< 0.2s`，文件落盘 `/home/agent/.openclaude/generated/studio-<sha12>.mp4` 且校验非空后，再附裸绝对路径与真实 `studio_project_card` 交付。
+6. **时长闭环**：以实测为准，比对扣除实际微裁、叠化后的预期时长及用户硬约束；文件落盘 `/home/agent/.openclaude/generated/studio-<sha12>.mp4` 且校验非空后，再附裸绝对路径与真实 `studio_project_card` 交付。

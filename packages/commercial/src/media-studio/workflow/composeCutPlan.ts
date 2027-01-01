@@ -1,7 +1,8 @@
 // Plan a workflow cut without querying storage, reserving a take or invoking the sandbox.
 // Only fresh spec objects are mutated: saved timeline and upstream inputs stay reusable.
-import { studioAudioSchedule, studioClipGainDb, studioTiming, studioTrackStart } from '@openclaude/protocol/mediaGeneration'
+import { STUDIO_CAPTION_LIMITS, studioAudioSchedule, studioClipGainDb, studioTiming, studioTrackStart } from '@openclaude/protocol/mediaGeneration'
 import { type SubtitleCue, toAss, toSrt } from '../compose/ass.js'
+import { readCaptionTrack } from './captionTrack.js'
 import { phrases } from '../compose/finish.js'
 import type { ComposeSpec } from '../compose/spec.js'
 import { type ExportResolution, type ExportSubtitles, canvasFor } from '../orchestrator/composeJob.js'
@@ -102,7 +103,8 @@ function savedClip(
 ): Video | undefined {
   // Pinned edits must never borrow today's active take (or its audio flags).
   const sha = raw.takeId ? shaByTake.get(raw.takeId) : str(raw.blobSha) ||
-    (ref?.activeTakeId && shaByTake.get(ref.activeTakeId)) || str(ref?.outputData?.blobSha)
+    (ref?.activeTakeId && shaByTake.get(ref.activeTakeId)) || str(ref?.outputData?.blobSha) ||
+    (ref?.kind === 'source_asset' && !ref.activeTakeId && (upstream?.blobSha || str(ref.config.blobSha)))
   if (!sha && raw.takeId && (raw.nodeId || raw.blobSha)) {
     throw new MediaProviderError('INVALID_INPUT', false, `第 ${index + 1} 段锁定的画面版本不可用，请重新选择素材`)
   }
@@ -133,15 +135,20 @@ function resolveVideos(
   upstream: UpstreamMediaItem[],
   shaByTake: ReadonlyMap<string, string>,
   files: Files,
+  required: boolean,
 ) {
   const videos: Video[] = []
   if (timeline.length) {
     const connected = new Map(upstream.map((v) => [v.nodeId, v]))
-    for (const raw of timeline) {
+    for (const [index, raw] of timeline.entries()) {
       const ref = raw.nodeId ? graph.nodes.get(raw.nodeId) : undefined
       const source = raw.nodeId ? connected.get(raw.nodeId) : undefined
       const video = savedClip(raw, ref, source, shaByTake, files, videos.length)
       if (video) videos.push(video)
+      else if (required) {
+        const name = raw.label || ref?.label || '未命名画面'
+        throw new MediaProviderError('INVALID_INPUT', false, `第 ${index + 1} 段「${name}」缺少画面，请重新选择素材或移除这一段`)
+      }
     }
   }
   if (videos.length) return { videos, saved: true }
@@ -236,22 +243,31 @@ function placeVoice(
   placeSource(graph, offsets, nodeId, 'audio', item)
 }
 
+function audible(track: TimelineAudioTrack) {
+  return !track.muted && !(typeof track.gain === 'number' && track.gain <= 0.01)
+}
+
 function editedAudio(
   graph: Graph, tracks: TimelineAudioTrack[], audios: UpstreamMediaItem[], files: Files, duck: boolean,
   shaByTake: ReadonlyMap<string, string>,
+  required: boolean,
 ) {
   const voice: Voice[] = []
   const offsets: Placements = new Map()
   let music: ComposeSpec['music']
   const connected = new Map(audios.map((a) => [a.nodeId, a]))
-  for (const t of tracks) {
-    if (t.muted || (typeof t.gain === 'number' && t.gain <= 0.01)) continue
+  for (const [index, t] of tracks.entries()) {
+    if (!audible(t)) continue
     const media = t.nodeId ? connected.get(t.nodeId) : undefined
     const ref = t.nodeId ? graph.nodes.get(t.nodeId) : undefined
     const sha = t.takeId ? shaByTake.get(t.takeId) : media?.blobSha || str(ref?.outputData?.blobSha) ||
       ((ref?.kind === 'source_asset' || ref?.kind === 'source_music') && str(ref.config.blobSha))
     if (!sha && t.takeId) {
       throw new MediaProviderError('INVALID_INPUT', false, `「${t.label || '音轨'}」锁定的音频版本不可用，请重新选择素材`)
+    }
+    if (!sha && required && !(ref?.kind === 'source_music' && ref.config.optional === true)) {
+      const name = t.label || ref?.label || '未命名音轨'
+      throw new MediaProviderError('INVALID_INPUT', false, `第 ${index + 1} 条音轨「${name}」缺少音频，请重新选择素材或静音`)
     }
     if (!sha) continue
     const ext = AUDIO_EXT[media?.mime ?? str(ref?.outputData?.mime)] ?? 'mp3'
@@ -354,18 +370,50 @@ function planSubtitles(
       text: c.text.trim(),
     }))
     .filter((c) => c.endSec > c.startSec && c.text.length > 0)
-    .slice(0, 400)
+    .slice(0, STUDIO_CAPTION_LIMITS.cues)
+}
+
+function branchTimeline(nodeId: string, settings: Record<string, unknown>) {
+  const saved = (settings.workflowTimeline ?? DEFAULT_TIMELINE) as Partial<WorkflowTimeline>
+  // A new branch must not render a previous branch's saved clips or voice.
+  const timeline = saved.composeNodeId && saved.composeNodeId !== nodeId ? DEFAULT_TIMELINE : saved
+  const clips = Array.isArray(timeline.clips) ? timeline.clips : []
+  const tracks = Array.isArray(timeline.audioTracks) ? timeline.audioTracks : []
+  return { timeline, clips, tracks }
+}
+
+// Only unpinned edits need their node's current material. A manual deletion
+// (including mute) must not be undone by probing the incoming edges instead.
+export function cutSourceRefs(nodeId: string, settings: Record<string, unknown>, edges: readonly WorkflowEdge[]) {
+  const { timeline, clips, tracks } = branchTimeline(nodeId, settings)
+  const refs: Array<{ id: string; kind: 'video' | 'audio'; position: string; label?: string }> = []
+  for (const [i, clip] of clips.entries()) {
+    if (clip.nodeId && !clip.takeId && !str(clip.blobSha)) {
+      refs.push({ id: clip.nodeId, kind: 'video', position: `第 ${i + 1} 段`, label: clip.label })
+    }
+  }
+  for (const [i, track] of tracks.entries()) {
+    if (track.nodeId && !track.takeId && audible(track)) {
+      refs.push({ id: track.nodeId, kind: 'audio', position: `第 ${i + 1} 条音轨`, label: track.label })
+    }
+  }
+  for (const edge of edges) {
+    if (edge.targetNodeId !== nodeId) continue
+    if (edge.targetPort === 'video' && !clips.length && timeline.clipMode !== 'manual') {
+      refs.push({ id: edge.sourceNodeId, kind: 'video', position: '视频节点' })
+    }
+    if (edge.targetPort === 'audio' && !tracks.length && timeline.audioMode !== 'manual') {
+      refs.push({ id: edge.sourceNodeId, kind: 'audio', position: '音频节点' })
+    }
+  }
+  return refs
 }
 
 export function prepareCut(input: CutInput) {
-  const saved = (input.projectSettings.workflowTimeline ?? DEFAULT_TIMELINE) as Partial<WorkflowTimeline>
-  // A new branch must not render a previous branch's saved clips or voice.
-  const timeline = saved.composeNodeId && saved.composeNodeId !== input.node.id ? DEFAULT_TIMELINE : saved
-  const clips = Array.isArray(timeline.clips) ? timeline.clips : []
-  const tracks = Array.isArray(timeline.audioTracks) ? timeline.audioTracks : []
+  const { timeline, clips, tracks } = branchTimeline(input.node.id, input.projectSettings)
   const graph = cutGraph(input)
   const takeIds = clips.map((c) => c.takeId || (c.nodeId ? graph.nodes.get(c.nodeId)?.activeTakeId : undefined))
-  for (const t of tracks) if (t.takeId && !t.muted) takeIds.push(t.takeId)
+  for (const t of tracks) if (t.takeId && audible(t)) takeIds.push(t.takeId)
   return { timeline, clips, tracks, graph, takeIds }
 }
 
@@ -389,10 +437,8 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
   if (timeline.clipMode === 'manual' && !cut.clips.length) {
     throw new MediaProviderError('INVALID_INPUT', false, '视频主轨已清空，请先加入要导出的片段')
   }
-  const { videos, saved } = resolveVideos(graph, cut.clips, input.inputs.videos, shaByTake, files)
-  if (timeline.clipMode === 'manual' && (!saved || videos.length !== cut.clips.length)) {
-    throw new MediaProviderError('INVALID_INPUT', false, '部分剪辑片段暂时不可用，请补齐素材或移除缺失片段')
-  }
+  const { videos, saved } = resolveVideos(graph, cut.clips, input.inputs.videos, shaByTake, files,
+    timeline.clipMode === 'manual' || timeline.editedBy === 'user' || timeline.editedBy === 'agent')
   const clips = videos.map((v) => v.clip)
   const clock = studioTiming(
     videos.map(v => ({ ...v.clip, nodeId: v.nodeId, transition: v.transition })),
@@ -414,10 +460,19 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
   const starts = new Map(clipMap.map(c => [c.clipId, c.startSec]))
   const placed = tracks.map(t => ({ ...t, startSec: studioTrackStart(t, starts) }))
   const audio = tracks.length || timeline.audioMode === 'manual'
-    ? editedAudio(graph, placed, input.inputs.audios, files, duck, shaByTake)
+    ? editedAudio(graph, placed, input.inputs.audios, files, duck, shaByTake,
+      timeline.audioMode === 'manual' || timeline.editedBy === 'user' || timeline.editedBy === 'agent')
     : connectedAudio(graph, input.inputs.audios, clipMap, files, duck)
   const { resolution, subtitlesMode, grade, width, height } = exportSettings(input, timeline)
-  const cues = planSubtitles(graph, input, audio.offsets, offsets, expectedSec, width < height ? 10 : 16)
+  const manual = timeline.captionTrack === undefined ? undefined : readCaptionTrack(timeline.captionTrack)
+  const cues = manual?.cues ?? planSubtitles(graph, input, audio.offsets, offsets, expectedSec, width < height ? 10 : 16)
+  if (manual && subtitlesMode !== 'none') {
+    const overrun = cues.findIndex(c => c.startSec >= expectedSec || c.endSec > expectedSec + 0.05)
+    if (overrun >= 0) {
+      throw new MediaProviderError('INVALID_INPUT', false,
+        `第 ${overrun + 1} 条手工字幕超过片尾（${round2(expectedSec)} 秒），请调整时间码或关闭字幕。`)
+    }
+  }
   let subtitles: ComposeSpec['subtitles']
   let srt: string | null = null
   // A requested title is not a caption: it remains visible with external SRT or captions off.
@@ -427,7 +482,7 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
   if (burn.length || tail) {
     const duration = Math.min(expectedSec, Math.max(0.1, Number(film?.titleDurationSec) || 3))
     texts['subs.ass'] = toAss(burn, width, height,
-      tail ? { title: tail, duration, startSec: expectedSec - duration } : undefined)
+      tail ? { title: tail, duration, startSec: expectedSec - duration } : undefined, manual?.style)
     subtitles = { file: 'subs.ass', burn: true }
   }
   if (cues.length && subtitlesMode === 'srt') srt = toSrt(cues)
@@ -456,7 +511,7 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
   }
   return {
     spec, files, texts, srt, request,
-    expectedSec, clipMap,
+    expectedSec, clipMap, cues,
     clipAudioGainDb: keepVideoAudio ? studioClipGainDb(timeline.clipAudioGainDb ?? config.clipAudioGainDb) : undefined,
     clipKnownHasAudio: videos.map((v) => v.hasAudio),
   }

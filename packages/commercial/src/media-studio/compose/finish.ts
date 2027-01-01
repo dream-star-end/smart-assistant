@@ -1,6 +1,7 @@
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { readFilmPlan } from '../orchestrator/filmPlan.js'
 import type { SubtitleCue } from './ass.js'
+import { splitSubtitleSegments } from './subtitleSegments.js'
 
 export type Score = 'warm' | 'bright' | 'night'
 export type Finish = {
@@ -62,62 +63,12 @@ export function finishFor(settings: Record<string, unknown>, brief = ''): Finish
 
 // Split narration at clause boundaries, not arbitrary UTF-16 offsets. Preserve source
 // text (including punctuation) and keep manually timed caption layers untouched.
-function splitClauses(text: string): string[] {
-  const boundary = /(?:[，。！？；、!?;]+|(?:(?<!\d)[.,]|(?<=\d)[.,](?!\d))+)[”’」』）》"']*\s*/gu
-  const parts: string[] = []
-  let start = 0
-  for (const m of text.matchAll(boundary)) {
-    const end = m.index! + m[0].length
-    if (parts.length === 0 && start === m.index!) continue
-    parts.push(text.slice(start, end))
-    start = end
-  }
-  if (start < text.length) parts.push(text.slice(start))
-  return parts.length ? parts : [text]
-}
-
-function splitLongPhrase(segment: string, limit: number): string[] {
-  if ([...segment].length <= limit) return [segment]
-  const rawAtoms = segment.match(
-    /[A-Za-z0-9]+(?:[._'-][A-Za-z0-9]+)*\s*|[^\sA-Za-z0-9]\s*|\s+/gu,
-  ) ?? [...segment]
-  const atoms: string[] = []
-  for (const a of rawAtoms) {
-    if ([...a].length <= limit) atoms.push(a)
-    else atoms.push(...[...a])
-  }
-  let remLen = atoms.reduce((sum, a) => sum + [...a].length, 0)
-  const out: string[] = []
-  let cur = ''
-  let curLen = 0
-  for (const a of atoms) {
-    const aLen = [...a].length
-    const remGroups = Math.max(1, Math.ceil((remLen + curLen) / limit))
-    const ideal = Math.min(limit, Math.ceil((remLen + curLen) / remGroups))
-    if (curLen > 0 && curLen + aLen > limit) {
-      out.push(cur)
-      cur = a
-      curLen = aLen
-    } else if (curLen >= ideal && curLen + aLen > ideal && remLen <= (remGroups - 1) * limit) {
-      out.push(cur)
-      cur = a
-      curLen = aLen
-    } else {
-      cur += a
-      curLen += aLen
-    }
-    remLen -= aLen
-  }
-  if (cur) out.push(cur)
-  return out
-}
-
 export function phrases(cue: SubtitleCue, limit: number): SubtitleCue[] {
   const span = cue.endSec - cue.startSec
   const totalLen = [...cue.text].length
   if (limit <= 0 || totalLen <= limit || !Number.isFinite(span) || span < 0.8) return [cue]
 
-  const segments = splitClauses(cue.text).flatMap((part) => splitLongPhrase(part, limit))
+  const segments = splitSubtitleSegments(cue.text, limit)
   const chunks: string[] = []
   for (const part of segments) {
     const last = chunks.length - 1
