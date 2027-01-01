@@ -1,7 +1,88 @@
 {
   "schemaVersion": 2,
-  "currentVersion": "1.0.0.1",
+  "currentVersion": "1.0.1.0",
   "releases": [
+    {
+      "version": "1.0.1.0",
+      "date": "2027-01-01",
+      "channel": "public",
+      "title": "挑几轮问答，换个会话接着聊 · 从电子表格复制数据，直接转成表格",
+      "summary": "3 项新功能、4 项体验优化、2 项问题修复。",
+      "highlights": [
+        {
+          "tag": "feature",
+          "title": "挑几轮问答，换个会话接着聊",
+          "description": "在「分享会话」里打开「接力摘录」，勾选已加载的完整问答，预览后复制到新会话。不必把整段聊天都搬过去。",
+          "tip": "可以在「接续要求」里写明下一步要做什么，和问答一起复制。"
+        },
+        {
+          "tag": "feature",
+          "title": "从电子表格复制数据，直接转成表格",
+          "description": "把多行多列的单元格粘贴到输入框，点「转为表格」，首行就会作为表头。想保留原文，点「撤销转换」即可。",
+          "tip": "试试把会议记录粘贴进来，请助手按结论、负责人和截止日期整理。",
+          "image": {
+            "src": "/tutorials/chat-basics.webp",
+            "alt": "助手将会议结论、负责人和截止日期整理为三列表格的回复示例",
+            "caption": "回复示例：逐行核对每项决定由谁负责、何时完成。"
+          }
+        },
+        {
+          "tag": "feature",
+          "title": "把资料库里的文件清单粘贴到表格",
+          "description": "在资料库中选中多个文件，点「复制清单」，就能把文件名、类型、来源和大小分列粘贴到电子表格里。"
+        },
+        {
+          "tag": "improvement",
+          "title": "网页操作需要本人确认时再接管",
+          "description": "处理网页任务时，助手会先尝试操作。遇到需要你登录或验证的步骤，可以接管当前页面，完成后再交还给助手。",
+          "tip": "点「交还并继续」可通知助手接着做；如果只想交还控制权，点「仅交还」。"
+        },
+        {
+          "tag": "improvement",
+          "title": "只找自己的提问，或只看助手的回答",
+          "description": "打开「会话内查找」，输入关键词后选择「我的提问」或「助手回答」，就能缩小查找范围。",
+          "tip": "要找的内容不在已加载的消息里？如果还有更早的记录，点「搜更早」。"
+        },
+        {
+          "tag": "improvement",
+          "title": "在对话里直接开始做应用",
+          "description": "在普通对话的输入框旁点「+」，选择「应用开发模式」，直接说出需求或发一张参考图，不必先填表。",
+          "tip": "例如，发一句「做一个家庭记账应用，按月份统计各类开销」。"
+        },
+        {
+          "tag": "improvement",
+          "title": "点一下输入建议，改好再发",
+          "description": "看到输入框里的浅色建议时，手机上点「填入」，电脑上点行尾的「Tab」，就能把建议放进输入框继续修改。这一步不会发送消息。"
+        },
+        {
+          "tag": "fix",
+          "title": "刷新后找回排队中的消息",
+          "description": "修复了刷新页面后待发送消息可能丢失的问题。已经暂停的队列在恢复后仍会保持暂停，不会自行发出消息。"
+        },
+        {
+          "tag": "fix",
+          "title": "修复 Google Flow 首尾帧视频提交失败",
+          "description": "添加尾帧后，部分视频即使时长正确也会被拦下。现在会按实际显示的秒数和滑块位置核对时长，自动填写的项目名也不会再被误认为未完成的草稿。"
+        }
+      ],
+      "publication": {
+        "id": "8d82cf36af9a4d67fafc292322079585d0ae9ab4352ec1e2017f4c2e12f9a470",
+        "source": "493ada96a39daae6439dbf81619f4bd57d2f67c1",
+        "base": "74fd918cd847ef6460337f4ee7404b6d5d4f64f9",
+        "ids": [
+          "chat-relay",
+          "composer-paste-table",
+          "library-copy-list",
+          "browser-handback",
+          "chat-find-by-speaker",
+          "composer-app-mode",
+          "composer-prediction-edit",
+          "chat-queue-recovery",
+          "flow-paired-duration"
+        ],
+        "ticket": "OCV5-1763"
+      }
+    },
     {
       "version": "1.0.0.1",
       "date": "2026-12-06",
