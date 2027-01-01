@@ -3311,6 +3311,41 @@
         "packages/mcp-memory/src/__tests__/assistantClusterTools.test.ts",
         "packages/web-react/src/components/cluster/AssistantClusterWorkspace.test.tsx"
       ]
+    },
+    {
+      "id": "J35",
+      "title": "记忆首交三臂离线计分",
+      "keywords": [
+        "首交计分",
+        "首交增益评测",
+        "gain51"
+      ],
+      "reads": [],
+      "writes": [],
+      "journey": "冻结条件与任务 → 匿名交付回执 → 盲审 → 同题三臂对照",
+      "identity": "数据集 + 计划摘要 + 任务 + 评测臂 + 回执 + 裁决",
+      "expect": "按指标配对；空答计首交与有效采用失败，召回和已观测负担独立计分",
+      "counterexample": "缺回执、未观测负担、关闭臂未证实、空答但已召回、错用或重复提交",
+      "targets": [
+        "matched-trial"
+      ],
+      "paths": [
+        "evals/memory/README.md",
+        "evals/memory/bench.py",
+        "evals/memory/cohort.py",
+        "evals/memory/delivery.py",
+        "evals/memory/trial.py",
+        "evals/memory/gain51.py",
+        "evals/memory/gain51_demo.py",
+        "evals/memory/gain51_cases.jsonl"
+      ],
+      "tests": [
+        "evals/memory/test_bench.py",
+        "evals/memory/test_cohort.py",
+        "evals/memory/test_delivery.py",
+        "evals/memory/test_trial.py",
+        "evals/memory/test_gain51.py"
+      ]
     }
   ],
   "artifacts": [

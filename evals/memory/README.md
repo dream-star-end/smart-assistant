@@ -93,6 +93,8 @@ python3 -B trial.py score personal cases.jsonl /private/pack verdicts.jsonl
 3. `score` 新增 `gain51`。每项分别列三臂共同可判定题数 n 和缺测 unpaired，pairedMean 为相同分母下的比例或每题返工次数。vs.old / vs.off = 新版减对应基准，二元指标用百分点，返工用次/题；relativePct 为相对增减百分数，基准为零时为 null。风险还需看每臂 **allTotal / observed**，不因别臂缺测漏报。trace 记录题库、计划、回执与裁决摘要，原始材料只在本地保留。
 4. `overall.firstUsable` 除原严格要求外还须明确没有重复说明和误用；`required.effectiveUse` 还须正确召回、送达、实用证据和盲审正确四项同时成立，分母不是只挑已送达题。`controls` 单列冲突和无关任务的首交与误用。观察目标：相对 5.0 首交 +10 个百分点、重复说明率与每题返工数各下降 30%、必需题正确召回 ≥95%、有效采用 ≥90%、误用 ≤2%。合成、缺测或只凭投递不能宣告达到目标。
 
+5. 空答（含纯空白）有回执时，首交不可用、有效采用失败；召回仍按实际证据判断。明确未召回计失败，无法判断则保留缺测。已观测的重复说明、返工和误用照计，未观测不补零。整份回执缺失仍算缺测。这里的返工统计不同于只看非空交付的 `delivery.burden`。
+
 ## 第二批：答题评分与真实本地链路
 
 - `python3 -B evals/memory/persona_control.py "$D/ready-persona/blind.jsonl" "$D/old.hits" "$D/new.hits" > "$D/pred.jsonl"` 运行同一固定词面选择器。选择器看不到金标；对照每个候选方法必须沿用相同输入、主模型/选择器和预算。

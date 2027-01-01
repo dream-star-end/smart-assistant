@@ -6,9 +6,9 @@ from delivery import first_use
 def measures(row, arm):
     if not row or arm == "off" and any(row.get(k) is not False for k in OBS):
         return {}
+    # An empty answer fails first use, but its receipt can still establish
+    # recall, repeated instructions and rework independently.
     passed = first_use(row, arm)
-    if not row["answered"]:
-        return {"firstUsable": False, "misuse": row.get("misuse")}
 
     # A blind match by itself could be a lucky answer from the off arm.
     # A prompt reaching the model by itself says nothing about its output.

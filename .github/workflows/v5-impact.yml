@@ -134,3 +134,12 @@ jobs:
             java --version
             node --test scripts/__tests__/nativeReconcile.test.mjs
           fi
+      - name: Check matched memory scoring when affected
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! jq -e '(.flows | type == "array") and all(.flows[]; .id != "J35") and all(.unknown[]; startswith("evals/memory/") | not)' "$RUNNER_TEMP/impact.json" >/dev/null; then
+            cd evals/memory
+            python3 -B -m unittest test_bench test_cohort test_delivery test_trial test_gain51
+          fi
