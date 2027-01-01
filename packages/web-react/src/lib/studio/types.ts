@@ -237,6 +237,8 @@ export interface DirectorModelOption {
 }
 
 export interface ProvidersView {
+  /** Older masters omit this group. Only explicit false pauses a surface. */
+  filmFeatures?: Partial<Record<'preview' | 'revisions' | 'candidates' | 'review' | 'works', boolean>>
   creative?: {
     sound?: { voice: boolean }
     audioOnly?: boolean

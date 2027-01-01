@@ -426,6 +426,14 @@ export const studioApi = {
 export function studioErrorText(err: unknown): string {
   if (err instanceof StudioApiError) {
     switch (err.code) {
+      case 'STUDIO_PLAN_IMAGE_UNAVAILABLE':
+        return '当前方案还需要生成首帧，所选图片服务暂不可用。方案已保留，尚未开拍。'
+      case 'STUDIO_PLAN_VIDEO_UNAVAILABLE':
+        return '所选视频服务暂不可用。方案已保留，尚未开拍。'
+      case 'STUDIO_PLAN_VOICE_UNAVAILABLE':
+        return '请先检查本片的配音服务和音色。方案已保留，尚未开拍。'
+      case 'STUDIO_FEATURE_PAUSED':
+        return '此操作暂不可用，已有作品和已提交任务不受影响。'
       case 'STUDIO_TOOL_INPUT':
         return '请核对台词、素材和镜头内起点。独立音轨与字幕合计最多 12 条。'
       case 'STUDIO_AUDIO_QUOTA':

@@ -259,6 +259,27 @@ describe('final page export (OCV5-593 FE-6)', () => {
     expect(requestExport).not.toHaveBeenCalled()
   })
 
+  test('a legacy storyboard keeps legacy export until its first explicit saved cut', async () => {
+    const v = view([film({ id: 'legacy', ownerId: 'p', key: '1080p-burn', version: 1 })])
+    v.shots = [{ id: 'shot', ordinal: 0, status: 'ready', spec: {}, activeTakeId: 'take' }]
+    v.workflow = {
+      nodes: [{ id: 'cut', kind: 'compose_cut', config: {}, activeTakeId: 'legacy', stale: true }],
+      edges: [], timeline: { clips: [], audioTracks: [], resolution: '1080p', subtitles: 'burn' },
+    } as never
+    requestExport.mockResolvedValue({ queued: true })
+    const { rerender } = render(<FinalPage auth={auth} view={v} onOpenBoard={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: '720p' }))
+    await act(async () => { fireEvent.click(screen.getByTestId('final-export')) })
+    expect(requestExport.mock.calls[0]?.[2]).not.toHaveProperty('composeNodeId')
+    const edited = { ...v, workflow: { ...v.workflow!, timeline: {
+      ...v.workflow!.timeline, composeNodeId: 'cut', revisionId: 'r1',
+    } } }
+    rerender(<FinalPage auth={auth} view={edited} onOpenBoard={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: '720p' }))
+    await act(async () => { fireEvent.click(screen.getByTestId('final-export')) })
+    expect(requestExport.mock.calls[1]?.[2]).toMatchObject({ composeNodeId: 'cut', revisionId: 'r1' })
+  })
+
   test('branch selection pins the visible film, its review and its exported revision', async () => {
     const a = film({ id: 'fa', ownerId: 'a', version: 9 })
     a.final!.revisionId = 'a-saved'
@@ -336,7 +357,12 @@ describe('final page export (OCV5-593 FE-6)', () => {
       edges: [], timeline: { composeNodeId: 'cut', revisionId: 'rev' },
     } as never
     const onAskReview = vi.fn()
-    render(<FinalPage auth={auth} view={v} onAskReview={onAskReview} onOpenBoard={() => {}} />)
+    const { rerender } = render(<FinalPage auth={auth} view={v} reviewEnabled={false} onAskReview={onAskReview} onOpenBoard={() => {}} />)
+    expect(screen.queryByRole('button', { name: '请导演复核' })).toBeNull()
+    expect(screen.getByTestId('final-av-review')).toHaveTextContent('返修待复核')
+    expect(await screen.findByTestId('final-download')).toHaveAttribute('href', `/blob/${t.blobSha}`)
+    expect(screen.getByRole('button', { name: /定位第 2 镜/ })).toBeEnabled()
+    rerender(<FinalPage auth={auth} view={v} onAskReview={onAskReview} onOpenBoard={() => {}} />)
     expect(screen.getByText('成片 v1')).toBeInTheDocument()
     expect(onAskReview).not.toHaveBeenCalled()
     fireEvent.click(await screen.findByRole('button', { name: /定位第 2 镜/ }))

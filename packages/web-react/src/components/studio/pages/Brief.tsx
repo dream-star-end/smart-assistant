@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 
-import { kindView } from '../../../hooks/useStudioProviders'
+import { kindView, probeStudio } from '../../../hooks/useStudioProviders'
 import { useDeveloperMode } from '../../../lib/developerMode'
 import {
   type ProjectDraft,
@@ -226,6 +226,24 @@ export function ModelPlanRow(props: {
   )
 }
 
+// Only block an unequivocally unconfigured first plan. The server has all
+// takes, operation-specific model selection and offline queue policy; an old
+// project with existing media must not be refused based on a cropped list.
+function missingFirstPlanServices(view: StudioProjectView, providers: ProvidersView) {
+  if (view.project.settings.awaitingReason !== 'approve_plan' || view.takes.length > 0) return []
+  const missing = (kind: MediaKind) => {
+    const channel = providers.kinds.find(row => row.kind === kind)
+    return channel && (channel.state === 'disabled' || channel.state === 'unconfigured') &&
+      !channel.providers.some(p => p.state === 'ready' || p.state === 'offline')
+  }
+  const pending = view.shots.filter(shot => shot.status === 'planned' && !shot.activeTakeId)
+  const result: string[] = []
+  if (pending.some(shot => !shot.spec.frameTakeId) && missing('image')) result.push('首帧')
+  if (pending.length && missing('video')) result.push('视频')
+  if (view.lines.some(line => line.status === 'planned' && !line.activeTakeId) && missing('voice')) result.push('配音')
+  return result
+}
+
 export function BriefPage(props: {
   auth: AuthSession
   view: StudioProjectView
@@ -235,7 +253,30 @@ export function BriefPage(props: {
   onDeleted: () => void
   onEdit?: () => void
 }) {
-  const { auth, view, providers, onProject } = props
+  const { auth, view, onProject } = props
+  const [checked, setChecked] = useState<{ previous: ProvidersView; next: ProvidersView }>()
+  const providers = checked?.previous === props.providers ? checked.next : props.providers
+  const missing = missingFirstPlanServices(view, providers)
+  const [checking, setChecking] = useState(false)
+  const recheck = async () => {
+    if (checking) return
+    const epoch = auth.snapshot().epoch
+    setChecking(true)
+    try {
+      const next = await probeStudio(auth, true)
+      if (epoch !== auth.snapshot().epoch) return
+      if (!next || !Array.isArray(next.kinds)) {
+        toast('暂时无法核对服务，方案已保留。', 'error')
+        return
+      }
+      setChecked({ previous: props.providers, next })
+      if (missingFirstPlanServices(view, next).length) toast('服务仍不可用，方案已保留。', 'info')
+    } catch {
+      if (epoch === auth.snapshot().epoch) toast('暂时无法核对服务，方案已保留。', 'error')
+    } finally {
+      if (epoch === auth.snapshot().epoch) setChecking(false)
+    }
+  }
   const { project, shots, assets } = view
   const toast = useToast()
   const [confirm, confirmEl] = useConfirm()
@@ -297,7 +338,7 @@ export function BriefPage(props: {
   }
 
   const approvePlan = async () => {
-    if (approving) return
+    if (approving || missing.length) return
     setApproving(true)
     try {
       await studioApi.approve(auth, project.id)
@@ -660,6 +701,16 @@ export function BriefPage(props: {
                 ? '先写分镜并估算费用，等你确认后再生成镜头。'
                 : '写好分镜后会自动生成镜头，按实际生成结算。'}
             </div>
+          </>
+        ) : canApprove && missing.length ? (
+          <>
+            <div className="st-cap" role="status">
+              {missing.join('、')}服务未配置，暂不能开拍。已保留分镜，当前估价可能不完整。
+            </div>
+            <button type="button" className="st-btn st-btn-lg" style={{ width: '100%' }}
+              disabled={checking} onClick={() => void recheck()}>
+              {checking ? '检查中…' : '重新检查服务'}
+            </button>
           </>
         ) : canApprove ? (
           <>

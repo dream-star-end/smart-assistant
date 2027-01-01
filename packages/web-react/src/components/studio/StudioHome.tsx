@@ -181,6 +181,7 @@ export function StudioHome(props: {
   const [aspect, setAspect] = useState<StudioAspect>('16:9')
   const [silent, setSilent] = useState(false)
   const [finishMode, setFinishMode] = useState<'auto' | 'titles' | 'plain'>('auto')
+  const worksEnabled = props.providers.filmFeatures?.works !== false
   const choices = props.providers.directorModels
   const [chosen, setChosen] = useState<string>(DEFAULT_CODEX_ENGINE_MODEL)
   const director = choices?.find((m) => m.id === chosen)
@@ -311,7 +312,7 @@ export function StudioHome(props: {
       // brief page. A start that fails leaves a draft there, with its own 全自动开始 to retry.
       try {
         await studioApi.start(auth, project.id)
-        navigate({ kind: 'project', id: project.id, page: 'board', film: true })
+        navigate({ kind: 'project', id: project.id, page: 'board', ...(worksEnabled ? { film: true as const } : {}) })
         return
       } catch (err) {
         toast(`项目已创建，但没能开拍：${studioErrorText(err)}`, 'error')
@@ -621,7 +622,7 @@ export function StudioHome(props: {
           onLoadMore={() => void loadMore()}
           onOpen={(id) => {
             const p = shown.find((item) => item.id === id)
-            const asFilm = p && (p.status !== 'draft' || p.summary?.filmTakeId || p.summary?.shotCount)
+            const asFilm = worksEnabled && p && (p.status !== 'draft' || p.summary?.filmTakeId || p.summary?.shotCount)
             navigate({ kind: 'project', id, page: 'board', ...(asFilm ? { film: true as const } : {}) })
           }}
           onRename={(p) => void renameProject(p)}

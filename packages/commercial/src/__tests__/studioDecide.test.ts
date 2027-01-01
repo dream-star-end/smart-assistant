@@ -9,6 +9,7 @@ import {
   type DTake,
   MAX_INFLIGHT_PER_PROJECT,
   decide,
+  missingPlanMedia,
   shotDone,
 } from '../media-studio/orchestrator/decide.js'
 
@@ -45,6 +46,63 @@ const dispatches = (s: DState) =>
   decide(s).flatMap((a) =>
     a.type === 'dispatch' ? [`${a.dispatch.ownerKind}:${a.dispatch.ownerId}`] : [],
   )
+
+describe('plan approval checks all remaining waves before any dispatch', () => {
+  it('rejects a missing downstream channel even when only image or voice work would start now', () => {
+    const s = state({
+      status: 'awaiting_user',
+      lines: [{ id: 'l', status: 'planned', activeTakeId: null }],
+      assets: [{ id: 'a', kind: 'scene', locked: false, blobSha: null }],
+    })
+    assert.equal(missingPlanMedia(s, () => false), 'image')
+    assert.equal(missingPlanMedia(s, op => op !== 'video.from_image'), 'video')
+    assert.equal(missingPlanMedia(s, op => op !== 'voice.tts'), 'voice')
+    assert.equal(missingPlanMedia(s, () => true), null)
+    assert.equal(missingPlanMedia({ ...s, narrationVoiceId: null }, () => true), 'voice')
+    assert.equal(missingPlanMedia(state(), op => !op.startsWith('voice') && !op.startsWith('music')), null)
+  })
+
+  it('reuses shots, voices, first frames and in-flight videos without demanding optional providers', () => {
+    const shot = state().shots[0]!
+    const s = state({
+      status: 'awaiting_user',
+      shots: [
+        { ...shot, status: 'ready', activeTakeId: 'v' },
+        { ...shot, id: 's1', ordinal: 1, status: 'generating' },
+      ],
+      lines: [{ id: 'l', status: 'ready', activeTakeId: 'spoken' }],
+      assets: [{ id: 'a', kind: 'scene', locked: true, blobSha: 'a' }],
+      takes: [
+        take({ id: 'v', ownerKind: 'shot_video' }),
+        take({ id: 'in-flight', ownerKind: 'shot_video', ownerId: 's1', status: 'queued', blobSha: null }),
+      ],
+    })
+    assert.equal(missingPlanMedia(s, () => false), null)
+    const frameOnly = state({
+      shots: [{ ...shot, frameTakeId: 't' }],
+      takes: [take({}), take({ id: 'old', ownerKind: 'shot_video' })],
+      qa: { bible: true, shot_frame: true, shot_video: false },
+    })
+    assert.equal(missingPlanMedia(frameOnly, op => op === 'video.from_image'), null)
+    assert.equal(missingPlanMedia(frameOnly, () => false), 'video')
+  })
+
+  it('honours redo windows and excludes only providers that failed in the applicable window', () => {
+    const s = state({
+      shots: [{ ...state().shots[0]!, redo: { frame: 2, video: 2 } }],
+      takes: [
+        take({}), take({ id: 'old', ownerKind: 'shot_video' }),
+        take({ id: 'f', version: 2, provider: 'bad', status: 'failed', blobSha: null }),
+      ],
+    })
+    assert.equal(missingPlanMedia(s, (op, excluded, shotId) => {
+      assert.equal(op, 'image.generate')
+      assert.equal(shotId, 's0')
+      assert.deepEqual(excluded, ['bad'])
+      return false
+    }), 'image')
+  })
+})
 
 describe('decide (OCV5-591 A2-1a)', () => {
   it('pauses provider availability failures before any dispatch, including with alternative providers', () => {

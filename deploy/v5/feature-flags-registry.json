@@ -32,6 +32,51 @@
       "description": "Deployment capability toggle enabling Media Studio subsystem when provider keys are configured"
     },
     {
+      "name": "OC_STUDIO_FILM_PREVIEW",
+      "owner": "@dream-star-end",
+      "createdAt": "2027-01-01",
+      "expireAt": null,
+      "permanent": true,
+      "scope": "packages/commercial/src/configRegistry/specs/runtimeKnobs.ts",
+      "description": "长期独立停用保护：分镜预演（仅使用已有素材，不启动生成）；仅控制新请求，回退时保留已接任务与素材。"
+    },
+    {
+      "name": "OC_STUDIO_FILM_REVISIONS",
+      "owner": "@dream-star-end",
+      "createdAt": "2027-01-01",
+      "expireAt": null,
+      "permanent": true,
+      "scope": "packages/commercial/src/configRegistry/specs/runtimeKnobs.ts",
+      "description": "长期独立停用保护：剪辑修订新写入（不影响历史读取和既有成片导出）；仅控制新请求，回退时保留已接任务与素材。"
+    },
+    {
+      "name": "OC_STUDIO_FILM_CANDIDATES",
+      "owner": "@dream-star-end",
+      "createdAt": "2027-01-01",
+      "expireAt": null,
+      "permanent": true,
+      "scope": "packages/commercial/src/configRegistry/specs/runtimeKnobs.ts",
+      "description": "长期独立停用保护：候选比较与采纳新请求（保留已选版本）；仅控制新请求，回退时保留已接任务与素材。"
+    },
+    {
+      "name": "OC_STUDIO_FILM_REVIEW",
+      "owner": "@dream-star-end",
+      "createdAt": "2027-01-01",
+      "expireAt": null,
+      "permanent": true,
+      "scope": "packages/commercial/src/configRegistry/specs/runtimeKnobs.ts",
+      "description": "长期独立停用保护：工作流审片新请求（不关闭内容安全检查）；仅控制新请求，回退时保留已接任务与素材。"
+    },
+    {
+      "name": "OC_STUDIO_FILM_WORKS",
+      "owner": "@dream-star-end",
+      "createdAt": "2027-01-01",
+      "expireAt": null,
+      "permanent": true,
+      "scope": "packages/commercial/src/configRegistry/specs/runtimeKnobs.ts",
+      "description": "长期独立停用保护：作品视图入口（保留原画布）；仅控制新请求，回退时保留已接任务与素材。"
+    },
+    {
       "name": "OC_MUSE_BRIDGE_ENABLED",
       "owner": "@dream-star-end",
       "createdAt": "2026-11-22",

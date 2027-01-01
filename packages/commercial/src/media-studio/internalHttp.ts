@@ -20,6 +20,7 @@ import { getStudioVoiceService, parseVoiceSearchQuery } from './voices/index.js'
 import { audioDurationMs } from './music/audioLength.js'
 import { parseMusicQuery } from './httpContext.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS } from './providers/types.js'
+import { studioFilmFeatures } from './workflow/filmFeatures.js'
 import { enqueueWorkflowRun } from './workflow/runner.js'
 import {
   type StudioWorkflowStore,
@@ -289,7 +290,7 @@ async function handleStatusAndBlob(c: RouteCtx): Promise<boolean> {
     }
     await studio.creative?.prepareSound?.(uid)
     const creative = enrichCreativeCapabilities(studio, uid) ?? null
-    sendJson(res, 200, { enabled: true, providers, directorModels, creative, templates, nodeKinds: Object.values(WORKFLOW_NODE_SPECS) })
+    sendJson(res, 200, { enabled: true, filmFeatures: studioFilmFeatures(uid), providers, directorModels, creative, templates, nodeKinds: Object.values(WORKFLOW_NODE_SPECS) })
     return true
   }
   if (method === 'GET' && sub === '/voices') {

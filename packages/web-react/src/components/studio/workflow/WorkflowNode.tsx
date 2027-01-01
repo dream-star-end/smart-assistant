@@ -39,6 +39,7 @@ import {
 import { useBlobUrl } from "../../../hooks/useBlobUrl";
 import { useDeveloperMode } from "../../../lib/developerMode";
 import { isImeComposingKeyEvent } from "../../../lib/ime";
+import { filmNodePaused, pausedFilmNode } from "../../../lib/studio/filmState";
 import { formatModelPricing, workflowFailureText, workflowResultUncertain } from "../../../lib/studio/format";
 import { userFacingError } from "../../../lib/userErrorView";
 import type {
@@ -664,6 +665,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
 
   // Elapsed wait timer while node is queued or running
   const isBusy = node.status === "running" || node.status === "queued";
+  const paused = pausedFilmNode(node, allNodes, allEdges, providers);
   const [elapsedSec, setElapsedSec] = useState(0);
   useEffect(() => {
     if (!isBusy) {
@@ -695,7 +697,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   };
 
   const commitText = () => {
-    if (textDraft !== serverText) {
+    if (textDraft !== serverText && !(paused && node.kind === "qa_inspect")) {
       void patchConfig({ [textFieldKey]: textDraft });
     }
   };
@@ -736,7 +738,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   };
 
   const handleRunAction = async (mode: "single" | "downstream") => {
-    if (mixedFrames || awaitingChoice) return;
+    if (paused || mixedFrames || awaitingChoice) return;
     if (soundSelected && !soundReady) {
       setValidationError("请刷新服务状态，或手动选择其他服务。");
       return;
@@ -903,8 +905,11 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   const videoModel = video ? selectedVideo(providers, props.projectSettings, provider, model) : undefined;
   const mixedFrames = video && isFlowVideo(videoModel, provider) &&
     ports.includes("image_ref") && (endFrame || ports.includes("image"));
+  // Only a previously applied legacy choice may be displayed as selected.
+  const selectedCompareSlot = node.config.selectedSlot === undefined
+    ? asString(node.outputData?.selectedSlot) : asString(node.config.selectedSlot);
   const awaitingChoice = node.kind === "compare_select" &&
-    !compareSlots.some(slot => slot.upstream && slot.slotId === asString(node.config.selectedSlot, "in_a"));
+    !compareSlots.some(slot => slot.upstream && slot.slotId === selectedCompareSlot);
   const range = videoRange(videoModel, endFrame);
   const duration = asNumber(node.config.durationSec, range.defaultSec);
   const durationOptions = range.seconds.length <= 5 ? range.seconds :
@@ -2004,6 +2009,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             <textarea
               rows={2}
               className={WF_TEXTAREA}
+              readOnly={paused}
               placeholder="视觉质检标准…"
               aria-label="质检标准"
               value={textDraft}
@@ -2041,17 +2047,17 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         {/* 9. compare_select */}
         {node.kind === "compare_select" && (
           <div className="space-y-1.5">
-            {awaitingChoice && (
+            {awaitingChoice && !paused && (
               <p role="status" className="text-caption text-muted">先看候选，采纳一版后再运行下游。</p>
             )}
             <div className="grid grid-cols-2 gap-1.5">
               {compareSlots.map((slot) => {
-                const isSelected = !!slot.upstream && asString(node.config.selectedSlot, "in_a") === slot.slotId;
+                const isSelected = !!slot.upstream && selectedCompareSlot === slot.slotId;
                 return (
                   <button
                     key={slot.slotId}
                     type="button"
-                    disabled={isBusy || !slot.upstream || slot.upstream.stale || (!slot.take &&
+                    disabled={paused || isBusy || !slot.upstream || slot.upstream.stale || (!slot.take &&
                       !slot.upstream.outputData && !slot.upstream.config.text)}
                     aria-pressed={isSelected}
                     aria-label={`采纳方案 ${slot.short}${slot.upstream ? ` ${slot.upstream.label}` : ""}`}
@@ -2178,11 +2184,20 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         )}
       </div>
 
+      {paused && (
+        <p className="px-2 py-1 text-caption text-muted">
+          {node.kind === "compare_select" ? "候选选择已暂停，已采纳的结果仍可用于下游。" :
+            node.kind === "qa_inspect" ? "新审片已暂停，已有报告仍可查看。" :
+            node.kind === "compose_cut" ? "自动精剪或审片已暂停，已生成的成片仍可下载。" : "新增候选生成已暂停。"}
+        </p>
+      )}
       <WorkflowNodeFooter
         node={node}
+        paused={paused}
+        canDuplicate={!filmNodePaused(node.kind, providers?.filmFeatures)}
         upstreamCanceled={upstreamCanceled}
         hasVideoOutput={Boolean(previewTake?.blobSha || asString(node.outputData?.blobSha))}
-        isBusy={isBusy || mixedFrames || awaitingChoice}
+        isBusy={paused || isBusy || mixedFrames || awaitingChoice}
         onRunAction={handleRunAction}
         onContinueFromLastFrame={onContinueFromLastFrame}
         onAskDirector={onAskDirector}
@@ -2207,7 +2222,7 @@ function WorkflowNodeStatusBanners({
   node: WorkflowNodeModel;
   upstreamCanceled?: boolean;
   hasVideoOutput: boolean;
-  onRunSingle: () => void;
+  onRunSingle?: () => void;
   onContinueFromLastFrame?: (nodeId: string) => void;
 }) {
   return (
@@ -2227,6 +2242,7 @@ function WorkflowNodeStatusBanners({
           </span>
           <button
             type="button"
+            disabled={!onRunSingle}
             onClick={onRunSingle}
             className="inline-flex flex-none items-center gap-1 rounded-md bg-danger px-2 py-1 text-caption font-semibold text-danger-fg hover:opacity-90"
           >
@@ -2257,6 +2273,8 @@ function WorkflowNodeStatusBanners({
 
 function WorkflowNodeFooter({
   node,
+  paused,
+  canDuplicate,
   upstreamCanceled,
   hasVideoOutput,
   isBusy,
@@ -2269,6 +2287,8 @@ function WorkflowNodeFooter({
   node: WorkflowNodeModel;
   upstreamCanceled?: boolean;
   hasVideoOutput: boolean;
+  paused: boolean;
+  canDuplicate: boolean;
   isBusy: boolean;
   onRunAction: (mode: "single" | "downstream") => void;
   onContinueFromLastFrame?: (nodeId: string) => void;
@@ -2282,7 +2302,7 @@ function WorkflowNodeFooter({
         node={node}
         upstreamCanceled={upstreamCanceled}
         hasVideoOutput={hasVideoOutput}
-        onRunSingle={() => onRunAction("single")}
+        onRunSingle={paused ? undefined : () => onRunAction("single")}
         onContinueFromLastFrame={onContinueFromLastFrame}
       />
       <div
@@ -2323,6 +2343,7 @@ function WorkflowNodeFooter({
         <div className="flex-1" />
         <button
           type="button"
+          disabled={!canDuplicate}
           onClick={() => onDuplicateNode(node.id)}
           title="复制节点"
           aria-label={`复制 ${node.label}`}

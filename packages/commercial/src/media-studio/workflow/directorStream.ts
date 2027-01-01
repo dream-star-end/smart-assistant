@@ -24,6 +24,7 @@ import {
 import type { ComposeRunnerLike } from '../orchestrator/compose.js'
 import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
 import { directorModelOf } from '../orchestrator/directorModel.js'
+import { requireFilmFeature, studioFilmFeatures } from './filmFeatures.js'
 import { runDirectorVideoInspect } from './directorVideoInspect.js'
 import { editorTimelineForCut, runStudioEditorAgent } from './editorAgent.js'
 import { grokCharged } from '../providers/charges.js'
@@ -1792,6 +1793,7 @@ export async function executeDirectorTool(
     }
 
     if (call.tool === 'inspect_video') {
+      requireFilmFeature(studioFilmFeatures(userId), 'review')
       const args = call.args ?? {}
       return await runDirectorVideoInspect({
         pool,
@@ -1812,6 +1814,8 @@ export async function executeDirectorTool(
     }
 
     if (call.tool === 'run_editor_agent') {
+      // Reject before the billable editor call, not at the ensuing save.
+      requireFilmFeature(studioFilmFeatures(userId), 'revisions')
       return await executeRunEditorAgentTool(call.args ?? {}, ctx)
     }
 

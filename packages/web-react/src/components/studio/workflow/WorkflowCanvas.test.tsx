@@ -4,6 +4,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { __resetBlobTickets } from "../../../hooks/useBlobUrl";
+import { pausedFilmNode } from "../../../lib/studio/filmState";
 import { createMemoryAuthSession } from "../../../lib/authSession";
 import { studioWorkflowApi } from "../../../lib/studio/workflowApi";
 import { __resetStudioVoicesCache, studioApi } from "../../../lib/studio/api";
@@ -1445,6 +1446,11 @@ describe("StudioTimelineEditor", () => {
       expect(onExportCompose).toHaveBeenCalledWith("cut1", expect.objectContaining({ resolution: "1080p" })),
     );
 
+    // An unversioned callback must not rehydrate the old input between save and export.
+    const exported = onExportCompose.mock.calls[0]![1] as WorkflowTimeline;
+    expect(exported.clips).toEqual(savedArg.clips);
+    expect(exported.audioTracks).toEqual(savedArg.audioTracks);
+
     // Removing a clip allows re-adding it from canvas video nodes
     fireEvent.click(screen.getByRole("button", { name: "移除 镜头 02" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
@@ -1816,6 +1822,66 @@ test("A/B starts unselected, rejects empty ports, and marks an explicit adoption
   expect(onPatchGraph).toHaveBeenCalledWith(expect.objectContaining({
     upsertNodes: [expect.objectContaining({ id: "cmp", config: { selectedSlot: "in_b" } })],
   }));
+});
+
+test("batch and individual guards pause new candidate or AI work but permit direct renders", () => {
+  const source = makeNode("source", "gen_video");
+  const compare = makeNode("compare", "compare_select");
+  const render = makeNode("render", "compose_cut");
+  const auto = makeNode("auto", "compose_cut", { config: { editMode: "ai_first_cut" } });
+  const nodes = [source, compare, render, auto];
+  const edges = [
+    makeEdge("choice", "source", "video", "compare", "in_a"),
+    makeEdge("accepted", "compare", "out", "render", "video"),
+  ];
+  const paused = (node: WorkflowNode, filmFeatures: ProvidersView["filmFeatures"]) =>
+    pausedFilmNode(node, nodes, edges, { ...SAMPLE_PROVIDERS, filmFeatures });
+  expect(paused(source, { candidates: false })).toBe(true);
+  expect(paused(render, { candidates: false, revisions: false, review: false })).toBe(false);
+  expect(paused(auto, { revisions: false })).toBe(true);
+  expect(paused(auto, { review: false })).toBe(true);
+  expect(paused({ ...auto, config: { ...auto.config, verifyFinalCut: false } }, { review: false })).toBe(false);
+  expect(paused(auto, undefined)).toBe(false);
+});
+
+test("paused film features keep applied selections and QA reports visible without starting new work", () => {
+  const onRunNodes = vi.fn();
+  const onPatchGraph = vi.fn();
+  const graph = {
+    auth: makeAuth(), view: makeView(), selectedNodeIds: [], onSelectNodes: vi.fn(), onRunNodes, onPatchGraph,
+    nodes: [
+      makeNode("cmp", "compare_select", { label: "旧版对比", config: { selectedSlot: "in_b" } }),
+      makeNode("qa", "qa_inspect", { label: "已审镜头", status: "succeeded",
+        outputData: { passed: true, summary: "接缝平顺" } }),
+      makeNode("img", "source_asset", { config: { mediaKind: "image", blobSha: "b".repeat(64) } }),
+    ],
+    edges: [makeEdge("cmp-ref", "img", "image", "cmp", "in_b")],
+  };
+  const { rerender } = render(<WorkflowCanvas {...graph} providers={{
+    ...SAMPLE_PROVIDERS, filmFeatures: { candidates: false, review: false },
+  }} />);
+  const b = screen.getByRole("button", { name: /采纳方案 B/ });
+  const run = (id: string) => document.querySelector<HTMLButtonElement>(
+    `[data-node-id="${id}"] button[title="仅运行此节点"]`,
+  )!;
+  expect(b).toBeDisabled();
+  expect(b).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByText("质检通过")).toBeInTheDocument();
+  expect(screen.getByLabelText("复制 旧版对比")).toBeDisabled();
+  expect(run("cmp")).toBeDisabled();
+  expect(run("qa")).toBeDisabled();
+  expect(run("img")).toBeEnabled();
+  fireEvent.click(run("cmp"));
+  fireEvent.click(run("qa"));
+  fireEvent.click(b);
+  expect(onPatchGraph).not.toHaveBeenCalled();
+  expect(onRunNodes).not.toHaveBeenCalled();
+  rerender(<WorkflowCanvas {...graph} providers={{ ...SAMPLE_PROVIDERS, filmFeatures: { review: false } }} />);
+  expect(run("cmp")).toBeEnabled();
+  expect(run("qa")).toBeDisabled();
+  expect(screen.getByRole("button", { name: /采纳方案 B/ })).toBeEnabled();
+  rerender(<WorkflowCanvas {...graph} providers={SAMPLE_PROVIDERS} />);
+  expect(run("qa")).toBeEnabled();
 });
 
 test("Flow source conflicts are explained before running an old graph", () => {

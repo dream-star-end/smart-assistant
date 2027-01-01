@@ -44,6 +44,7 @@ import {
   notFound,
 } from './httpContext.js'
 import { uploadMusic, uploadProjectAsset } from './httpUploads.js'
+import { studioFilmFeatures } from './workflow/filmFeatures.js'
 import { matchWorkflowRoute } from './httpWorkflow.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS } from './providers/types.js'
 import {
@@ -101,6 +102,7 @@ async function describeProvidersResponse(
   const creative = enrichCreativeCapabilities(studio, user.id)
   return {
     ...base,
+    filmFeatures: studioFilmFeatures(user.id),
     ...(directorModels ? { directorModels } : {}),
     ...(creative ? { creative } : {}),
   }

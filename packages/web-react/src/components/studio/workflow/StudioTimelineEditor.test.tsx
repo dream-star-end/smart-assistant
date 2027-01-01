@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createMemoryAuthSession } from "../../../lib/authSession";
 import type { StudioProjectView } from "../../../lib/studio/types";
@@ -48,6 +48,61 @@ function scene(timeline: WorkflowTimeline = {
 }
 
 describe("精剪和直接合成使用同一个时钟", () => {
+  test("暂停修订不清空未保存草稿，恢复后仍按原版本保存", async () => {
+    const props = scene();
+    const restore = vi.fn();
+    const onDirtyChange = vi.fn();
+    const { rerender } = render(<StudioTimelineEditor {...props} onRestoreRevision={restore} onDirtyChange={onDirtyChange} />);
+    fireEvent.change(screen.getByLabelText("入点"), { target: { value: "1.2" } });
+    rerender(<StudioTimelineEditor {...props} onRestoreRevision={restore} onDirtyChange={onDirtyChange} revisionsEnabled={false} />);
+    expect(screen.getByText(/精剪暂时只读/)).toBeVisible();
+    expect(screen.getByLabelText("播放预览")).toBeEnabled();
+    expect(screen.getByLabelText("预览第 2 段：b")).toBeEnabled();
+    expect(screen.getByLabelText("入点")).toBeDisabled();
+    expect(screen.getByLabelText("移除 a")).toBeDisabled();
+    expect(screen.getByLabelText("vo1 起始时间")).toBeDisabled();
+    expect(screen.getByLabelText("恢复历史剪辑")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "保存剪辑" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "合成导出成片" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("恢复历史剪辑"), { target: { value: "previous" } });
+    fireEvent.click(screen.getByText("保存剪辑"));
+    fireEvent.click(screen.getByText("合成导出成片"));
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(restore).not.toHaveBeenCalled();
+    expect(props.onSaveTimeline).not.toHaveBeenCalled();
+    expect(props.onExportCompose).not.toHaveBeenCalled();
+    rerender(<StudioTimelineEditor {...props} onRestoreRevision={restore} onDirtyChange={onDirtyChange} />);
+    expect(screen.getByLabelText("入点")).toHaveValue(1.2);
+    fireEvent.click(screen.getByText("保存剪辑"));
+    await screen.findByText("已保存");
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+    expect(props.onSaveTimeline.mock.calls[0]![0]).toMatchObject({
+      revisionId: "current", clips: [expect.objectContaining({ inSec: 1.2 }), expect.anything()],
+    });
+  });
+
+  test("导出回执晚到不会清空其间提交的新编辑，再存时带回执版本", async () => {
+    const props = scene();
+    const onDirtyChange = vi.fn();
+    let finish!: (value: WorkflowTimeline) => void;
+    props.onExportCompose.mockReturnValue(new Promise<WorkflowTimeline>(resolve => { finish = resolve; }));
+    render(<StudioTimelineEditor {...props} onDirtyChange={onDirtyChange} />);
+    fireEvent.click(screen.getByText("合成导出成片"));
+    const submitted = props.onExportCompose.mock.calls[0]![1] as WorkflowTimeline;
+    // Emulate a queued input event landing at the request boundary.
+    fireEvent.click(screen.getByLabelText("移除 b"));
+    await act(async () => { finish({ ...submitted, revisionId: "submitted" }); });
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByText("未保存")).toBeVisible();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByText("保存剪辑"));
+    await screen.findByText("已保存");
+    expect(props.onSaveTimeline.mock.calls[0]![0]).toMatchObject({
+      revisionId: "submitted", clips: [expect.objectContaining({ nodeId: "a" })],
+    });
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+  });
+
   test("首次打开保持叠化和逐镜旁白，竖版与外挂字幕随本次导出", async () => {
     const props = scene();
     render(<StudioTimelineEditor {...props} />);

@@ -1,4 +1,28 @@
-import { ACTIVE_STATUSES, type StudioProject, type StudioProjectView, type StudioStatus } from './types'
+import { ACTIVE_STATUSES, type ProvidersView, type StudioProject, type StudioProjectView, type StudioStatus } from './types'
+import type { WorkflowEdge, WorkflowNode, WorkflowNodeKind } from './workflowTypes'
+
+export function filmNodePaused(kind: WorkflowNodeKind, features?: ProvidersView['filmFeatures']) {
+  return (kind === 'compare_select' && features?.candidates === false) ||
+    (kind === 'qa_inspect' && features?.review === false)
+}
+
+/** Mirrors server admission for new requests. Never apply this to an accepted job or a receipt lookup. */
+export function pausedFilmNode(
+  node: WorkflowNode, nodes: readonly WorkflowNode[], edges: readonly WorkflowEdge[], providers?: ProvidersView,
+): boolean {
+  const features = providers?.filmFeatures
+  if (!features) return false
+  if (filmNodePaused(node.kind, features)) return true
+  if (node.kind === 'compose_cut') {
+    const mode = typeof node.config.editMode === 'string' ? node.config.editMode.trim() : ''
+    if (mode === 'ai_first_cut' || mode === 'ai_always') {
+      return features.revisions === false || (features.review === false && node.config.verifyFinalCut !== false)
+    }
+  }
+  return features.candidates === false && node.kind.startsWith('gen_') &&
+    edges.some(e => e.sourceNodeId === node.id &&
+      nodes.some(n => n.id === e.targetNodeId && n.kind === 'compare_select'))
+}
 
 /** A usable earlier film and a new attempt are independent facts. */
 export function filmState(project: StudioProject, view?: StudioProjectView) {

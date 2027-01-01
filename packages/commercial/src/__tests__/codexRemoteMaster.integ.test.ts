@@ -176,6 +176,7 @@ const expectedSuffix = [
         '20261228091500_skill_usage_platform_layer',
         '20261229095038_restore_ccb_provider_check',
         '20261230125500_remote_node_macos_support',
+        '20261231101000_studio_cut_revisions',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

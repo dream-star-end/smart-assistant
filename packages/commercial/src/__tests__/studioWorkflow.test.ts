@@ -1,3 +1,4 @@
+import { configRegistry } from '../configRegistry/index.js'
 import { pcmWave } from '../media-studio/orchestrator/creativeRunner.js'
 import { makeGrokRunner } from '../grok/application.js'
 import assert from 'node:assert/strict'
@@ -5430,5 +5431,102 @@ describe('T21 comparison receipts for downstream runs and export', () => {
     db.edges.get('e1')!.source_node_id = IMGB_ID
     db.edges.get('e2')!.source_node_id = IMGA_ID
     await blocked()
+  })
+})
+
+describe('T25 Studio film feature rollback', () => {
+  const paused = { code: 'STUDIO_FEATURE_PAUSED', status: 409 }
+  const pause = (...names: string[]) => configRegistry.applyDbSnapshot(
+    new Map(names.map(name => [`studio_film_${name}`, { value: false, updatedAt: '2027-01-01T00:00:00Z', updatedBy: null }])),
+    configRegistry.getEpoch() + 1n,
+  )
+
+  it('allows a leased wave to drain, replays receipts without recharging and rejects fresh alternatives', async () => {
+    const db = createMemoryWorkflowDb({
+      nodes: [
+        makeNodeRow(IMGA_ID, 'gen_image', 'A', { provider: 'mock-a', prompt: 'original' }),
+        makeNodeRow(CMP_ID, 'compare_select', '对比', { selectedSlot: 'in_a' }),
+      ],
+      edges: [makeEdgeRow('e1', IMGA_ID, 'image', CMP_ID, 'in_a')],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const providers = makeFakeRegistry([makeFakeImageProvider('mock-a', 12n)])
+    const deps: ExecuteDeps = { pool: db.pool, blobs: db.blobStore, providers, systemVoices: async () => [] }
+    const request = { pool: db.pool, userId: USER_ID, projectId: PROJECT_ID, store, providers,
+      mode: 'downstream' as const, nodeId: IMGA_ID, operationId: VID1_ID }
+    const receipt = await enqueueWorkflowRun(request)
+    assert.deepEqual(receipt.queuedNodeIds, [IMGA_ID])
+    const task = db.leaseTask(receipt.taskIds[0]!)
+    try {
+      pause('candidates')
+      assert.deepEqual(await enqueueWorkflowRun({ ...request, receiptOnly: true }), receipt)
+      await executeWorkflowNodeTask(deps, task, new AbortController().signal)
+      const follow = [...db.tasks.values()].find(t => t.payload.nodeId === CMP_ID)!
+      await executeWorkflowNodeTask(deps, db.leaseTask(follow.id), new AbortController().signal)
+      assert.equal(db.nodes.get(CMP_ID)?.active_take_id, db.nodes.get(IMGA_ID)?.active_take_id)
+      await assert.rejects(enqueueWorkflowRun({ ...request, mode: 'single', operationId: P1_ID }), paused)
+      await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [{ id: CMP_ID, config: { selectedSlot: 'in_b' } }],
+      }), paused)
+      assert.equal(db.project.spent_credits, 12n)
+      assert.equal(db.project.reserved_credits, 0n)
+      assert.equal(db.tasks.size, 2)
+    } finally {
+      pause()
+    }
+    assert.deepEqual(await enqueueWorkflowRun(request), receipt)
+    assert.equal(db.tasks.size, 2)
+  })
+
+  it('leaves selected inputs and stored edits readable for direct export; no fresh edit or review', async () => {
+    const db = createMemoryWorkflowDb({
+      nodes: [
+        { ...makeNodeRow(IMGA_ID, 'gen_video', 'A', {}, 'succeeded'), active_take_id: IMGA_ID,
+          output_data: { blobSha: 'a' } },
+        makeNodeRow(CMP_ID, 'compare_select', '对比', { selectedSlot: 'in_a' }),
+        makeNodeRow(VID1_ID, 'compose_cut', '成片', {}),
+      ],
+      edges: [makeEdgeRow('e1', IMGA_ID, 'video', CMP_ID, 'in_a'),
+        makeEdgeRow('e2', CMP_ID, 'out', VID1_ID, 'video')],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const ctx = { pool: db.pool, userId: USER_ID, projectId: PROJECT_ID, store }
+    await enqueueWorkflowRun({ ...ctx, mode: 'single', nodeId: CMP_ID })
+    const saved = await store.patchGraph(USER_ID, PROJECT_ID, { timeline: {
+      composeNodeId: VID1_ID, clips: [], audioTracks: [], audioMode: 'manual',
+      resolution: '720p', subtitles: 'srt',
+    } })
+    assert.ok(saved.timeline.revisionId)
+    try {
+      pause('revisions', 'review', 'candidates')
+      const graph = await store.getGraph(USER_ID, PROJECT_ID)
+      assert.deepEqual(graph.timeline, saved.timeline)
+      assert.equal(graph.cutHistory?.[0]?.revisionId, saved.timeline.revisionId)
+      await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, {
+        expectedRevisionId: saved.timeline.revisionId, restoreRevisionId: saved.timeline.revisionId,
+      }), paused)
+      await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, {
+        timeline: { ...saved.timeline, editedBy: 'editor_agent' },
+      }), paused)
+      await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [{ id: P1_ID, kind: 'qa_inspect' }],
+      }), paused)
+      for (const tool of ['run_editor_agent', 'inspect_video'] as const) {
+        const r = await executeDirectorTool({ tool, args: {} }, ctx)
+        assert.equal(r.ok, false)
+        assert.match(r.summary, /暂时停用/)
+      }
+      db.nodes.get(VID1_ID)!.config = { editMode: 'ai_always' }
+      await assert.rejects(enqueueWorkflowRun({ ...ctx, mode: 'dirty' }), paused)
+      assert.equal(db.tasks.size, 0)
+      db.nodes.get(VID1_ID)!.config = { editMode: 'direct' }
+      const exportRun = await enqueueWorkflowRun({ ...ctx, mode: 'dirty' })
+      assert.deepEqual(exportRun.queuedNodeIds, [VID1_ID])
+      assert.equal(db.tasks.size, 1)
+    } finally {
+      pause()
+    }
+    const next = await store.patchGraph(USER_ID, PROJECT_ID, { timeline: { ...saved.timeline, subtitles: 'none' } })
+    assert.notEqual(next.timeline.revisionId, saved.timeline.revisionId)
   })
 })

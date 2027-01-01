@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useBlobUrl } from '../../hooks/useBlobUrl'
+import { type ClipTrial, branchTimeline, planClipTrial } from '../../lib/studio/clipTrial'
 import {
   type PreviewFrame,
   type PreviewVoice,
@@ -20,9 +21,14 @@ import {
 } from '../../lib/studio/filmPreview'
 import { formatTimecode } from '../../lib/studio/format'
 import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
-import type { WorkflowNode } from '../../lib/studio/workflowTypes'
+import type {
+  WorkflowGraphPatch,
+  WorkflowNode,
+  WorkflowTimeline,
+} from '../../lib/studio/workflowTypes'
 import type { AuthSession } from '../../lib/types'
 import { Button } from '../ui/Button'
+import { StudioClipTrial } from './StudioClipTrial'
 
 export interface StudioFilmPreviewProps {
   auth: AuthSession
@@ -31,6 +37,8 @@ export interface StudioFilmPreviewProps {
   onOpenTimeline?: (composeId?: string) => void
   preferredComposeId?: string
   onComposeChange?: (id: string) => void
+  previewEnabled?: boolean
+  onPatchCut?: (patch: WorkflowGraphPatch) => Promise<{ timeline: WorkflowTimeline }>
 }
 
 const tap = 'min-h-11 @[640px]/preview:min-h-8 px-2'
@@ -77,7 +85,7 @@ export function StudioFilmPreview(props: StudioFilmPreviewProps) {
         )}
         {(cut || cuts.length <= 1) && (
           <FilmPlayer
-            key={`${auth.snapshot().epoch}:${view.project.id}:${cut?.id ?? ''}`}
+            key={`${auth.snapshot().epoch}:${view.project.id}:${cut?.id ?? ''}:${props.previewEnabled !== false}`}
             {...props}
             cut={cut}
             film={film}
@@ -94,12 +102,17 @@ function FilmPlayer({
   cut,
   film,
   onAskDirector,
+  onPatchCut,
+  previewEnabled = true,
   onOpenTimeline,
 }: StudioFilmPreviewProps & {
   cut?: WorkflowNode
   film?: StudioTake
 }) {
-  const board = useMemo(() => filmBoard(view, cut), [view, cut])
+  const board = useMemo(
+    () => (previewEnabled ? filmBoard(view, cut) : { duration: 0, frames: [], voices: [] }),
+    [view, cut, previewEnabled],
+  )
   const { duration, frames, voices } = board
   const [mode, setMode] = useState<'film' | 'board'>(film ? 'film' : 'board')
   const [running, setRunning] = useState(false)
@@ -108,6 +121,18 @@ function FilmPlayer({
   const [failed, setFailed] = useState<string>()
   const [playhead, setPlayhead] = useState({ id: '', sec: 0 })
   const [side, setSide] = useState<{ key: string; number: number }>()
+  const [proposal, setProposal] = useState<{ trial: ClipTrial; at: number; filmId?: string }>()
+  const [accepted, setAccepted] = useState<{ revisionId: string; prior: string }>()
+  const [notice, setNotice] = useState('')
+  const [saving, setSaving] = useState(false)
+  const owner = useRef(0)
+  const writing = useRef(false)
+  useEffect(
+    () => () => {
+      owner.current++
+    },
+    [],
+  )
   const video = useRef<HTMLVideoElement>(null)
   const showing = !!film && (mode === 'film' || !frames.length)
   const url = useBlobUrl(auth, showing ? film.blobSha : null)
@@ -130,6 +155,7 @@ function FilmPlayer({
   const jump = useCallback(
     (index: number) => {
       video.current?.pause()
+      setProposal(undefined)
       setMode('board')
       setRunning(false)
       setAt(frames[index]!.startSec)
@@ -157,6 +183,107 @@ function FilmPlayer({
   useEffect(() => {
     if (showing || at >= duration) setRunning(false)
   }, [at, duration, showing])
+  const canTrim =
+    previewEnabled &&
+    !!onPatchCut &&
+    cut &&
+    branchTimeline(view, cut)?.revisionId &&
+    view.project.settings.awaitingReason !== 'approve_plan'
+  const offer = () => {
+    const point = showing ? video.current?.currentTime : time
+    if (!cut || point === undefined || writing.current) return
+    video.current?.pause()
+    setRunning(false)
+    const trial = planClipTrial(view, cut, showing ? film : undefined, spans, point, targetNumber)
+    setNotice(typeof trial === 'string' ? trial : '')
+    setProposal(
+      typeof trial === 'string'
+        ? undefined
+        : { trial, at: point, filmId: showing ? film.id : undefined },
+    )
+  }
+  const save = async (side?: 'head' | 'tail') => {
+    const graph = view.workflow
+    if (!graph || !cut || !onPatchCut || writing.current) return
+    const head = graph.timeline.revisionId
+    let patch: WorkflowGraphPatch
+    if (side && proposal) {
+      const trial = proposal.trial
+      const latest = planClipTrial(
+        view,
+        cut,
+        showing ? film : undefined,
+        spans,
+        proposal.at,
+        trial.number,
+      )
+      if (
+        typeof latest === 'string' ||
+        trial.head !== head ||
+        latest.prior !== trial.prior ||
+        latest.sha !== trial.sha ||
+        proposal.filmId !== (showing ? film.id : undefined) ||
+        latest.options[side]?.start !== trial.options[side]?.start ||
+        latest.options[side]?.end !== trial.options[side]?.end ||
+        !latest.options[side]
+      ) {
+        setProposal(undefined)
+        setNotice('当前版本或素材已变化，请重新试剪。')
+        return
+      }
+      patch = {
+        timeline: latest.options[side].timeline,
+        expectedRevisionId: head,
+        expectedNodeIds: graph.nodes.map((n) => n.id),
+      }
+    } else if (!side && accepted && head === accepted.revisionId) {
+      patch = { restoreRevisionId: accepted.prior, expectedRevisionId: accepted.revisionId }
+    } else return
+    const epoch = auth.snapshot().epoch
+    const token = ++owner.current
+    const currentOwner = () => owner.current === token && auth.snapshot().epoch === epoch
+    writing.current = true
+    setSaving(true)
+    setNotice('')
+    try {
+      const { timeline } = await onPatchCut(patch)
+      if (!currentOwner()) return
+      if (!timeline.revisionId || timeline.revisionId === head || timeline.composeNodeId !== cut.id)
+        throw new Error('missing cut receipt')
+      setAccepted(
+        side && proposal
+          ? { revisionId: timeline.revisionId, prior: proposal.trial.prior }
+          : undefined,
+      )
+      setProposal(undefined)
+      setNotice(side ? '试剪已保存，原成片未替换。' : '已恢复试剪前的剪辑。')
+      video.current?.pause()
+      setMode('board')
+      setRunning(false)
+      if (proposal) setAt(proposal.at)
+    } catch {
+      if (currentOwner()) {
+        setProposal(undefined)
+        setNotice('未确认保存结果，请刷新核对剪辑版本。')
+      }
+    } finally {
+      if (currentOwner()) {
+        writing.current = false
+        setSaving(false)
+      }
+    }
+  }
+  useEffect(() => {
+    if (
+      proposal &&
+      !saving &&
+      (proposal.filmId !== (showing ? film.id : undefined) ||
+        proposal.trial.head !== view.workflow?.timeline.revisionId ||
+        running)
+    ) {
+      setProposal(undefined)
+    }
+  }, [proposal, saving, showing, film, view.workflow?.timeline.revisionId, running])
   const annotate = () => {
     const point = showing ? video.current?.currentTime : time
     if (point === undefined || !Number.isFinite(point)) return
@@ -177,9 +304,16 @@ function FilmPlayer({
     return (
       <div className="oc-surface-recessed flex min-h-44 flex-col items-center justify-center gap-2 rounded-xl p-5 text-center text-body text-muted">
         <Clapperboard size={22} />
-        {view.project.status === 'planning'
-          ? '分镜规划中，完成后可在这里预演'
-          : '添加分镜后，可用已有画面与旁白预演'}
+        {!previewEnabled
+          ? '还没有可播放的成片。'
+          : view.project.status === 'planning'
+            ? '分镜规划中，完成后可在这里预演'
+            : '添加分镜后，可用已有画面与旁白预演'}
+        {onOpenTimeline && cut && (
+          <Button size="sm" className={tap} variant="ghost" onClick={() => onOpenTimeline(cut.id)}>
+            精剪
+          </Button>
+        )}
       </div>
     )
   }
@@ -246,6 +380,7 @@ function FilmPlayer({
                 src={url}
                 aria-label={`成片 v${film.version}`}
                 className="h-full w-full object-contain"
+                onPlay={() => setProposal(undefined)}
                 onError={() => setFailed(url)}
                 onLoadedMetadata={(e) => {
                   if (playhead.id === film.id && playhead.sec > 0)
@@ -253,7 +388,10 @@ function FilmPlayer({
                 }}
                 onPause={(e) => setPlayhead({ id: film.id, sec: e.currentTarget.currentTime })}
                 onTimeUpdate={(e) => setPlayhead({ id: film.id, sec: e.currentTarget.currentTime })}
-                onSeeked={(e) => setPlayhead({ id: film.id, sec: e.currentTarget.currentTime })}
+                onSeeked={(e) => {
+                  setProposal(undefined)
+                  setPlayhead({ id: film.id, sec: e.currentTarget.currentTime })
+                }}
               />
             )
           ) : (
@@ -283,7 +421,10 @@ function FilmPlayer({
                 value={time}
                 aria-label="分镜预演进度"
                 aria-valuetext={formatTimecode(time)}
-                onChange={(e) => setAt(Number(e.target.value))}
+                onChange={(e) => {
+                  setProposal(undefined)
+                  setAt(Number(e.target.value))
+                }}
                 className="h-11 min-w-0 flex-1 cursor-pointer accent-accent"
               />
               <span className="text-caption tabular-nums text-muted">
@@ -320,7 +461,7 @@ function FilmPlayer({
               ? ` · ${current.map((s) => `第 ${spans.indexOf(s) + 1} 镜`).join(' / ')}`
               : ' · 按时间定位'}
           </span>
-          {onAskDirector && seamKey && (
+          {previewEnabled && (onAskDirector || canTrim) && seamKey && (
             <select
               aria-label="接缝修改范围"
               className="min-h-11 min-w-0 max-w-full rounded-lg border border-border bg-surface px-2 text-body text-fg max-md:text-base @[640px]/preview:min-h-8"
@@ -329,7 +470,10 @@ function FilmPlayer({
                 video.current?.pause()
                 setRunning(false)
               }}
-              onChange={(e) => setSide({ key: seamKey, number: Number(e.target.value) })}
+              onChange={(e) => {
+                setProposal(undefined)
+                setSide({ key: seamKey, number: Number(e.target.value) })
+              }}
             >
               <option value={0}>接缝两侧</option>
               {current.map((s) => {
@@ -342,7 +486,20 @@ function FilmPlayer({
               })}
             </select>
           )}
-          {onAskDirector && (
+          {canTrim && !proposal && (
+            <Button
+              size="sm"
+              variant="subtle"
+              className={tap}
+              disabled={
+                saving || (!!seamKey && !targetNumber) || (showing && (!url || failed === url))
+              }
+              onClick={offer}
+            >
+              试剪此镜
+            </Button>
+          )}
+          {previewEnabled && onAskDirector && (
             <Button
               size="sm"
               className={tap}
@@ -355,6 +512,32 @@ function FilmPlayer({
             </Button>
           )}
         </div>
+        {proposal && canTrim && (
+          <StudioClipTrial
+            auth={auth}
+            trial={proposal.trial}
+            busy={saving}
+            apply={save}
+            close={() => setProposal(undefined)}
+          />
+        )}
+        {notice && (
+          <div
+            aria-live="polite"
+            className="mt-2 flex flex-wrap items-center gap-2 text-meta text-muted"
+          >
+            {notice}
+            {canTrim &&
+              accepted &&
+              !proposal &&
+              !saving &&
+              accepted.revisionId === view.workflow?.timeline.revisionId && (
+                <Button size="sm" variant="ghost" className={tap} onClick={() => void save()}>
+                  撤回试剪
+                </Button>
+              )}
+          </div>
+        )}
         {frame && (
           <div className="mt-3 space-y-1 text-body wrap-anywhere">
             <strong>{frame.title}</strong>

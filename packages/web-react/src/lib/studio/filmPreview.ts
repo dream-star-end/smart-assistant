@@ -3,6 +3,7 @@ import {
   studioTiming,
   studioTrackStart,
 } from '@openclaude/protocol/mediaGeneration'
+import { branchTimeline } from './clipTrial'
 import { finalFilms } from './final'
 import { formatTimecode } from './format'
 import { DEFAULT_SHOT_SEC, shotCard, timeline } from './model'
@@ -120,8 +121,7 @@ function shotBoard(view: StudioProjectView): FilmBoard {
  * media generation, upload or automatic branch adoption. */
 export function filmBoard(view: StudioProjectView, cut?: WorkflowNode): FilmBoard {
   const graph = view.workflow
-  const saved = graph?.timeline
-  const tl = !saved?.composeNodeId || saved.composeNodeId === cut?.id ? saved : cut && graph?.branchTimelines?.[cut.id]
+  const tl = branchTimeline(view, cut)
   const edited = tl?.clipMode === 'manual' || !!tl?.clips.length
   const nodes = graph?.nodes ?? []
   const edges = graph?.edges ?? []
@@ -216,7 +216,7 @@ export function filmBoard(view: StudioProjectView, cut?: WorkflowNode): FilmBoar
       endSec: plan.spans[i]!.endSec,
       estimated: !media(connected, clip.takeId).duration,
       description: str(origin?.config.prompt) || str(prompt?.config.text),
-      frame: differentTake ? undefined : media(image).sha ?? undefined,
+      frame: differentTake ? undefined : (media(image).sha ?? undefined),
       line: '',
     }
   })
@@ -298,16 +298,18 @@ export function previewDraft(args: {
     ? cut?.outputData?.takeId === film.id && cut.outputData.blobSha === film.blobSha
       ? str(cut.outputData.revisionId)
       : ''
-    : view.workflow?.timeline.composeNodeId === cut?.id
-      ? view.workflow?.timeline.revisionId
-      : undefined
+    : branchTimeline(view, cut)?.revisionId
+  // Keep the project and selected node in the existing director context.
+  // Use compact, searchable version references instead of asking the user to edit UUIDs.
+  const ref = (id: string) => id.replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi,
+    uuid => uuid.slice(0, 8))
   const scope = focus
     .map(
       (s) =>
-        `第 ${s.number} 镜（片段 ${JSON.stringify(s.clipId)}${s.nodeId ? `，节点 ${s.nodeId}` : ''}）`,
+        `第 ${s.number} 镜（片段 ${JSON.stringify(ref(s.clipId))}）`,
     )
     .join(' 与 ')
-  const version = film ? `成片 v${film.version}，Take ${film.id}` : '分镜预演，时间可能为估算值'
+  const version = film ? `成片 v${film.version}（${ref(film.id)}）` : '分镜预演，时间可能为估算值'
   const boundary = selected
     ? '，仅改接缝的这一侧，另一侧保持不变'
     : located.length > 1
@@ -322,7 +324,7 @@ export function previewDraft(args: {
         : undefined,
     prompt: [
       `【局部修改 · ${formatTimecode(time)} / ${Math.round(time * 1000)}ms】${scope || '此版本没有可核实的分镜定位'}${boundary}`,
-      `项目 ${view.project.id}，当前修订 ${view.project.rev}${cut ? `，合成分支 ${cut.id}` : ''}，${version}${revision ? `，剪辑版本 ${revision}` : ''}。`,
+      `${version} · 项目修订 ${view.project.rev}${cut ? `，合成分支 ${ref(cut.id)}` : ''}${revision ? `，剪辑版本 ${ref(revision)}` : ''}。`,
       '请先核对版本、镜头和锁定项，只给出局部剪辑建议与影响范围。不要改动其他镜头，暂不执行或重拍。',
       '我的意见：',
     ].join('\n'),

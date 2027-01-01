@@ -73,6 +73,7 @@ export interface StudioTimelineEditorProps {
   edges: readonly WorkflowEdge[];
   timeline: WorkflowTimeline;
   preferredComposeId?: string;
+  revisionsEnabled?: boolean;
   onRestoreRevision?: (revisionId: string) => Promise<WorkflowTimeline>;
   onSaveTimeline: (timeline: WorkflowTimeline) => unknown;
   onExportCompose: (
@@ -316,6 +317,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     edges,
     timeline,
     preferredComposeId,
+    revisionsEnabled = true,
     onSaveTimeline,
     onExportCompose,
     onFocusNode,
@@ -459,6 +461,9 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   const [restoring, setRestoring] = useState(false);
   const acknowledged = useRef<{ previous?: string } | null>(null);
   const requestSeq = useRef(0);
+  const draftGeneration = useRef(0);
+  const writesEnabled = useRef(revisionsEnabled);
+  useEffect(() => { writesEnabled.current = revisionsEnabled; }, [revisionsEnabled]);
   const owner = `${auth.snapshot().epoch}:${view.project.id}`;
   const activeOwner = useRef(owner);
   useEffect(() => {
@@ -479,12 +484,15 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     };
   }, [onDirtyChange]);
 
-  // Sync external timeline updates when user has no unsaved edits
+  // Only new project data may rehydrate the draft. Completing a save/export
+  // alone does not make the old parent snapshot authoritative again.
+  const lastHydrated = useRef(buildInitialTimeline);
   useEffect(() => {
-    if (dirty || restoring || saving || exporting) return;
+    if (dirty || restoring || saving || exporting || lastHydrated.current === buildInitialTimeline) return;
     // The mutation response can precede the next project snapshot.
     if (acknowledged.current && timeline.revisionId === acknowledged.current.previous) return;
     acknowledged.current = null;
+    lastHydrated.current = buildInitialTimeline;
     setDraft(buildInitialTimeline());
   }, [timeline.revisionId, dirty, restoring, saving, exporting, buildInitialTimeline]);
 
@@ -718,6 +726,8 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   }, [activeVideoUrl, activeSpanId, activeIsImageClip, mutedAll, keepSource, sourceGain, playing, previewMode]);
 
   const updateDraft = useCallback((updater: (prev: WorkflowTimeline) => WorkflowTimeline) => {
+    if (!writesEnabled.current) return;
+    draftGeneration.current++;
     setDraft((prev) => updater(prev));
     setDirty(true);
     setSavedFeedback(false);
@@ -849,7 +859,8 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
   const restoreRevision = async (revisionId: string) => {
     const revision = revisions.find(item => item.revisionId === revisionId);
-    if (!revision || !props.onRestoreRevision || restoring || saving || exporting) return;
+    if (!revisionsEnabled || !revision || !props.onRestoreRevision || restoring || saving || exporting) return;
+    const generation = draftGeneration.current;
     const seq = ++requestSeq.current;
     const accepted = await confirm({
       title: "恢复这版剪辑？",
@@ -857,12 +868,17 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
       confirmText: "恢复剪辑",
       danger: dirty,
     });
-    if (!accepted || seq !== requestSeq.current) return;
+    if (!accepted || seq !== requestSeq.current || !writesEnabled.current ||
+        generation !== draftGeneration.current) return;
     setRestoring(true);
     setPlaying(false);
     try {
       const next = await props.onRestoreRevision(revisionId);
       if (seq !== requestSeq.current) return;
+      if (generation !== draftGeneration.current) {
+        acceptSave(next);
+        return;
+      }
       acknowledged.current = { previous: timeline.revisionId };
       setDraft(buildInitialTimeline(next));
       setPreviewMode("clips");
@@ -882,16 +898,19 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   };
 
   const handleSave = async (): Promise<boolean> => {
-    if (saving || restoring || exporting) return false;
+    if (!revisionsEnabled || saving || restoring || exporting) return false;
+    const generation = draftGeneration.current;
     const seq = ++requestSeq.current;
     if (needsOverwrite && !(await confirmOverwrite())) return false;
-    if (seq !== requestSeq.current || activeOwner.current !== owner) return false;
+    if (seq !== requestSeq.current || activeOwner.current !== owner || !writesEnabled.current ||
+        generation !== draftGeneration.current) return false;
     setSaving(true);
     setErrorMsg(null);
     try {
       const result = await onSaveTimeline(snapshot());
       if (seq !== requestSeq.current) return false;
       acceptSave(result);
+      if (generation !== draftGeneration.current) return false;
       setDirty(false);
       setSavedFeedback(true);
       setConfirmLeave(false);
@@ -905,10 +924,12 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   };
 
   const handleExport = async () => {
-    if (exporting || saving || restoring) return;
+    if (!revisionsEnabled || exporting || saving || restoring) return;
+    const generation = draftGeneration.current;
     const seq = ++requestSeq.current;
     if (needsOverwrite && !(await confirmOverwrite())) return;
-    if (seq !== requestSeq.current || activeOwner.current !== owner) return;
+    if (seq !== requestSeq.current || activeOwner.current !== owner || !writesEnabled.current ||
+        generation !== draftGeneration.current) return;
     setExporting(true);
     setErrorMsg(null);
     try {
@@ -916,6 +937,8 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
       const result = await onExportCompose(composeNode?.id, snapshot());
       if (seq !== requestSeq.current) return;
       acceptSave(result);
+      // A late export acknowledges the submitted edit, never a subsequent one.
+      if (generation !== draftGeneration.current) return;
       setDirty(false);
       setSavedFeedback(true);
       setConfirmLeave(false);
@@ -1071,6 +1094,11 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
           </div>
         </div>
 
+        {!revisionsEnabled && (
+          <output className="px-3.5 py-1 text-meta text-muted">
+            {dirty ? "精剪暂时只读。未保存的修改仍在本页，请勿刷新。" : "精剪暂时只读，已有成片仍可查看和下载。"}
+          </output>
+        )}
         {/* Unsaved Leave Confirmation / Inline Error Banner */}
         {confirmLeave && onBackToCanvas && (
           <div
@@ -1082,7 +1110,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={saving}
+                disabled={!revisionsEnabled || saving}
                 onClick={async () => {
                   const ok = await handleSave();
                   if (ok) onBackToCanvas();
@@ -1335,7 +1363,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               </span>
             </div>
 
-            {unaddedVisualNodes.length > 0 && (
+            {revisionsEnabled && unaddedVisualNodes.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
                 <span className="text-caption text-faint">可加入：</span>
                 {unaddedVisualNodes.map((n) => (
@@ -1355,7 +1383,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
           {draft.clips.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border-strong bg-bg/50 px-4 py-5 text-center text-meta text-faint">
-              {unaddedVisualNodes.length > 0
+              {!revisionsEnabled ? "当前视频轨为空。" : unaddedVisualNodes.length > 0
                 ? "当前视频轨为空，可点击上方「可加入」按钮加入画布片段。"
                 : "当前视频轨为空，请先在画布中生成画面或视频节点后再加入时间轴。"}
             </div>
@@ -1402,7 +1430,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                       <div className="relative flex items-center gap-0.5">
                         <button
                           type="button"
-                          disabled={idx === 0}
+                          disabled={!revisionsEnabled || idx === 0}
                           onClick={() => moveClip(idx, -1)}
                           aria-label={`左移 ${clip.label}`}
                           title="左移"
@@ -1412,7 +1440,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                         </button>
                         <button
                           type="button"
-                          disabled={idx === draft.clips.length - 1}
+                          disabled={!revisionsEnabled || idx === draft.clips.length - 1}
                           onClick={() => moveClip(idx, 1)}
                           aria-label={`右移 ${clip.label}`}
                           title="右移"
@@ -1422,6 +1450,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                         </button>
                         <button
                           type="button"
+                          disabled={!revisionsEnabled}
                           onClick={() => removeClip(clip.id)}
                           aria-label={`移除 ${clip.label}`}
                           title="移除片段"
@@ -1448,7 +1477,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                   片段：{selectedClip.label}
                 </span>
                 <button type="button" className="shrink-0 text-caption text-accent hover:underline"
-                  onClick={() => duplicateClip(selectedClip)}>
+                  disabled={!revisionsEnabled} onClick={() => duplicateClip(selectedClip)}>
                   重复片段
                 </button>
                 {selectedClip.nodeId && onFocusNode && (
@@ -1462,7 +1491,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <fieldset disabled={!revisionsEnabled} className="flex min-w-0 flex-wrap items-center gap-3">
                 <label className="flex items-center gap-1.5 text-meta text-muted">
                   <span>入点 (s)</span>
                   <input
@@ -1514,13 +1543,13 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                     );
                   })}
                 </div>
-              </div>
+              </fieldset>
             </div>
           )}
         </section>
 
         {/* Audio Tracks Section (Voice / Music / SFX) */}
-        <section className="flex flex-col gap-2 px-3.5 py-2.5 border-b border-border" aria-label="音轨混音区">
+        <fieldset disabled={!revisionsEnabled} className="flex min-w-0 flex-col gap-2 px-3.5 py-2.5 border-b border-border" aria-label="音轨混音区">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-meta font-semibold text-fg">
               <Music2 size={14} className="text-accent" />
@@ -1674,7 +1703,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               })}
             </div>
           )}
-        </section>
+        </fieldset>
 
         {(overCount || overDuration) && (
           <p role="alert" className="px-3.5 py-2 text-meta text-warning">
@@ -1701,6 +1730,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 return (
                   <button
                     key={res}
+                    disabled={!revisionsEnabled}
                     type="button"
                     aria-pressed={active}
                     onClick={() => updateDraft((prev) => ({ ...prev, resolution: res }))}
@@ -1725,6 +1755,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 return (
                   <button
                     key={sub}
+                    disabled={!revisionsEnabled}
                     type="button"
                     aria-pressed={active}
                     onClick={() => updateDraft((prev) => ({ ...prev, subtitles: sub }))}
@@ -1747,7 +1778,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 aria-label="恢复历史剪辑"
                 className="max-w-36 rounded-md border border-border bg-surface px-2 py-1 text-meta text-fg"
                 value=""
-                disabled={isComposing || restoring || saving}
+                disabled={!revisionsEnabled || isComposing || restoring || saving}
                 onChange={e => void restoreRevision(e.target.value)}
               >
                 <option value="" disabled>{restoring ? "恢复中…" : "历史剪辑"}</option>
@@ -1760,7 +1791,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             )}
             <button
               type="button"
-              disabled={saving || overCount}
+              disabled={!revisionsEnabled || saving || overCount}
               onClick={() => void handleSave()}
               className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-1.5 text-meta font-semibold text-fg hover:bg-hover disabled:opacity-50"
             >
@@ -1770,7 +1801,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
             <button
               type="button"
-              disabled={isComposing || overCount || overDuration || draft.clips.length === 0}
+              disabled={!revisionsEnabled || isComposing || overCount || overDuration || draft.clips.length === 0}
               onClick={() => void handleExport()}
               className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-meta font-semibold text-accent-fg shadow-soft hover:opacity-95 disabled:opacity-45"
             >

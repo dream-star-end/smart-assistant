@@ -548,7 +548,8 @@ export async function runStudioEditorAgent(args: RunStudioEditorAgentArgs): Prom
     return { ok: false, summary: '剪辑结果与锁定片长不符，未替换现有时间轴。', composeNodeId: composeNode.id, costCredits }
   }
   let graphUpdate: RunStudioEditorAgentResult['graphUpdate']
-  const store = args.store ?? new StudioWorkflowStore(args.pool)
+  const store = args.store ?? new StudioWorkflowStore(args.pool, undefined,
+    args.preloadedGraph && (args.mode === 'ai_first_cut' || args.mode === 'ai_always') ? 'leased' : 'new')
   try {
     const patched = await store.patchGraph(userIdStr, args.projectId, {
       timeline: decision.timeline,

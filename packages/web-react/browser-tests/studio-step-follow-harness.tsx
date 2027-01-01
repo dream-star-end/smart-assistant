@@ -23,7 +23,13 @@ import { emitStudioPush } from '../src/lib/studio/push'
 const ID = '11111111-2222-4333-8444-555555555555'
 const requested = new URLSearchParams(location.search).get('page')
 const firstPage = requested === 'voice' || requested === 'board' ? requested : 'brief'
-history.replaceState(null, '', `/studio/p/${ID}/${firstPage}`)
+// Match index.html in Chromium's device emulation; the generic test harness
+// omits a mobile viewport and would otherwise render a 980 CSS-pixel page.
+const viewport = document.createElement('meta')
+viewport.name = 'viewport'
+viewport.content = 'width=device-width, initial-scale=1.0, viewport-fit=cover'
+document.head.append(viewport)
+history.replaceState(null, '', requested === 'home' ? '/studio' : `/studio/p/${ID}/${firstPage}`)
 const auth = createMemoryAuthSession(() => {
   throw new Error('Unexpected fixture auth expiration')
 }, 'fixture.' + btoa(JSON.stringify({ sub: '123' })) + '.fixture')

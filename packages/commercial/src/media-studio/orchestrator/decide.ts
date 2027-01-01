@@ -241,6 +241,42 @@ export function shotDone(s: DState, shot: DShot): boolean {
   return !!t && t.ownerKind === 'shot_video' && ok(t)
 }
 
+/**
+ * Approval is for the whole remaining plan, not just the first admissible wave:
+ * don't buy a frame or voice if no service can turn the frame into the requested video.
+ * Only inspect reusable takes from the current redo window. In-flight work and QA
+ * are not new requests, and optional music isn't a prerequisite for a film.
+ */
+export function missingPlanMedia(
+  s: DState,
+  available: (op: MediaOp, exclude: string[], shotId?: string) => boolean,
+): 'image' | 'video' | 'voice' | null {
+  for (const asset of s.assets) {
+    if (!BIBLE_KINDS.has(asset.kind) || (asset.locked && asset.blobSha)) continue
+    const takes = ownerTakes(s, 'bible', asset.id)
+    if (takes.some(t => live(t) || (qaOn(s, 'bible') && (accepted(s, t) || awaitingQa(s, t))))) continue
+    if (!available('image.generate', failedProviders(takes))) return 'image'
+  }
+  for (const shot of s.shots) {
+    if (shotDone(s, shot) || shot.status === 'needs_user' || shot.status === 'failed') continue
+    const videos = windowTakes(s, shot, 'shot_video')
+    if (videos.some(t => live(t) || (!shot.frameTakeId && (accepted(s, t) || awaitingQa(s, t))))) continue
+    const frames = windowTakes(s, shot, 'shot_frame')
+    const hasFrame = frames.some(t =>
+      live(t) || (t.id === shot.frameTakeId && ok(t)) || accepted(s, t) || awaitingQa(s, t),
+    )
+    if (!hasFrame && !available('image.generate', failedProviders(frames), shot.id)) return 'image'
+    if (!available('video.from_image', failedProviders(videos), shot.id)) return 'video'
+  }
+  for (const line of s.lines) {
+    if ((line.status === 'ready' && line.activeTakeId) || line.status === 'failed' || line.status === 'needs_user') continue
+    const takes = ownerTakes(s, 'line', line.id)
+    if (takes.some(live)) continue
+    if (!s.narrationVoiceId || !available('voice.tts', failedProviders(takes))) return 'voice'
+  }
+  return null
+}
+
 export function decide(s: DState): Action[] {
   if (s.status === 'planning') return s.hasPlanTask ? [] : [{ type: 'enqueue_plan' }]
   // A2-1c: composing without its task (e.g. it ended while the project was paused) re-queues one.

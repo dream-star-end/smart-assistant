@@ -198,6 +198,55 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/workflow/run"))).toBe(false);
   });
 
+  test("T25: closing the works entry keeps the project on its canvas; reopening never starts a job", () => {
+    const view = makeWorkflowView();
+    const props = {
+      auth, projectId: PROJ_ID, view, page: "board" as const, film: true,
+      navigate: vi.fn(), onEdit: vi.fn(), onProject: vi.fn(), onCycleTheme: vi.fn(), dark: false,
+      reload: async () => {}, refresh: vi.fn(),
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(view)));
+    const { rerender } = render(<StudioWorkspace {...props} providers={PROVIDERS} />);
+    expect(screen.getByRole("region", { name: "作品预览" })).toBeVisible();
+    rerender(<StudioWorkspace {...props} providers={{ ...PROVIDERS, filmFeatures: { works: false } }} />);
+    expect(screen.getByTestId("studio-canvas")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "作品" })).toBeNull();
+    rerender(<StudioWorkspace {...props} providers={PROVIDERS} />);
+    expect(screen.getByRole("region", { name: "作品预览" })).toBeVisible();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/workflow/run"))).toBe(false);
+  });
+
+  test("T05: first direct render of an unedited branch never receives the other branch's revision", async () => {
+    const view = makeWorkflowView();
+    const graph = view.workflow!;
+    const other = "dddddddd-1111-4111-8111-111111111111";
+    graph.nodes = [
+      { ...graph.nodes[0]!, kind: "gen_video", config: { durationSec: 5 } },
+      { ...graph.nodes[1]!, kind: "compose_cut", config: {} },
+      { ...graph.nodes[1]!, id: other, kind: "compose_cut", config: {} },
+    ];
+    graph.edges = [{ ...graph.edges[0]!, sourcePort: "video", targetPort: "video" }];
+    graph.timeline = { ...graph.timeline, composeNodeId: other, revisionId: "cccccccc-1111-4111-8111-111111111111" };
+    const calls: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH" || url.endsWith("/workflow/run")) {
+        calls.push(JSON.parse(String(init?.body)));
+        return Response.json(init?.method === "PATCH" ? { ...graph, staleNodeIds: [] } :
+          { runId: "first", queuedNodeIds: [NODE_IMG], immediateNodeIds: [] });
+      }
+      return Response.json(view);
+    }));
+    render(<StudioWorkspace auth={auth} projectId={PROJ_ID} view={view} page="final" providers={PROVIDERS}
+      navigate={vi.fn()} onEdit={vi.fn()} onProject={vi.fn()} onCycleTheme={vi.fn()} dark={false}
+      reload={async () => {}} refresh={vi.fn()} />);
+    fireEvent.change(screen.getByRole("combobox", { name: "成片分支" }), { target: { value: NODE_IMG } });
+    fireEvent.click(await screen.findByTestId("final-export"));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0]).not.toHaveProperty("timeline");
+    expect(calls[0]).toHaveProperty("expectedRevisionId", graph.timeline.revisionId);
+    expect(calls[1]).toMatchObject({ nodeId: NODE_IMG, expectedRevisionId: null });
+  });
+
   test("精剪按保存回执中的新版本导出，断线后查回执不重提", async () => {
     const view = makeWorkflowView();
     const graph = view.workflow!;
@@ -392,7 +441,9 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
           return new Response(
             JSON.stringify({
               nodes: [...view.workflow!.nodes, ...body.upsertNodes.map((n: object) => ({ ...view.workflow!.nodes[1]!, ...n }))],
-              edges: [...view.workflow!.edges, ...body.upsertEdges],
+              edges: [...view.workflow!.edges, ...body.upsertEdges.map((edge: object, i: number) => ({
+                id: `edge-${i}`, projectId: PROJ_ID, ...edge,
+              }))],
               timeline: view.workflow!.timeline,
               staleNodeIds: [],
             }),

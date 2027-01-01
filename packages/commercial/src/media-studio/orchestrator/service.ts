@@ -17,7 +17,9 @@ import { forCut } from '../workflow/cutRevisions.js'
 import { StudioWorkflowStore } from '../workflow/store.js'
 import { enqueueStudioTask } from '../queue.js'
 import { STUDIO_MAX_TARGET_SEC, appendStudioEvent } from '../store.js'
-import { type AdvanceDeps, dispatchRequest } from './advance.js'
+import { type AdvanceDeps, dispatchRequest, loadState } from './advance.js'
+import { missingPlanMedia } from './decide.js'
+import { selectProjectMedia } from './mediaSelection.js'
 import {
   type AnnotationApi,
   MAX_ANNOTATIONS_PER_PROJECT,
@@ -179,6 +181,25 @@ export function makeOrchestratorApi(
             p.reason !== 'provider_failure')
         ) {
           throw new HttpError(409, 'STUDIO_BAD_TRANSITION', 'nothing to approve')
+        }
+        if (p.reason === 'approve_plan') {
+          if (!deps) throw new HttpError(503, 'STUDIO_ORCHESTRATOR_OFF', 'the director agent is not running')
+          // The owned project is still locked. Read all takes, not the capped UI snapshot.
+          const ctx = await loadState(c, deps, projectId)
+          if (!ctx) throw notFound()
+          const { settings } = ctx.project
+          const missing = missingPlanMedia(ctx.state, (op, exclude, shotId) => {
+            const redo = shotId && ctx.specs.get(shotId)?.redo
+            const actualOp = op === 'image.generate' && redo && typeof redo === 'object' && 'edit' in redo && redo.edit
+              ? 'image.edit' : op
+            return !!selectProjectMedia(deps.providers, { id: userId }, actualOp, settings, { exclude })
+          })
+          if (missing === 'image')
+            throw new HttpError(409, 'STUDIO_PLAN_IMAGE_UNAVAILABLE', '缺少可用的设定图或首帧模型，方案尚未启动。')
+          if (missing === 'video')
+            throw new HttpError(409, 'STUDIO_PLAN_VIDEO_UNAVAILABLE', '缺少可用的图生视频模型，方案尚未启动。')
+          if (missing === 'voice')
+            throw new HttpError(409, 'STUDIO_PLAN_VOICE_UNAVAILABLE', '缺少可用的配音服务或音色，方案尚未启动。')
         }
         if (p.reason === 'provider_failure') {
           // A stale tab cannot resume a pooled step into an offline provider or

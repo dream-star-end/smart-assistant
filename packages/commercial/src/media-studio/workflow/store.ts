@@ -7,6 +7,7 @@ import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../../http/util.js'
 import { appendStudioEvent } from '../store.js'
 import { readCut, readCutHistory, saveCut, validateCutShape, verifyHead } from './cutRevisions.js'
+import { nodeFeature, requireFilmFeature, studioFilmFeatures } from './filmFeatures.js'
 import { builtinTemplatesFor } from './templates.js'
 import {
   DEFAULT_TIMELINE,
@@ -302,6 +303,9 @@ export class StudioWorkflowStore {
   constructor(
     private readonly pool: Pool,
     private readonly templateCreative?: Parameters<typeof builtinTemplatesFor>[1],
+    // Only a worker already leased before a rollout change may finish its own
+    // admitted editorial write. HTTP/CLI never construct this form of the store.
+    private readonly admission: 'new' | 'leased' = 'new',
   ) {}
 
   private async ensureOwned(db: Pool | PoolClient, userId: string, projectId: string) {
@@ -670,6 +674,9 @@ export class StudioWorkflowStore {
     return inTx(this.pool, async (c) => {
       await c.query('SELECT id FROM studio_projects WHERE id = $1 AND user_id = $2 FOR UPDATE', [projectId, userId])
       const project = await this.ensureOwned(c, userId, projectId)
+      const features = studioFilmFeatures(userId)
+      const finishing = this.admission === 'leased' && patch.timeline?.editedBy === 'editor_agent'
+      if (patch.restoreRevisionId || (patch.timeline && !finishing)) requireFilmFeature(features, 'revisions')
       const previous = normalizeTimeline(project.settings.workflowTimeline)
       verifyHead(previous, patch.expectedRevisionId !== undefined ? patch.expectedRevisionId : patch.timeline?.revisionId)
       if (patch.timeline) validateCutShape(patch.timeline)
@@ -735,6 +742,8 @@ export class StudioWorkflowStore {
         const prev = nodeMap.get(id)
         if (!prev) {
           if (!isWorkflowNodeKind(item.kind)) throw badReq(`未知节点类型: ${String(item.kind)}`)
+          const feature = nodeFeature(item.kind)
+          if (feature) requireFilmFeature(features, feature)
           const spec = WORKFLOW_NODE_SPECS[item.kind]
           const created: WorkflowNode = {
             id,
@@ -781,6 +790,10 @@ export class StudioWorkflowStore {
             stale: configChanged && prev.status === 'succeeded' ? true : prev.stale,
             updatedAt: new Date().toISOString(),
           }
+          const feature = nodeFeature(updated.kind)
+          if (feature && (prev.kind !== updated.kind || configChanged || takeChanged)) {
+            requireFilmFeature(features, feature)
+          }
           if (configChanged || takeChanged) dirtySeeds.add(id)
           nodeMap.set(id, updated)
           upsertedNodes.push(updated)
@@ -806,6 +819,8 @@ export class StudioWorkflowStore {
         if (duplicate) continue
         const targetNode = nodeMap.get(item.targetNodeId)
         if (targetNode) {
+          const feature = nodeFeature(targetNode.kind)
+          if (feature) requireFilmFeature(features, feature)
           const portSpec = WORKFLOW_NODE_SPECS[targetNode.kind].inputs.find((p) => p.id === item.targetPort)
           // Single-input port replaces previous incoming edge cleanly (ComfyUI ergonomics)
           if (portSpec && !portSpec.multiple) {
@@ -1174,8 +1189,14 @@ export class StudioWorkflowStore {
        FROM studio_workflow_templates WHERE user_id = $1 ORDER BY updated_at DESC LIMIT $2`,
       [userId, WORKFLOW_BOUNDS.templates],
     )
+    const features = studioFilmFeatures(userId)
     return {
-      builtins: [...builtinTemplatesFor(userId, this.templateCreative)],
+      builtins: builtinTemplatesFor(userId, this.templateCreative).filter(t =>
+        t.graph.nodes.every(n => {
+          const feature = nodeFeature(n.kind)
+          return !feature || features[feature]
+        }),
+      ),
       mine: r.rows.map((row) => ({
         id: row.id,
         name: row.name,

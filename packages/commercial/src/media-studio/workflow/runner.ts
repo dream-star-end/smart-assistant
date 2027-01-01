@@ -72,6 +72,7 @@ import { type StudioTask, enqueueStudioTask, finishStudioTask } from '../queue.j
 import { appendStudioEvent } from '../store.js'
 import { StudioWorkflowStore } from './store.js'
 import { comparisonChoice, cutIdentity, renderOptions } from './cutIdentity.js'
+import { checkFilmAdmission } from './filmFeatures.js'
 import { forCut, settingsForWave } from './cutRevisions.js'
 import type { ExportVariant } from '../orchestrator/composeJob.js'
 import { pickVisual, validateVisual } from './visualRequest.js'
@@ -615,6 +616,10 @@ function planRun(
     for (const d of dirtySeeds) targetSet.add(d)
     for (const ds of collectDownstream(dirtySeeds, graph.edges)) targetSet.add(ds)
   }
+
+  // Receipts have already been returned; this is a fresh request. Do not
+  // repeat this admission for already queued tasks, chained waves or restores.
+  checkFilmAdmission(input.userId, nodeById, graph.edges, targetSet)
 
   // A choice is a boundary, not an implicit vote for the first branch. Single
   // runs downstream also have to respect it, even if an earlier take exists.
@@ -2256,7 +2261,7 @@ async function maybeVerifyAndPolishCut(args: {
               const before = baseTimeline.clips[i]!
               return before.inSec === clip.inSec && before.outSec === clip.outSec ? [] : [i + 1]
             })
-            const persisted = await new StudioWorkflowStore(deps.pool).patchGraph(input.uid, task.projectId, {
+            const persisted = await new StudioWorkflowStore(deps.pool, undefined, 'leased').patchGraph(input.uid, task.projectId, {
               expectedRevisionId: input.headRevisionId === undefined ? saved?.revisionId ?? null : input.headRevisionId,
               expectedNodeIds: input.nodes.map(node => node.id),
               timeline: { ...polishedTimeline, editedBy: 'editor_agent' },

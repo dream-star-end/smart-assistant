@@ -19,6 +19,7 @@ import {
   UPLOAD_IMAGE_TYPES,
   studioErrorText,
 } from "../../../lib/studio/api";
+import { filmNodePaused } from "../../../lib/studio/filmState";
 import { isFlowVideo, selectedVideo } from "../../../lib/studio/videoOptions";
 import type { ProvidersView, StudioProjectView } from "../../../lib/studio/types";
 import {
@@ -203,7 +204,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     if (!providers || !rawTemplates.length) return rawTemplates;
     const speech = buildTtsChannelOptions(providers).stateByValue;
     const music = buildMusicChannelOptions(providers).stateByValue;
-    return rawTemplates.map(template => {
+    return rawTemplates.filter(t => !t.graph.nodes.some(n => filmNodePaused(n.kind, providers.filmFeatures))).map(template => {
       const notices = new Set<string>();
       for (const { kind, config } of template.graph.nodes) {
         if (kind === "gen_tts" && speech.get(String(config.channel || "minimax")) !== "ready") {
@@ -791,6 +792,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       labelOverride?: string,
       worldPos?: Point2D,
     ) => {
+      if (filmNodePaused(kind, providers?.filmFeatures)) return;
       const spec = WORKFLOW_NODE_SPECS[kind];
       const id = nextUuid();
       const cam = cameraRef.current;
@@ -819,7 +821,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       onSelectNodes([id]);
       void safePatchGraph(redo);
     },
-    [onSelectNodes, providers?.creative, pushHistory, safePatchGraph, viewport.height, viewport.width],
+    [onSelectNodes, providers?.creative, providers?.filmFeatures, pushHistory, safePatchGraph, viewport.height, viewport.width],
   );
 
   const handleUpdateNode = useCallback(
@@ -889,6 +891,10 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       }
 
       const target = nodesRef.current.find(node => node.id === targetNodeId);
+      if (target && filmNodePaused(target.kind, providers?.filmFeatures)) {
+        showToast("此功能已暂停，保留原有连线。");
+        return;
+      }
       if (target?.kind === "gen_video" && usesFlow(target)) {
         const framePorts = ["image", "image_end"];
         const conflicts = targetPortId === "image_ref" ? framePorts : framePorts.includes(targetPortId) ? ["image_ref"] : [];
@@ -933,7 +939,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       pushHistory({ undo, redo });
       void safePatchGraph(redo);
     },
-    [pushHistory, safePatchGraph, showToast, usesFlow],
+    [pushHistory, safePatchGraph, showToast, usesFlow, providers?.filmFeatures],
   );
 
   const handleStartConnect = useCallback(
@@ -1459,6 +1465,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   const isPortCompatible = useCallback(
     (targetNodeId: string, targetPortId: string): boolean => {
       if (!connectingSource) return false;
+      if (nodesRef.current.some(n => n.id === targetNodeId && filmNodePaused(n.kind, providers?.filmFeatures))) return false;
       return canConnectPorts(
         nodesRef.current,
         edgesRef.current,
@@ -1468,7 +1475,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         targetPortId,
       ).ok;
     },
-    [connectingSource],
+    [connectingSource, providers?.filmFeatures],
   );
 
   const draftEdge: DraftEdgePreview | null = useMemo(() => {
@@ -1643,6 +1650,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         {/* Blank-drop Smart Downstream Node Menu */}
         {portDropMenu && (
           <WorkflowPortDropMenu
+            filmFeatures={providers?.filmFeatures}
             sourcePortType={portDropMenu.sourcePortType}
             screenPosition={portDropMenu.screenPosition}
             viewport={viewport}

@@ -22,6 +22,7 @@ import path from 'node:path'
 import { after, before, beforeEach, describe, test } from 'node:test'
 
 import { closePool, createPool, getPool, resetPool, setPoolOverride } from '../db/index.js'
+import { configRegistry } from '../configRegistry/index.js'
 import { runMigrations } from '../db/migrate.js'
 import { query } from '../db/queries.js'
 import {
@@ -494,6 +495,79 @@ describe('media studio store (0324)', () => {
       { code: 'STUDIO_OPERATION_CHANGED' })
     const receipts = await query('SELECT operation_id FROM studio_run_receipts WHERE project_id=$1', [p.id])
     assert.deepEqual(receipts.rows, [{ operation_id: request.operationId }])
+  })
+
+  test('T25 rollback: leased work keeps its receipt and historical media survives GC with all new entrypoints off', async (t) => {
+    if (skip(t)) return
+    const pool = getPool()
+    const uid = await user()
+    const p = await new StudioStore(pool).createProject(uid, {})
+    const store = new StudioWorkflowStore(pool)
+    const root = await mkdtemp(path.join(tmpdir(), 'oc-studio-rollback-'))
+    const blobs = blobStore(root)
+    const [input, cut, review, take, orphan] = Array.from({ length: 5 }, () => randomUUID())
+    let epoch = configRegistry.resolve('studio_film_review').epoch
+    const setEnabled = (value: boolean) => {
+      const entries = new Map(['revisions', 'review', 'candidates', 'preview', 'works'].map(name => [
+        'studio_film_' + name, { value, updatedAt: new Date().toISOString(), updatedBy: uid },
+      ] as const))
+      configRegistry.applyDbSnapshot(entries, ++epoch)
+    }
+    try {
+      setEnabled(true)
+      await store.patchGraph(uid, p.id, {
+        upsertNodes: [{ id: input, kind: 'gen_video' }, { id: cut, kind: 'compose_cut' }, { id: review, kind: 'qa_inspect' }],
+        upsertEdges: [{ sourceNodeId: input, sourcePort: 'video', targetNodeId: review, targetPort: 'video' }],
+      })
+      for (const [version, id] of [take, orphan].entries()) {
+        const stored = await blobs.put({
+          userId: BigInt(uid), mime: 'video/mp4', source: Buffer.from('clip-' + version),
+          maxBytes: 64, ref: { kind: 'take', id },
+        })
+        await query(`INSERT INTO studio_takes(id,project_id,owner_kind,owner_id,version,provider,op,status,blob_sha,finished_at)
+          VALUES ($1,$2,'bible',$3,$4,'test','video.from_image','succeeded',$5,NOW()-INTERVAL '40 days')`,
+          [id, p.id, input, version + 1, stored.sha])
+      }
+      const first = await store.patchGraph(uid, p.id, { expectedRevisionId: null, timeline: {
+        composeNodeId: cut, resolution: '1080p', subtitles: 'none',
+        clips: [{ id: 'one', nodeId: input, takeId: take, label: 'one', durationSec: 5, inSec: 0, outSec: 5 }],
+        audioTracks: [], audioMode: 'manual', clipMode: 'manual',
+      } })
+      const old = first.timeline.revisionId
+      assert.ok(old)
+      const next = await store.patchGraph(uid, p.id, {
+        expectedRevisionId: old, timeline: { ...first.timeline, clips: [] },
+      })
+      const request = { pool, store, userId: uid, projectId: p.id,
+        mode: 'single' as const, nodeId: review, operationId: randomUUID() }
+      const receipt = await enqueueWorkflowRun(request)
+      const [leased] = await claimStudioTasks(pool, { owner: 'before-rollback', museOnline: false })
+      assert.ok(leased)
+      assert.deepEqual(receipt.taskIds, [leased.id])
+      setEnabled(false)
+      const restore = { expectedRevisionId: next.timeline.revisionId, restoreRevisionId: old }
+      await assert.rejects(store.patchGraph(uid, p.id, restore), { code: 'STUDIO_FEATURE_PAUSED' })
+      await assert.rejects(enqueueWorkflowRun({ ...request, operationId: randomUUID() }), { code: 'STUDIO_FEATURE_PAUSED' })
+      assert.deepEqual(await enqueueWorkflowRun({ ...request, receiptOnly: true }), receipt)
+      assert.deepEqual(await enqueueWorkflowRun(request), receipt)
+      assert.equal((await store.getGraph(uid, p.id)).timeline.revisionId, next.timeline.revisionId)
+      const gc = await runStudioGc({ pool, blobs })
+      assert.equal(gc.takes, 1, 'only the unreferenced negative control should expire')
+      assert.deepEqual((await query("SELECT ref_id FROM studio_blob_refs WHERE user_id=$1 AND ref_kind='take'", [uid])).rows,
+        [{ ref_id: take }])
+      assert.ok(await finishStudioTask(pool, leased, { status: 'done' }))
+      setEnabled(true)
+      const restored = await store.patchGraph(uid, p.id, restore)
+      assert.equal(restored.timeline.clips[0]?.takeId, take)
+      assert.notEqual(restored.timeline.revisionId, old)
+      assert.deepEqual(await enqueueWorkflowRun(request), receipt)
+      assert.deepEqual((await query('SELECT id, status FROM studio_tasks WHERE project_id=$1', [p.id])).rows,
+        [{ id: leased.id, status: 'done' }])
+      assert.equal((await query('SELECT * FROM studio_charges WHERE project_id=$1', [p.id])).rowCount, 0)
+    } finally {
+      configRegistry.applyDbSnapshot(new Map(), ++epoch)
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   test('project pages never skip rows that share a millisecond or a timestamp', async (t) => {

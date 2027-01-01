@@ -250,6 +250,7 @@ interface FinalPageProps {
   view: StudioProjectView
   preferredComposeId?: string
   onComposeChange?: (id: string) => void
+  reviewEnabled?: boolean
   onAskReview?: (nodeId: string, prompt: string) => void
   onOpenBoard: () => void
   /** A reload that does not overlap one in flight (useStudioProject.refresh). */
@@ -270,6 +271,8 @@ export function FinalPage(props: FinalPageProps) {
   const [pick, setPick] = useState<{ projectId: string; id: string }>()
   const cuts = view.workflow?.nodes.filter(n => n.kind === 'compose_cut' &&
     (!view.shots.length || view.project.settings?.workflowMaterialized === true ||
+      (view.workflow?.timeline?.composeNodeId === n.id && view.workflow.timeline.revisionId) ||
+      view.workflow?.branchTimelines?.[n.id]?.revisionId ||
       view.takes.some(t => t.ownerKind === 'final' && t.ownerId === n.id && !t.final?.detached))) ?? []
   const chosenId = pick?.projectId === view.project.id ? pick.id
     : props.preferredComposeId ?? view.workflow?.timeline?.composeNodeId
@@ -454,7 +457,7 @@ function BranchFinalPage(props: FinalPageProps & { branch?: WorkflowNode; timeli
   const changed = branch?.stale || Boolean(scope.revisionId && shown && shownRevision !== scope.revisionId)
   const qa = shown?.qa ?? shown?.final?.qa ?? asObject(selectedOutput?.qa)
   const review = matchingReview(shown, shown?.final?.finalAvReview ?? selectedOutput?.finalAvReview)
-  const askReview = props.onAskReview
+  const askReview = props.reviewEnabled === false ? undefined : props.onAskReview
   const available = QA_ITEMS.filter(([k]) => {
     const value = qa?.[k]
     if (k === 'moderation') return typeof value === 'boolean' || ['pass', 'review', 'fail'].includes(String(value))

@@ -1,11 +1,12 @@
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { __resetBlobTickets } from '../../hooks/useBlobUrl'
 import { createMemoryAuthSession } from '../../lib/authSession'
+import { planClipTrial } from '../../lib/studio/clipTrial'
 import { filmBoard, filmSpans, previewBranch, previewDraft } from '../../lib/studio/filmPreview'
 import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
-import type { WorkflowNode } from '../../lib/studio/workflowTypes'
+import type { WorkflowGraphPatch, WorkflowNode } from '../../lib/studio/workflowTypes'
 import { StudioFilmPreview } from './StudioFilmPreview'
 
 const calls = vi.hoisted(() =>
@@ -358,5 +359,192 @@ describe('Film storyboard and targeted revision', () => {
     expect(container.querySelector('audio')).toBeNull()
     expect(screen.queryByLabelText('静音旁白')).toBeNull()
     expect(calls).not.toHaveBeenCalled()
+  })
+})
+
+function savedFilm() {
+  const view = fixture()
+  const graph = view.workflow!
+  const cut = graph.nodes[0]!
+  cut.config = { transition: 'auto' }
+  view.project.status = 'done'
+  view.takes.push(take('source', 'intro', 'shot_video', 5000))
+  graph.timeline = {
+    composeNodeId: cut.id,
+    revisionId: 'base',
+    clipMode: 'manual',
+    audioMode: 'manual',
+    clips: ['one', 'two', 'three'].map((id) => ({
+      id,
+      nodeId: 'intro',
+      takeId: 'source',
+      label: id,
+      transition: 'cut' as const,
+      inSec: 0,
+      outSec: 5,
+      durationSec: 5,
+    })),
+    audioTracks: [
+      {
+        id: 'line',
+        kind: 'voice',
+        label: '旁白',
+        clipId: 'two',
+        startSec: 5,
+        clipOffsetSec: 0.1,
+        durationSec: 1,
+        gain: 1,
+      },
+    ],
+    subtitles: 'srt',
+    resolution: 'vertical',
+    keepVideoAudio: false,
+    clipAudioGainDb: -12,
+  }
+  return { view, graph, cut }
+}
+
+describe('T20 scoped trim', () => {
+  test('the third instance is previewed from its pinned media before explicit adoption and undo', async () => {
+    const { view, graph } = savedFilm()
+    const previous = graph.timeline
+    const apply = vi.fn(async (patch: WorkflowGraphPatch) => {
+      graph.timeline = {
+        ...(patch.timeline ?? previous),
+        revisionId: patch.timeline ? 'adopted' : 'reverted',
+      }
+      return { timeline: graph.timeline }
+    })
+    const draft = vi.fn()
+    render(<StudioFilmPreview auth={auth} view={view} onPatchCut={apply} onAskDirector={draft} />)
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '13' } })
+    fireEvent.click(button(/试剪此镜/))
+    expect(screen.getByText('第 3 镜 · 试剪')).toBeVisible()
+    expect(button(/采纳试剪/)).toBeDisabled()
+    expect(apply).not.toHaveBeenCalled()
+    const sample = (await screen.findByLabelText('局部素材预览')) as HTMLVideoElement
+    expect(sample.src).toContain('/t/sourceSha')
+    Object.defineProperty(sample, 'duration', { configurable: true, value: 5 })
+    fireEvent.loadedMetadata(sample)
+    fireEvent.click(button(/看试剪/))
+    sample.currentTime = 1
+    fireEvent.timeUpdate(sample)
+    expect(button(/采纳试剪/)).toBeEnabled()
+    fireEvent.click(button(/裁掉前段/))
+    expect(button(/采纳试剪/)).toBeDisabled()
+    fireEvent.click(button(/看试剪/))
+    expect(sample.currentTime).toBe(3)
+    sample.currentTime = 3.8
+    fireEvent.timeUpdate(sample)
+    fireEvent.click(button(/采纳试剪/))
+    const undo = await screen.findByRole('button', { name: '撤回试剪' })
+    expect(apply).toHaveBeenCalledTimes(1)
+    expect(apply.mock.calls[0]![0]).toMatchObject({
+      expectedRevisionId: 'base',
+      expectedNodeIds: graph.nodes.map((n) => n.id),
+      timeline: {
+        composeNodeId: 'cut',
+        editedBy: 'user',
+        subtitles: 'srt',
+        resolution: 'vertical',
+        keepVideoAudio: false,
+        clipAudioGainDb: -12,
+      },
+    })
+    expect(graph.timeline.clips).toEqual([
+      previous.clips[0],
+      previous.clips[1],
+      { ...previous.clips[2], inSec: 3 },
+    ])
+    expect(previous.clips[2]?.inSec).toBe(0)
+    expect(graph.timeline.audioTracks).toEqual(previous.audioTracks)
+    expect(draft).not.toHaveBeenCalled()
+    fireEvent.click(undo)
+    await waitFor(() => expect(screen.getByText('已恢复试剪前的剪辑。')).toBeVisible())
+    expect(apply.mock.calls[1]![0]).toEqual({
+      restoreRevisionId: 'base',
+      expectedRevisionId: 'adopted',
+    })
+  })
+
+  test('seams require an explicit side; locks, wrong versions, clipped speech and changing other fades are rejected', () => {
+    const { view, graph, cut } = savedFilm()
+    graph.timeline.clips[2]!.transition = 'fade'
+    const spans = filmBoard(view, cut).frames
+    const trim = (time: number, side?: number, film?: StudioTake) =>
+      planClipTrial(view, cut, film, spans, time, side)
+    expect(trim(9.85)).toMatch(/接缝/)
+    expect(trim(9.85, 3)).toMatchObject({ number: 3, options: { head: { start: 0.2 } } })
+    expect(trim(9.85, 2)).toMatchObject({ number: 2, options: { tail: { end: 4.85 } } })
+    expect(trim(10.2, 3)).not.toHaveProperty('options.tail')
+    view.project.settings.filmPlan = { locks: ['ending'] }
+    expect(trim(12)).toMatch(/锁定/)
+    view.project.settings.filmPlan = { strictDuration: true }
+    expect(trim(2)).toMatch(/锁定/)
+    view.project.settings.filmPlan = {}
+    const film = take('f', cut.id, 'final', 14650)
+    cut.activeTakeId = film.id
+    cut.outputData = { revisionId: 'old', takeId: 'f', blobSha: film.blobSha }
+    expect(trim(12, 3, film)).toMatch(/当前剪辑/)
+    graph.timeline.audioTracks[0] = {
+      ...graph.timeline.audioTracks[0]!,
+      clipId: 'three',
+      durationSec: 4.4,
+    }
+    expect(trim(12)).toMatch(/音轨/)
+  })
+
+  test('a new revision while previewing invalidates the unaccepted proposal without writing', async () => {
+    const { view, graph } = savedFilm()
+    const apply = vi.fn()
+    const { rerender } = render(<StudioFilmPreview auth={auth} view={view} onPatchCut={apply} />)
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '12' } })
+    fireEvent.click(button(/试剪此镜/))
+    expect(button(/采纳试剪/)).toBeDisabled()
+    const changed = {
+      ...view,
+      workflow: { ...graph, timeline: { ...graph.timeline, revisionId: 'new' } },
+    }
+    rerender(<StudioFilmPreview auth={auth} view={changed} onPatchCut={apply} />)
+    await waitFor(() => expect(screen.queryByText('采纳试剪')).toBeNull())
+    expect(apply).not.toHaveBeenCalled()
+  })
+
+  test('branch identity follows the selected revision, CAS follows the head', () => {
+    const { view, graph, cut } = savedFilm()
+    graph.branchTimelines = { cut: graph.timeline }
+    graph.timeline = { ...graph.timeline, composeNodeId: 'other', revisionId: 'head' }
+    const spans = filmBoard(view, cut).frames
+    expect(planClipTrial(view, cut, undefined, spans, 13)).toMatchObject({
+      head: 'head',
+      prior: 'base',
+    })
+    expect(previewDraft({ view, cut, spans, time: 13 }).prompt).toContain('剪辑版本 base')
+  })
+
+  test('turning off previews keeps the film and edit routes without a board ticket or trim action', async () => {
+    const { view, cut } = savedFilm()
+    const open = vi.fn()
+    const props = {
+      auth,
+      view,
+      onAskDirector: vi.fn(),
+      onPatchCut: vi.fn(),
+      onOpenTimeline: open,
+      previewEnabled: false,
+    }
+    const { rerender } = render(<StudioFilmPreview {...props} />)
+    expect(screen.getByText(/还没有可播放/)).toBeVisible()
+    fireEvent.click(button(/^精剪$/))
+    expect(open).toHaveBeenCalledWith(cut.id)
+    expect(calls).not.toHaveBeenCalled()
+    cut.activeTakeId = 'film'
+    view.takes.push(take('film', 'cut', 'final', 15000))
+    rerender(<StudioFilmPreview {...props} />)
+    expect(await screen.findByLabelText('成片 v3')).toBeVisible()
+    expect(screen.queryByText('分镜预演')).toBeNull()
+    expect(screen.queryByText('在这里提意见')).toBeNull()
+    expect(screen.queryByText('试剪此镜')).toBeNull()
+    expect(calls.mock.calls.map((c) => c[1])).toEqual(['filmSha'])
   })
 })

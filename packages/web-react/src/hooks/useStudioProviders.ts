@@ -39,7 +39,7 @@ export function probeStudio(auth: AuthSession, force = false): Promise<Providers
   let hit = cache.get(key)
   if (!hit) {
     hit = fetchStudioProviders(auth).catch((err) => {
-      cache.delete(key)
+      if (cache.get(key) === hit) cache.delete(key)
       if (err instanceof AuthEpochStaleError) throw err
       return null
     })
@@ -65,17 +65,32 @@ export function useStudioAvailability(auth: AuthSession | null | undefined): Stu
       return
     }
     let live = true
+    let refreshing = false
+    const current = () => live && auth.snapshot().epoch === epoch
+    // Refresh rollout changes on a foreground transition, never on a timer.
+    // A transient provider failure must not unmount an editor with a local draft.
+    const refreshVisible = () => {
+      if (!current() || refreshing || document.visibilityState !== 'visible') return
+      refreshing = true
+      void probeStudio(auth, true).then(view => {
+        if (current() && view && Array.isArray(view.kinds)) {
+          setState({ state: 'available', providers: view })
+        }
+      }).catch(() => {}).finally(() => { refreshing = false })
+    }
     setState({ state: 'checking' })
     probeStudio(auth)
       .then((view) => {
-        if (live)
-          setState(view ? { state: 'available', providers: view } : { state: 'unavailable' })
+        if (!current()) return
+        setState(view ? { state: 'available', providers: view } : { state: 'unavailable' })
+        if (view) document.addEventListener('visibilitychange', refreshVisible)
       })
       .catch(() => {
-        if (live) setState({ state: 'unavailable' })
+        if (current()) setState({ state: 'unavailable' })
       })
     return () => {
       live = false
+      document.removeEventListener('visibilitychange', refreshVisible)
     }
   }, [auth, epoch])
   return state
