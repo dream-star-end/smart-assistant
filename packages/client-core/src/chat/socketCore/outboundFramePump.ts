@@ -615,7 +615,7 @@ function dispatchSysRuntimeFrame(ctx: SocketCoreCtx, f: OutboundWire): boolean {
       return true
     case 'sys.studio_event': {
       const frame = f as StudioEventWire
-      if (typeof frame.projectId === 'string') ctx.host?.onStudioPush?.(frame.projectId)
+      if (typeof frame.projectId === 'string') ctx.host?.onStudioPush?.(frame.projectId, frame.event)
       return true
     }
     case 'sys.assistant_inflight': {

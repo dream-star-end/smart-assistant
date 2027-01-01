@@ -14,6 +14,8 @@ export interface ShotSpecForPrompt {
   anchors?: string[]
   exclude?: string[]
   axis?: string
+  direction?: string
+  relayFrom?: { axis?: string; direction?: string; exit?: string }
   entry?: string
   exit?: string
   link?: string
@@ -33,11 +35,19 @@ export function shotBible<T extends Pick<BibleEntry, 'name' | 'kind'>>(shot: Sho
 
 /** The same blocking and end-pose instructions travel with the take into QA. */
 export function staging(shot: ShotSpecForPrompt, motion: boolean): string {
+  const from = shot.link === 'relay' ? shot.relayFrom : undefined
+  const change = from && [
+    from.exit && `收势：${from.exit}`,
+    from.axis && `轴线与光源：${from.axis}`,
+    from.direction && `运动方向：${from.direction}`,
+  ].filter(Boolean).join('，')
   return [
+    change && `承接前镜（${change}），过渡到本镜指定状态`,
     shot.axis && `轴线与光源：${shot.axis}`,
+    shot.direction && `运动方向：${shot.direction}`,
     shot.entry && `起始：${shot.entry}`,
     motion && shot.exit && `收势：${shot.exit}`,
-    shot.link === 'relay' && '承接前镜动作方向与姿态',
+    shot.link === 'relay' && !change && '承接前镜动作方向与姿态',
     shot.exclude?.length && `不可入画：${shot.exclude.join('、')}`,
     shot.avoid?.length && `避免：${shot.avoid.join('、')}`,
     shot.noText ? '画面不要文字' : shot.selection && '不绘制标题或字幕，交给后期',

@@ -723,7 +723,7 @@ describe('verifyComposedFinalCut', () => {
           return {
             text: JSON.stringify({
               verdict: 'fail', summary: '可见首帧有黑场', issues: ['第 1 镜黑场'],
-              suggestedClipTrims: [{ clipIndex: 1, inSec: 1 }, { nodeId: 'same', inSec: 1 }, { clipIndex: 0, inSec: 0.4 }],
+              suggestedClipTrims: [{ clipIndex: 1, issueAtSec: 5.1, inSec: 1 }, { nodeId: 'same', issueAtSec: 0.1, inSec: 1 }, { clipIndex: 0, issueAtSec: 0.1, inSec: 0.4 }],
             }),
             model: 'antigravity-gemini-4-neon', requestId: input.requestId,
             usage: { input_tokens: 30, output_tokens: 30, reasoning_output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },

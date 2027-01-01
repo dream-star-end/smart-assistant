@@ -116,12 +116,12 @@ export interface ComposeSpec {
 
 /**
  * How the project's music is cut into the film (OCV5-591 M1, MUSIC-PLAN §3). Every field is
- * optional; with none of the placement / loop / duck-timing fields set the filter graph is exactly
- * the A0 one (whole track from 0 s, fades at both ends, fixed ducking).
+ * optional. Without placement/trim fields, fit the whole track to the finished cut. Explicit
+ * placements play once unless loop is set; never move a cue earlier to fill the film.
  */
 export interface MusicEdit {
   gainDb?: number
-  /** How far the music is pulled down under narration. */
+  /** Maximum reduction under narration; zero bypasses ducking. */
   duckDb?: number
   fadeInSec?: number
   fadeOutSec?: number
@@ -264,27 +264,58 @@ const GRADES: Record<NonNullable<ComposeSpec['grade']>, string | null> = {
   film: 'eq=contrast=1.05:saturation=0.92,curves=preset=increase_contrast',
 }
 
+/** Omit zero-duration filters: afade otherwise falls back to its default sample count. */
+function musicFades(m: MusicEdit, span: number): string {
+  const fi = Math.min(m.fadeInSec ?? 1, span / 2)
+  const fo = Math.min(m.fadeOutSec ?? 2.5, span / 2)
+  return (
+    (fi >= 0.001 ? `,afade=t=in:st=0:d=${num(fi)}` : '') +
+    (fo >= 0.001 ? `,afade=t=out:st=${num(span - fo)}:d=${num(fo)}` : '')
+  )
+}
+
 /**
- * Music cut into the film: trim [inSec, outSec) of the track, repeat it (crossfaded) when looping,
- * cut it to the span [startSec, endSec) of the film, fade both ends of that span and delay it to
- * startSec. Every number comes from validateMusicEdit; nothing user-supplied reaches the graph raw.
+ * No placement: use decoded EOF, not catalog duration (MP3 padding, replacement takes).
+ * Blend the first 100 ms into the tail once; each repeat resumes just after that head.
+ * Keep one bounded cycle, not one graph branch per repeat. A longer track never reaches
+ * the join before the cut. Reset timestamps after aloop so fades follow output samples.
  */
-function musicPlacement(
-  input: number,
-  m: MusicEdit,
-  totalSec: number,
-  fadeIn: number,
-  fadeOut: number,
-): string[] {
-  const start = Math.min(m.startSec ?? 0, Math.max(0, totalSec - 1))
+function autoMusic(input: number, m: MusicEdit, totalSec: number): string[] {
+  const xf = 0.1
+  const samples = Math.ceil(totalSec * 48000)
+  // Even a sub-200 ms source leaves at least one crossfade's worth of samples per cycle.
+  const loops = Math.ceil(totalSec / xf)
+  return [
+    `[${input}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono|stereo,` +
+      `asetpts=N/SR/TB,atrim=end=${num(totalSec + xf)},apad=whole_dur=${num(2 * xf)},asplit=2[mbed][mhead]`,
+    `[mhead]atrim=end=${num(xf)}[mjoin]`,
+    `[mbed][mjoin]acrossfade=d=${num(xf)}:c1=tri:c2=tri,` +
+      `aloop=loop=${loops}:start=${xf * 48000}:size=${samples},asetpts=N/SR/TB,` +
+      `atrim=end=${num(totalSec)},volume=${num(m.gainDb ?? -8, 2)}dB${musicFades(m, totalSec)}[mus]`,
+  ]
+}
+
+/** Explicit [inSec, outSec) of the source in [startSec, endSec) of the film. */
+function musicPlacement(input: number, m: MusicEdit, totalSec: number): string[] {
+  if (
+    m.startSec === undefined &&
+    m.endSec === undefined &&
+    m.inSec === undefined &&
+    m.outSec === undefined &&
+    !m.loop
+  ) {
+    return autoMusic(input, m, totalSec)
+  }
+
+  const start = Math.min(m.startSec ?? 0, totalSec)
   const end = Math.min(m.endSec ?? totalSec, totalSec)
-  const span = Math.max(1, end - start)
+  const part = m.outSec !== undefined ? m.outSec - (m.inSec ?? 0) : undefined
+  const span = Math.min(end - start, !m.loop && part !== undefined ? part : totalSec)
   const graph: string[] = []
   const trim = `atrim=start=${num(m.inSec ?? 0)}${m.outSec !== undefined ? `:end=${num(m.outSec)}` : ''},asetpts=PTS-STARTPTS`
   graph.push(`[${input}:a:0]aresample=48000,${trim},volume=${num(m.gainDb ?? -8, 2)}dB[mtrim]`)
   let body = 'mtrim'
-  if (m.loop && m.outSec !== undefined) {
-    const part = m.outSec - (m.inSec ?? 0)
+  if (m.loop && part !== undefined) {
     const xf = m.loop.crossfadeSec ?? 0
     const repeats = loopRepeats(span, part, xf)
     // Never cap silently: a capped loop would leave the rest of the span without music.
@@ -306,12 +337,10 @@ function musicPlacement(
       }
     }
   }
-  const fi = Math.min(fadeIn, span / 2)
-  const fo = Math.min(fadeOut, span / 2)
   const delayMs = Math.round(start * 1000)
   graph.push(
-    `[${body}]atrim=end=${num(span)},afade=t=in:st=0:d=${num(fi)},afade=t=out:st=${num(Math.max(0, span - fo))}:d=${num(fo)}` +
-      `${delayMs > 0 ? `,adelay=${delayMs}|${delayMs}` : ''},apad[mus]`,
+    `[${body}]atrim=end=${num(span)}${musicFades(m, span)}` +
+      `${delayMs > 0 ? `,adelay=${delayMs}|${delayMs}` : ''},apad=whole_dur=${num(totalSec)}[mus]`,
   )
   return graph
 }
@@ -930,31 +959,22 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
   if (spec.music) {
     argv.push('-t', String(LIMITS.maxTotalSec), '-i', inPath(spec.music.file))
     const m = spec.music
-    const fadeIn = m.fadeInSec ?? 1
-    const fadeOut = m.fadeOutSec ?? 2.5
-    const placed =
-      m.startSec !== undefined ||
-      m.endSec !== undefined ||
-      m.inSec !== undefined ||
-      m.outSec !== undefined ||
-      m.loop
-    if (!placed) {
-      graph.push(
-        `[${input}:a:0]aresample=48000,volume=${num(m.gainDb ?? -8, 2)}dB,` +
-          `afade=t=in:st=0:d=${num(fadeIn)},afade=t=out:st=${num(Math.max(0, totalSec - fadeOut))}:d=${num(fadeOut)}[mus]`,
-      )
-    } else {
-      graph.push(...musicPlacement(input, m, totalSec, fadeIn, fadeOut))
-    }
+    graph.push(...musicPlacement(input, m, totalSec))
     input += 1
     if (voiceBus) {
       const duck = m.duckDb ?? 12
-      // Ducking: compress the music bed by the voice bus. ratio derived from the requested dB.
-      graph.push('[vox]asplit=2[voxa][voxk]')
-      graph.push(
-        `[mus][voxk]sidechaincompress=threshold=0.03:ratio=${num(Math.min(20, 1 + duck / 2), 2)}:attack=${m.duck?.attackMs ?? 20}:release=${m.duck?.releaseMs ?? 400}[musd]`,
-      )
-      graph.push('[voxa][musd]amix=inputs=2:normalize=0:duration=first[amix]')
+      if (duck > 0) {
+        // A ratio alone cannot cap reduction for loud voices. Keep a dry share at -duck dB.
+        const wet = 1 - 10 ** (-duck / 20)
+        graph.push('[vox]asplit=2[voxa][voxk]')
+        graph.push(
+          `[mus][voxk]sidechaincompress=threshold=0.01:ratio=20:mix=${num(wet, 6)}:` +
+            `attack=${m.duck?.attackMs ?? 20}:release=${m.duck?.releaseMs ?? 400}[musd]`,
+        )
+        graph.push('[voxa][musd]amix=inputs=2:normalize=0:duration=first[amix]')
+      } else {
+        graph.push('[vox][mus]amix=inputs=2:normalize=0:duration=first[amix]')
+      }
       audio = 'amix'
     } else {
       audio = 'mus'

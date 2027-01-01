@@ -9,6 +9,8 @@ import { isLiveUnitsPage } from "../lib/chat/liveUnitsHydrate";
 import { isPermanentJournalError } from "../lib/chat/pure";
 import { type ReadingProbe, subscribeWhileReading } from "../lib/chat/readingSubscription";
 import { ExecutionPool } from "../lib/chat/executionPool";
+import { useToast } from "../components/ui/Toast";
+import { createStudioDeliveryNotices } from "../lib/studio/push";
 import { type ChatSnapshot, type DispatchStatus, type QueuedSteerClaimHandle } from "../lib/chat/socket";
 import { latestSwarmCard } from "../lib/chat/swarmDetect";
 import { DeferredPayloadQueue } from "../lib/chat/deferredPayloadQueue";
@@ -441,7 +443,7 @@ export function useChatSocket(opts: {
   defaultAgentId?: string;
   /** 商业版余额刷新（cost_charged / 4506 / insufficient_credits）。*/
   refreshBalance?: () => void;
-  /** 自动免单站内信提交后的未读角标刷新。 */
+  /** 自动免单、工坊交付等站内信提交后的未读角标刷新。 */
   refreshInbox?: () => void;
   /** 当前登录用户 id：IndexedDB 持久按它命名空间（隐私隔离）。null=不持久。*/
   userId?: string | null;
@@ -472,6 +474,18 @@ export function useChatSocket(opts: {
   refreshBalanceRef.current = refreshBalance;
   const refreshInboxRef = useRef(refreshInbox);
   refreshInboxRef.current = refreshInbox;
+  const toast = useToast();
+  const deliveryRef = useRef<ReturnType<typeof createStudioDeliveryNotices> | null>(null);
+  const epoch = auth?.snapshot().epoch;
+  useLayoutEffect(() => {
+    if (!enabled || !auth || !userId || epoch === undefined) return;
+    const notices = createStudioDeliveryNotices(userId, auth, epoch, toast, () => refreshInboxRef.current?.());
+    deliveryRef.current = notices;
+    return () => {
+      deliveryRef.current = null;
+      notices.dispose();
+    };
+  }, [enabled, auth, userId, epoch, toast]);
   const defaultAgentRef = useRef(defaultAgentId);
   defaultAgentRef.current = defaultAgentId;
   const onHydratedRef = useRef(onHydrated);
@@ -572,6 +586,7 @@ export function useChatSocket(opts: {
       },
       refreshBalance: () => refreshBalanceRef.current?.(),
       refreshInbox: () => refreshInboxRef.current?.(),
+      onStudioDelivery: (...args) => deliveryRef.current?.receive(...args),
       reportClientError: (p) => {
         reportClientFriction({
           surface: "chat",

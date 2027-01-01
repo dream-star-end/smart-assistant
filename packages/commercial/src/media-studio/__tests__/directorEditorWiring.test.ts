@@ -1047,7 +1047,7 @@ describe('P0 Studio Editor Agent wiring', () => {
             summary: '第1镜片头仍有0.6s残余黑帧，建议收紧入点',
             issues: ['第1镜片头0.6s黑帧'],
             suggestedClipTrims: [
-              { clipIndex: 0, inSec: 0.6, outSec: 4.8, reason: '裁掉片头黑帧' },
+              { clipIndex: 0, issueAtSec: 0.1, inSec: 0.6, reason: '裁掉片头黑帧' },
               { nodeId: VID2_ID, inSec: 5.8, outSec: 5.9, reason: '测试0.5s最短时长夹紧' },
             ],
           }),
@@ -1080,7 +1080,7 @@ describe('P0 Studio Editor Agent wiring', () => {
       // Last compose spec reflects the clamped polish trims
       const finalSpec = h.composeSpecs.at(-1)!
       assert.equal(finalSpec.clips[0]?.inSec, 0.6)
-      assert.equal(finalSpec.clips[0]?.outSec, 4.8)
+      assert.equal(finalSpec.clips[0]?.outSec, 5, 'a head defect must not also cut the tail')
       assert.ok(
         finalSpec.clips[1]!.outSec - finalSpec.clips[1]!.inSec >= 0.5,
         'polished clip duration must be strictly clamped to >= 0.5s',
@@ -1092,7 +1092,7 @@ describe('P0 Studio Editor Agent wiring', () => {
       assert.equal(review.autoPolished, true)
       assert.equal(review.audioInspected, false)
       assert.deepEqual(review.changedClips, [1], 'proxy covers only the first 5 seconds')
-      assert.deepEqual(review.recheckSpans, [{ number: 1, startSec: 0, endSec: 4.7 }])
+      assert.deepEqual(review.recheckSpans, [{ number: 1, startSec: 0, endSec: 4.9 }])
       assert.deepEqual(h.takes.get(String(out.takeId))?.meta.finalAvReview, review)
       assert.equal(review.blobSha, out.blobSha)
       assert.equal(review.takeId, out.takeId)

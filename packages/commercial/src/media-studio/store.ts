@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../http/util.js'
+import { FINAL_TAKE_CHECK, filmCandidate, postFilmNotice } from './filmNotice.js'
 import { MEDIA_SELECTION_KEYS } from './providers/types.js'
 import { cancelQueuedStudioTasks } from './queue.js'
 
@@ -232,10 +233,16 @@ export async function appendStudioEvent(
   type: string,
   payload: Record<string, unknown> = {},
 ): Promise<string> {
-  const r = await db.query<{ id: string }>(
-    'INSERT INTO studio_events(project_id, type, payload) VALUES ($1, $2, $3::jsonb) RETURNING id::text AS id',
-    [projectId, type, JSON.stringify(payload)],
+  const candidate = filmCandidate(type, payload)
+  const insert = 'INSERT INTO studio_events(project_id, type, payload) VALUES ($1, $2, $3::jsonb) RETURNING id::text AS id'
+  const args = [projectId, type, JSON.stringify(payload)]
+  const r = await db.query<{ id: string; publish_film?: boolean }>(
+    candidate ? insert + FINAL_TAKE_CHECK : insert,
+    candidate ? [...args, candidate.takeId] : args,
   )
+  if (candidate && r.rows[0]?.publish_film && 'release' in db) {
+    await postFilmNotice(db, projectId, candidate)
+  }
   return r.rows[0]?.id ?? ''
 }
 

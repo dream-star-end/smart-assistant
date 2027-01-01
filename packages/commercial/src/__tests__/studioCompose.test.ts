@@ -87,7 +87,7 @@ describe('compose music edit (OCV5-591 M1)', () => {
     assert.equal((g.match(/acrossfade=d=1:c1=tri:c2=tri/g) ?? []).length, 2)
     assert.match(
       g,
-      /atrim=end=16,afade=t=in:st=0:d=1,afade=t=out:st=13\.5:d=2\.5,adelay=2000\|2000,apad\[mus\]/,
+      /atrim=end=16,afade=t=in:st=0:d=1,afade=t=out:st=13\.5:d=2\.5,adelay=2000\|2000,apad=whole_dur=20\[mus\]/,
     )
     assert.match(g, /attack=50:release=800/)
   })

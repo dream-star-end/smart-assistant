@@ -29,6 +29,7 @@ export const DIRECTOR_VISUAL_GUIDE = [
   '先判断交付物和每镜目的，再选最短路径；复用已有素材，不套同一模板。只要静图不建视频链。图像新建仅选 GPT Image（gpt-image / gpt-image-2，精确文字/排版/品牌色/精修，≤4图）或 Nano Banana 3（flow-image / nano3，多图参考≤7图/批量分镜/风格探索）。',
   '文生图：gen_image，mode=t2i，不接图片。图生图：mode=i2i，将参考图接 image，描述保留的主体和变化。图片编辑：mode=edit，第一条 image 连线是原图，后续连线是参考图，明确只改哪里、其余保持不变；不支持像素级蒙版。缺原图先问，不能退化为文生图。',
   '文生视频：只有动作和场景描述、无需锁定画面时直接 gen_video，mode=t2v，不必先出首帧。图生视频：让海报、科普图或照片动起来时，原图.image 只接 gen_video.image（首帧，mode=i2v），在 prompt 写动什么、什么不动。锁机位、保持文字、物体旋转都不是首尾同图的理由。',
+  '只有明确要求尾帧接力的新 gen_video 才写 config.link="relay"，把前镜抽出的尾帧接本镜 image，不能只接 image_ref。沿用同一身份锚点、光源、轴线与运动方向，写清交接瞬间的姿态和道具位置，只描述新动作。用户指定逐字提示词时保持原文；独立切镜不接力。',
   '两画面过渡：起图 A → image，目标图 B → image_end，不能只接尾帧。缺 B 且确需指定终点时，用 A → gen_image(mode=edit).image，编辑结果只接 image_end；不要把 B 又接成首帧。只有用户要求本镜无缝循环或结尾回到同一帧时才用同图接两端，并在该 gen_video 节点顶层写 sameFrameLoop:true（不放进 config），明确中间的运动。不要把全片首尾呼应套到每一镜。',
   '参考图生视频：只锁身份或风格、不固定首帧时，锚点图接 gen_video.image_ref，mode=r2v。Flow 的参考图和首尾帧是两种模式，不能混接；要同时保留身份与构图，先用锚点经 gen_image 做出目标首帧，再只接 image。不能以提示词或文件名代替真实连线。',
   '非静音科普、讲解与短片默认配齐分段逐镜口播、纯器乐 BGM、短句字幕与统一剪辑质感：多镜口播优先按镜拆多段 source_prompt.text → gen_tts.text 按序接 compose_cut.audio，并将各段口播分别送入 proc_stt 接 compose_cut.cues（引擎自动按分镜起点对齐配音与字幕时间轴并切分短句，避免单段长口播声画漂移）；静音镜头不强加配音、配乐或字幕。要质检才加 qa_inspect，用其透传的 image/video 继续下游，不把质检报告当字幕。多镜出片按时间顺序接 compose_cut.video，不重复接原片和透传片。',
@@ -59,11 +60,14 @@ export function planDirectorEdges(
   // The director can add the start and end in separate tool calls. Existing
   // end frames are never ours to remove, including a user's hand-wired loop.
   const preserved = new Set<string>()
+  const videoInputs = new Set<string>()
   for (const e of retained) {
+    if (e.targetPort === 'video') videoInputs.add(e.targetNodeId)
     if (e.targetPort === 'image') first.set(e.targetNodeId, e)
     if (e.targetPort === 'image_end') preserved.add(e.targetNodeId)
   }
   for (const e of edges) {
+    if (e.targetPort === 'video') videoInputs.add(e.targetNodeId)
     if (e.targetPort === 'cues' && nodes.get(e.targetNodeId)?.kind === 'compose_cut' &&
         nodes.get(e.sourceNodeId)?.kind === 'qa_inspect') {
       throw new Error('质检报告不是字幕，请用 proc_stt.cues 接入 compose_cut.cues。')
@@ -76,6 +80,19 @@ export function planDirectorEdges(
       throw new Error('每镜只能指定一个首帧和一个尾帧，多张参考图请改用 image_ref。')
     }
     port.set(e.targetNodeId, e)
+  }
+  // Only verify promises made by a new director proposal. Never rewrite a
+  // manual start frame, an adopted take, a prompt or an existing connection.
+  for (const n of proposed) {
+    if (!n.id || n.kind !== 'gen_video' || n.config?.link !== 'relay' || current.some(old => old.id === n.id)) continue
+    const start = first.get(n.id)
+    const frame = start && nodes.get(start.sourceNodeId)
+    if (n.config.mode === 'extend' && videoInputs.has(n.id)) continue
+    // A supplied frame or a shared image_end → image is also a valid hand-off.
+    if (!start || (frame?.kind === 'proc_extract_frame' &&
+        ((frame.config?.position ?? 'last') !== 'last' || !videoInputs.has(start.sourceNodeId)))) {
+      throw new Error('尾帧接力需要将前镜视频接到抽帧节点（position:last），再把尾帧接到下一镜 image；仅锁身份时无需标 relay。')
+    }
   }
   const redundant = new Set<string>()
   for (const [id, end] of last) {

@@ -15,7 +15,7 @@ import { HttpError } from '../../http/util.js'
 import { parseLoudnormMeasureStderr } from '../compose/analyze.js'
 import type { SubtitleCue } from '../compose/ass.js'
 import { repairTranscriptBoundaries } from '../compose/subtitleSegments.js'
-import { cutSourceRefs, planCut, prepareCut } from './composeCutPlan.js'
+import { cutSourceRefs, planCut, polishPreservesAudio, prepareCut } from './composeCutPlan.js'
 import {
   type FinalCutAvReviewResult,
   runStudioEditorAgent,
@@ -2304,6 +2304,7 @@ async function maybeVerifyAndPolishCut(args: {
       targetSec: input.projectTargetSec,
       settings: input.projectSettings,
       clipMap: plan.clipMap,
+      renderedSourceAudio: plan.spec.clips.some(c => c.hasAudio),
       signal,
     })
     if (
@@ -2319,7 +2320,11 @@ async function maybeVerifyAndPolishCut(args: {
           baseTimeline,
           review.suggestedClipTrims,
         )
-        if (appliedCount > 0) {
+        const polishedPlan = appliedCount > 0 ? await buildCutPlanForInput(deps, task.projectId, {
+          ...input,
+          projectSettings: { ...input.projectSettings, workflowTimeline: polishedTimeline },
+        }) : undefined
+        if (polishedPlan && polishPreservesAudio(polishedPlan, input.inputs.audios)) {
           await reportNodeProgress(
             deps.pool,
             task.projectId,
@@ -2331,11 +2336,6 @@ async function maybeVerifyAndPolishCut(args: {
           const polishJobId = `wfp-${task.id}-e${task.epoch}`
           const polishQaJob = `wfpq-${task.id}-e${task.epoch}`
           cleanupJobs.push(polishJobId, polishQaJob)
-          const polishedInput: NodeContext = {
-            ...input,
-            projectSettings: { ...input.projectSettings, workflowTimeline: polishedTimeline },
-          }
-          const polishedPlan = await buildCutPlanForInput(deps, task.projectId, polishedInput)
           const polishedRender = await renderAndProbeCut(
             deps,
             runner,
