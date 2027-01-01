@@ -827,12 +827,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          log="$RUNNER_TEMP/v5-ops-$PART.log"
           sudo env \
             "PATH=$PATH" \
             "CI=$CI" \
             "TEST_DATABASE_URL=$TEST_DATABASE_URL" \
             "V5_OPS_SHARD=$PART/3" \
-            npm run test:v5:ops
+            npm run test:v5:ops | tee "$log"
+          if [[ "$PART" == 2 ]]; then
+            # This serial shell fixture has no TAP plan. Require each of its
+            # declared checkpoints exactly once, in order, before signing.
+            markers="$RUNNER_TEMP/pressure-markers"
+            sed -n "s/^echo '\\(PASS: .*\\)'$/\\1/p" scripts/__tests__/host-chat-pressure.test.sh > "$markers"
+            test "$(wc -l < "$markers")" -ge 8
+            grep -Fxf "$markers" "$log" | diff -u "$markers" -
+          fi
           printf 'part%s=%s:%s\n' "$PART" "$PART" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   v5-ops:

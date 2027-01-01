@@ -8,7 +8,8 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -150,7 +151,90 @@ describe('commercial-unit-gate.sh COMMERCIAL_UNIT_SHARD sharding contract', () =
     )
     assert.match(
       src,
-      /exec bash \.github\/scripts\/diff-known-failures\.sh "\$tap_out" "\$baseline" "\$status"/,
+      /bash \.github\/scripts\/diff-known-failures\.sh "\$tap_out" "\$baseline" "\$status"/,
     )
   })
+})
+
+// Exercise the real gate + baseline diff, not a copy of their decision rules.
+// Synthetic worker, no PG/Redis/ports shared with the commercial suite.
+test('unit watchdog keeps file/process/resource evidence off TAP and preserves red exits', { timeout: 60_000 }, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'unit-gate-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const d of ['.github/scripts', 'scripts', 'packages/commercial/src']) {
+    mkdirSync(join(dir, d), { recursive: true })
+  }
+  for (const file of ['commercial-unit-gate.sh', 'diff-known-failures.sh']) {
+    const rel = join('.github/scripts', file)
+    copyFileSync(join(REPO_ROOT, rel), join(dir, rel))
+  }
+  writeFileSync(join(dir, 'packages/commercial/src/probe.test.ts'), `
+    const test = require('node:test')
+    test('before', () => {})
+    // Bound the fixture itself if a broken gate leaves a worker behind.
+    test('probe', { timeout: 12_000 }, async () => {
+      if (process.env.MODE === 'fail') require('node:assert/strict').fail('real failure')
+      if (process.env.MODE !== 'hang') return
+      setInterval(() => {}, 60000)
+      require('node:fs').writeFileSync('ready', '')
+      await new Promise(() => {})
+    })
+  `)
+  writeFileSync(join(dir, 'scripts/test-mutex.sh'), `
+    shift 2
+    if [[ $MODE == hang ]]; then exec node --test --test-force-exit "$@"; fi
+    node --test --test-force-exit "$@" > result
+    rc=$?
+    case "$MODE" in
+      no-plan) sed '/^1\\.\\./d' result ;;
+      no-summary) sed '/^# tests /d' result ;;
+      crash) cat result; exit 17 ;;
+      *) cat result ;;
+    esac
+    exit "$rc"
+  `)
+  // Only the fixture's sleep is virtual. Keep all 24 ten-tick idle samples.
+  writeFileSync(join(dir, 'sleep'), `#!/bin/bash
+    if [[ $1 == 1 && ! -e ready ]]; then exec /bin/sleep 0.05; fi
+    if [[ $1 == 8 ]]; then
+      for i in {1..100}; do
+        grep -qs ' snapshot .*probe.test.ts .*Timeout:' reports/commercial-unit-reports.*/events && break
+        /bin/sleep 0.05
+      done
+    fi
+    exit 0
+  `, { mode: 0o755 })
+
+  for (const mode of ['pass', 'no-plan', 'no-summary', 'crash', 'fail', 'hang']) {
+    const tap = join(dir, mode + '.tap')
+    const r = spawnSync('bash', ['.github/scripts/commercial-unit-gate.sh'], {
+      cwd: dir, encoding: 'utf8', timeout: 15_000,
+      env: {
+        PATH: dir + ':' + process.env.PATH, CI: 'true', MODE: mode, TAP_OUT: tap,
+        COMMERCIAL_UNIT_SHARD: '1/1', COMMERCIAL_UNIT_REPORT_DIR: join(dir, 'reports'),
+        KNOWN_FAILURES: join(REPO_ROOT, '.github/known-failures/commercial-unit.txt'),
+      },
+    })
+    assert.equal(r.status, mode === 'pass' ? 0 : 1, mode + ': ' + (r.error ?? r.stderr))
+    assert.doesNotMatch(readFileSync(tap, 'utf8'), /unit-diag|hang-watchdog|Writing Node.js report|resources=/)
+    assert.doesNotMatch(r.stdout, /\[unit-diag\]/)
+    assert.ok(r.stderr.split('\n').filter(line => line.startsWith('[unit-diag]')).length <= 94)
+    if (mode === 'pass') {
+      assert.doesNotMatch(r.stderr, /\[unit-diag\]/)
+      continue
+    }
+    assert.match(r.stderr, /start pid=\d+ ppid=\d+ file=packages\/commercial\/src\/probe.test.ts/)
+    if (mode !== 'hang') assert.match(r.stderr, /end pid=.*probe.test.ts code=\d+ .*resources=/)
+    if (mode === 'no-plan') assert.match(r.stderr, /TAP 缺顶层 plan/)
+    if (mode === 'no-summary') assert.match(r.stderr, /TAP 缺汇总行 .*# tests/)
+    if (mode === 'crash') assert.match(r.stderr, /test runner exited 17/)
+    if (mode === 'fail') assert.match(r.stderr, /NEW test failures/)
+    if (mode === 'hang') {
+      assert.match(r.stdout, /test runner exit: 124/)
+      assert.match(r.stderr, /not grown for 240s/)
+      assert.match(r.stderr, /PID\s+PPID.*WCHAN/)
+      assert.match(r.stderr, /active pid=\d+ ppid=\d+ file=.*probe.test.ts/)
+      assert.match(r.stderr, /snapshot pid=.*probe.test.ts .*resources=.*Timeout:/)
+    }
+  }
 })
