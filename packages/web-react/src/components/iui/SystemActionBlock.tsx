@@ -1,4 +1,4 @@
-import { Preview, RISK_META, resolveRiskTier } from "./SystemActionPreview";
+import { Preview, RISK_META, resolveRiskTier } from "../../lib/systemActionPreview";
 import type { SystemActionChange, SystemActionDetail, SystemActionSummary } from "@openclaude/protocol/browser";
 import { AlertTriangle, ArrowRight, Ban, CheckCircle2, Clock, Info, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -273,7 +273,7 @@ function SystemActionConfirmModal({
         </>
       }
     >
-      {confirmation?.detail.preview && <Preview value={confirmation.detail.preview} inModal />}
+      {confirmation?.detail.preview && <Preview detail={confirmation.detail} inModal />}
     </Modal>
   );
 }
@@ -618,10 +618,10 @@ export function SystemActionBlock({
         : allowed
           ? "核验中"
           : "只读记录";
-  const previewTier = allowed && detail?.preview ? resolveRiskTier(detail.preview) : null;
+  const previewTier = allowed && detail?.preview ? resolveRiskTier(detail) : null;
   const previewRiskMeta = previewTier ? RISK_META[previewTier] : null;
   const modalTier = confirmation?.detail.preview
-    ? resolveRiskTier(confirmation.detail.preview)
+    ? resolveRiskTier(confirmation.detail)
     : null;
   const modalRiskMeta = modalTier ? RISK_META[modalTier] : null;
   const statusTone = expired
@@ -751,7 +751,7 @@ export function SystemActionBlock({
           )}
           {allowed && detail?.preview && (
             <Preview
-              value={detail.preview}
+              detail={detail}
               inModal={false}
               showFullConsequences={Boolean(detail.replySessionId) || isReverify}
             />

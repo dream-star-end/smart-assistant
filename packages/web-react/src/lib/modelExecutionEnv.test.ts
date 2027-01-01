@@ -7,6 +7,7 @@ import {
   filterModelsForExecutionEnv,
   isRemotePoolModel,
   pickRemotePoolFallbackModel,
+  supportsStudioPluginMenu,
 } from "./modelExecutionEnv";
 import type { LockedPublicModel, PublicModel } from "./types";
 
@@ -31,6 +32,17 @@ const SAMPLE_MODELS: PublicModel[] = [
 ];
 
 describe("modelExecutionEnv", () => {
+  it("创意插件入口只看明确的引擎能力和执行位置，不从模型名称猜测", () => {
+    const model: PublicModel = { id: "custom-model", engine: "codex" };
+    expect(supportsStudioPluginMenu(model, "cloud")).toBe(true);
+    expect(supportsStudioPluginMenu(model, "desktop")).toBe(false);
+    expect(supportsStudioPluginMenu({ ...model, placement: "remote_pool" }, "cloud")).toBe(false);
+    expect(supportsStudioPluginMenu({ ...model, id: "custom-remote", placement: "local" }, "cloud")).toBe(false);
+    expect(supportsStudioPluginMenu({ id: "gpt-6.2-sol", engine: "ccb" }, "cloud")).toBe(false);
+    expect(supportsStudioPluginMenu({ id: "gpt-6.2-sol" }, "cloud")).toBe(false);
+    expect(supportsStudioPluginMenu(null, "cloud")).toBe(false);
+  });
+
   it("isRemotePoolModel 认 placement === remote_pool 或 -remote 后缀", () => {
     expect(isRemotePoolModel({ id: "custom-model", placement: "remote_pool" })).toBe(true);
     expect(isRemotePoolModel({ id: "gpt-6-luna-remote" })).toBe(true);

@@ -456,6 +456,9 @@
       "expect": "允许的参数实际到进程；初始化成功且首轮有正文",
       "counterexample": "旧参数、不同版本、缺二进制、不允许的执行模式",
       "tests": [
+        "packages/web-react/src/lib/modelExecutionEnv.test.ts",
+        "packages/web-react/src/components/ComposerPlusMenu.studio.test.tsx",
+        "packages/web-react/src/components/studio/StudioContainerDirector.test.tsx",
         "packages/gateway/src/__tests__/codexShared.test.ts",
         "packages/gateway/src/__tests__/codexRouteOverride.test.ts",
         "packages/commercial/src/__tests__/modelSwitchCostHttp.test.ts",
@@ -546,6 +549,12 @@
         "first-turn"
       ],
       "readerPaths": [
+        "packages/web-react/src/lib/modelExecutionEnv.ts",
+        "packages/web-react/src/lib/engineCapabilityHints.ts",
+        "packages/web-react/src/lib/cursorModelPicker.ts",
+        "packages/web-react/src/components/chat/AppChatComposerSection.tsx",
+        "packages/web-react/src/components/modelSelectorMeta.ts",
+        "packages/web-react/src/components/studio/StudioContainerDirector.tsx",
         "packages/gateway/src/cronJobRunner.ts",
         "packages/web-react/src/hooks/useComposerSend.ts",
         "packages/gateway/src/sessionSubmit.ts",
@@ -1069,6 +1078,8 @@
       "expect": "写入与正回执可核对，丢响应不执行第二次",
       "counterexample": "提交回执丢失、并发重复、事务回滚",
       "tests": [
+        "packages/web-react/src/components/iui/SystemActionBlock.test.tsx",
+        "packages/web-react/src/lib/systemActionReply.test.ts",
         "packages/commercial/src/__tests__/systemActionPgReceipts.integ.test.ts",
         "packages/commercial/src/__tests__/revocationEpochBoundary.test.ts",
         "packages/commercial/src/__tests__/p0Pr2aProposalKeyring.test.ts",
@@ -1107,6 +1118,9 @@
         "web"
       ],
       "readerPaths": [
+        "packages/web-react/src/components/composer/useSystemActionReply.tsx",
+        "packages/web-react/src/lib/systemActionPreview.tsx",
+        "packages/web-react/src/components/iui/SystemActionBlock.tsx",
         "packages/commercial/agent-sandbox/platform-runtime/prompts/codex-preamble.md",
         "packages/web-react/src/components/chat/PermissionCard.tsx",
         "packages/web-react/src/components/studio/StudioWorkflowShell.tsx",
@@ -1913,6 +1927,7 @@
       "expect": "预测块不冒充正文，历史刷新仍可见有效内容",
       "counterexample": "只有 next、混合围栏、旧端、断线回放",
       "tests": [
+        "packages/web-react/src/components/iui/SystemActionBlock.test.tsx",
         "packages/web-react/src/lib/assistantVisibleContent.test.ts",
         "packages/commercial/src/__tests__/visibleFinalize.test.ts",
         "packages/gateway/src/__tests__/intelligentUi.test.ts",
@@ -1932,6 +1947,7 @@
         "history"
       ],
       "readerPaths": [
+        "packages/web-react/src/lib/systemActionPreview.tsx",
         "packages/web-react/src/components/HtmlEmbed.tsx",
         "packages/web-react/src/components/embedDoc.ts",
         "packages/web-react/src/components/chat/OutputPreview.tsx",

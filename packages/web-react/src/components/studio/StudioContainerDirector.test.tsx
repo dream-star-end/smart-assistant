@@ -427,6 +427,35 @@ describe('StudioContainerDirector component', () => {
     expect(sessionStorage.getItem(key + ':attachments')).toBeNull()
   })
 
+  test('only the current model has a checkmark, including after switching', async () => {
+    const props = makeFixture()
+    const { rerender } = render(<StudioContainerDirector {...props} />)
+    const openAndCheck = async (label: string) => {
+      const trigger = screen.getByTestId('studio-model-trigger')
+      expect(trigger).toHaveTextContent(label)
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      const menu = await screen.findByRole('menu')
+      const checks = menu.querySelectorAll<SVGSVGElement>('svg.lucide-check')
+      expect(checks).toHaveLength(1)
+      expect(checks[0]).toBeVisible()
+      expect(menu.querySelectorAll('[aria-current="true"]')).toHaveLength(1)
+      const current = screen.getByRole('menuitem', { name: label })
+      expect(current).toHaveAttribute('aria-current', 'true')
+      expect(current).toContainElement(checks.item(0))
+      expect(screen.queryByText('Degraded Model')).toBeNull()
+    }
+
+    await openAndCheck('GPT-5.4 Codex')
+    const gemini = screen.getByRole('menuitem', { name: 'Gemini 3 Pro' })
+    expect(gemini).toHaveAttribute('title', 'Gemini 3 Pro (Antigravity)')
+    fireEvent.click(gemini)
+    expect(props.containerChat.selectModel).toHaveBeenCalledWith('antigravity-gemini-3-pro')
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    const containerChat = { ...props.containerChat, activeModelId: 'antigravity-gemini-3-pro' }
+    rerender(<StudioContainerDirector {...props} containerChat={containerChat} />)
+    await openAndCheck('Gemini 3 Pro')
+  })
+
   test('supports agent switching, model switching, swarm toggle, master fallback, open-in-chat, and new session', async () => {
     const props = makeFixture({
       containerChat: {

@@ -1,3 +1,4 @@
+import { engineUiHints } from "./engineCapabilityHints";
 import type { PublicModel } from "./types";
 
 export type ExecutionEnv = "desktop" | "cloud";
@@ -79,6 +80,12 @@ function findBestFamilyRemoteCandidate(
  */
 export function isRemotePoolModel(model: ModelExecutionPlacementInput): boolean {
   return model.placement === "remote_pool" || model.id.endsWith("-remote");
+}
+
+/** Only a menu hint: the plugin catalog still verifies installation and availability. */
+export function supportsStudioPluginMenu(model: PublicModel | null | undefined, env: ExecutionEnv): boolean {
+  if (!model || env !== "cloud") return false;
+  return engineUiHints(model.engine)?.studioPlugins === true && !isRemotePoolModel(model);
 }
 
 /** 判断模型 ID 在当前目录中是否归属远程服务池。 */

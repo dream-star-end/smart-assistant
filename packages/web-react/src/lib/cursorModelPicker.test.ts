@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   lockedModelUnlockNotice,
   longContextCostConfirmationRequired,
+  modelLabel,
   modelPickerRows,
   partitionCollapsedRows,
   pickCursorPublicModel,
@@ -39,6 +40,15 @@ function rowKey(row: ReturnType<typeof modelPickerRows>[number]): string {
 }
 
 describe('cursorModelPicker', () => {
+  it('preserves the catalog label and falls back to the exact model id for missing or invalid labels', () => {
+    const id = 'example-model'
+    const name = 'Gemini 3 Pro (Antigravity)'
+    expect(modelLabel({ id, display_name: name })).toBe(name)
+    for (const display_name of [undefined, null, '', '   ', 42]) {
+      expect(modelLabel({ id, display_name })).toBe(id)
+    }
+  })
+
   it('collapses Cursor combos into one row per family and keeps non-cursor models', () => {
     const rows = modelPickerRows(CURSOR_PUBLIC)
     expect(rows.map(rowKey)).toEqual([
