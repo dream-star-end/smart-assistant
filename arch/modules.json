@@ -2190,7 +2190,9 @@
     "packages/gateway/src/transport/localPreview.ts",
     "packages/gateway/src/transport/contentReview.ts",
     "packages/gateway/src/transport/sandRelay.ts",
-    "packages/gateway/src/transport/pinnedWeb.ts"
+    "packages/gateway/src/transport/pinnedWeb.ts",
+    "packages/gateway/src/transport/turnPlanClient.ts",
+    "packages/gateway/src/transport/turnPlanServer.ts"
    ],
    "scope": [
     "container"

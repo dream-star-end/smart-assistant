@@ -1,9 +1,10 @@
 // Exact, read-only adapter for the public OpenAI SVG & 3D Design release.
 // Never proxy arbitrary catalog URLs, display assets, signed archives or account state.
-import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
+import { projectBoundCodexHeaders } from '../../codex-auth/projectBoundHeaders.js'
+import { timingSafeBufEqual } from '../../crypto/digest.js'
 import { zeroBuffer } from '../../crypto/keys.js'
-import { projectReplacement } from '../../middleware/codexRelayHandoff.js'
+import { isCodexAccountProvider } from '../../providers/accountCapabilities.js'
 import type { CodexRelayBindingRow, CodexRelayDeps } from '../internalCodexRelay.js'
 import { CODEX_EXTERNAL_DEFAULT_ORIGINATOR, CODEX_EXTERNAL_DEFAULT_USER_AGENT, CODEX_UPSTREAM_AUTH_HEADER } from './upstreamCodexHeaders.js'
 import { CODEX_OFFICIAL_UPSTREAM_BASE_URL, readBoundedResponseBody } from './upstreamCodexImage.js'
@@ -156,7 +157,7 @@ export async function readSvgPlugin(req: IncomingMessage, binding: CodexRelayBin
   skill: string | null, deps: Readers, signal: AbortSignal): Promise<string> {
   const id = binding.codexAccountId
   const auth = req.headers[CODEX_UPSTREAM_AUTH_HEADER]
-  if (binding.userId !== 3n || !id || binding.provider !== 'codex' || binding.accountStatus !== 'active') {
+  if (binding.userId !== 3n || !id || !isCodexAccountProvider(binding.provider) || binding.accountStatus !== 'active') {
     throw new SvgReadIssue('binding')
   }
   if (typeof auth !== 'string' || !auth.startsWith('Bearer ')) throw new SvgReadIssue('auth_missing')
@@ -170,8 +171,8 @@ export async function readSvgPlugin(req: IncomingMessage, binding: CodexRelayBin
   if (!token) throw new SvgReadIssue('bound_token')
   const presented = Buffer.from(auth.slice(7))
   try {
-    if (!token.length || token.length !== presented.length || !timingSafeEqual(token, presented) ||
-        !projectReplacement(headers, token)) throw new SvgReadIssue('auth_mismatch')
+    if (!token.length || !timingSafeBufEqual(token, presented) ||
+        !projectBoundCodexHeaders(headers, token)) throw new SvgReadIssue('auth_mismatch')
   } finally {
     zeroBuffer(presented)
     zeroBuffer(token)

@@ -6,7 +6,7 @@ import { nativeRuns } from '../engine/nativeRuns.js'
 import { engineDriver } from './turnUnits/engineDriver.js'
 import { runDriver } from './turnDriverPort.js'
 import { turnRuntime } from './turnGeneration.js'
-import { planned } from '../transport/turnPlanClient.js'
+import { planned } from './turnPlanner.js'
 import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, hasMeaningfulAutomaticRecoveryProgress, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import {
   getTurnDispatchByDispatchId,

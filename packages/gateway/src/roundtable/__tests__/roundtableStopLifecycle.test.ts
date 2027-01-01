@@ -30,7 +30,7 @@ import type {
 import { acquireDelegateRemoteLane } from '../../delegateRemoteLane.js'
 import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost } from '../../inbound/types.js'
 import { OutboundRingBuffer } from '../../outboundRing.js'
-import { lookupRecentTerminal, SessionManager, type AgentSession } from '../../sessionManager.js'
+import { lookupRecentTerminal, SessionManager, takeDurableEventOrdinal, type AgentSession } from '../../sessionManager.js'
 import { handleStop, type WsConnectionHost } from '../../wsFrameDelivery.js'
 import {
   createGatewayRoundtableExecutors,
@@ -312,6 +312,7 @@ describe('OCV5-1130 roundtable inboundBridge + handleStop lifecycle', () => {
     const cmid = 'cmid-stop-phase0-001'
     const { frame, out } = makeFrameAndOut(h.sessionKey, h.peerId, cmid, '设计一个多租户计费系统')
     const turnPromise = executeRoundtableInboundTurn({
+      nextDurableEventOrdinal: () => takeDurableEventOrdinal(h.session),
       host: h.inboundHost,
       frame,
       agent: makeAgentDef(workspaceDir),
@@ -425,6 +426,7 @@ describe('OCV5-1130 roundtable inboundBridge + handleStop lifecycle', () => {
     const cmid = 'cmid-stop-blind-002'
     const { frame, out } = makeFrameAndOut(h.sessionKey, h.peerId, cmid, '核心账本架构评审')
     const turnPromise = executeRoundtableInboundTurn({
+      nextDurableEventOrdinal: () => takeDurableEventOrdinal(h.session),
       host: h.inboundHost,
       frame,
       agent: makeAgentDef(workspaceDir),
@@ -522,6 +524,7 @@ describe('OCV5-1130 roundtable inboundBridge + handleStop lifecycle', () => {
     const cmid = 'cmid-stop-cross-003'
     const { frame, out } = makeFrameAndOut(h.sessionKey, h.peerId, cmid, '数据库分库分表方案')
     const turnPromise = executeRoundtableInboundTurn({
+      nextDurableEventOrdinal: () => takeDurableEventOrdinal(h.session),
       host: h.inboundHost,
       frame,
       agent: makeAgentDef(workspaceDir),
@@ -579,6 +582,7 @@ describe('OCV5-1130 roundtable inboundBridge + handleStop lifecycle', () => {
 
     const { frame, out } = makeFrameAndOut(h.sessionKey, h.peerId, cmid, '不应启动的圆桌')
     const outcome = await executeRoundtableInboundTurn({
+      nextDurableEventOrdinal: () => takeDurableEventOrdinal(h.session),
       host: h.inboundHost,
       frame,
       agent: makeAgentDef(workspaceDir),
@@ -972,6 +976,7 @@ describe('OCV5-1130 gatewayExecutors delegate abort penetration', () => {
     const turn1 = makeTurnOpts('msg-b6-turn1')
     const f1 = makeFrameAndOut(h.sessionKey, h.peerId, 'msg-b6-turn1', '讨论高可用架构容错方案')
     const turn1Promise = executeRoundtableInboundTurn({
+      nextDurableEventOrdinal: () => takeDurableEventOrdinal(h.session),
       host: h.inboundHost,
       frame: f1.frame,
       agent: makeAgentDef(workspaceDir),
@@ -1015,6 +1020,7 @@ describe('OCV5-1130 gatewayExecutors delegate abort penetration', () => {
 
     // Inject a late stale cancel targeting gen 1 right before/during resume to prove generation isolation
     const turn2Promise = executeRoundtableInboundTurn({
+      nextDurableEventOrdinal: () => takeDurableEventOrdinal(h.session),
       host: h.inboundHost,
       frame: f2.frame,
       agent: makeAgentDef(workspaceDir),

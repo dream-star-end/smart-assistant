@@ -22,6 +22,7 @@ import { snapshotPeekProjection } from './bootPeekProjection.js'
 
 interface ClusterFixtureOptions {
   withCluster?: boolean
+  webhookRequests?: number
   withSteer?: boolean
   withRiskGate?: boolean
 }
@@ -159,7 +160,7 @@ async function createClusterFixture(t: TestContext, opts: ClusterFixtureOptions 
       : {}),
   }
 
-  const rateLimiter = new RateLimiter({ maxRequests: 50, windowMs: 60_000 })
+  const rateLimiter = new RateLimiter({ maxRequests: opts.webhookRequests ?? 50, windowMs: 60_000 })
   const preAuthIo = {
     rateLimiter,
     checkBridgeBypass: (req: { headers: Record<string, unknown> }) => req.headers['x-test-bridge'] === '1',
@@ -439,6 +440,18 @@ test('cluster high-risk wake creates confirmation and resolve routes back to clu
   assert.equal(rejected.body.action, 'cancel')
 })
 
+test('cluster webhook rate limiting precedes handler availability and body parsing', async t => {
+  const f = await createClusterFixture(t, { withCluster: false, webhookRequests: 1 })
+  const path = 'cluster/webhooks/cwh_unavailable'
+  const body = 'x'.repeat(64 * 1024 + 1)
+  const unavailable = await f.call(path, 'POST', body)
+  assert.equal(unavailable.status, 503)
+  assert.equal(unavailable.body.code, 'CLUSTER_UNAVAILABLE')
+  const limited = await f.call(path, 'POST', body)
+  assert.equal(limited.status, 429)
+  assert.equal(limited.body.code, 'RATE_LIMITED')
+})
+
 test('cluster HTTP routes support model override, webhook CRUD/test/preAuth ingress, and execution runs API', async t => {
   const f = await createClusterFixture(t)
 
@@ -477,15 +490,22 @@ test('cluster HTTP routes support model override, webhook CRUD/test/preAuth ingr
   assert.equal(unauthIngress.body.code, 'INVALID_WEBHOOK_SECRET')
 
   // Pre-auth inbound webhook: body > 64KiB -> 413
-  const bigIngress = await f.call(`cluster/webhooks/${hookId}`, 'POST', 'x'.repeat(65 * 1024), {
+  const bigIngress = await f.call(`cluster/webhooks/${hookId}`, 'POST', 'x'.repeat(64 * 1024 + 1), {
     'x-webhook-secret': secret,
   })
   assert.equal(bigIngress.status, 413)
   assert.equal(bigIngress.body.code, 'PAYLOAD_TOO_LARGE')
 
   // Pre-auth inbound webhook: valid HMAC signature -> 200 + creates run
-  const rawBody = JSON.stringify({ env: 'staging' })
+  const rawBody = JSON.stringify({ env: 'staging', dedupeKey: 'deploy-1' })
   const sig = `sha256=${webhookMacHex(secret, rawBody)}`
+  const badIngress = await f.call(`cluster/webhooks/${hookId}`, 'POST', rawBody, {
+    'x-hub-signature-256': 'invalid',
+    'x-signature': sig,
+  })
+  assert.equal(badIngress.status, 403)
+  assert.equal(badIngress.body.code, 'INVALID_WEBHOOK_SECRET')
+  assert.equal(f.dispatched.length, 0)
   const okIngress = await f.call(`cluster/webhooks/${hookId}`, 'POST', rawBody, {
     'x-hub-signature-256': sig,
   })
@@ -495,6 +515,13 @@ test('cluster HTTP routes support model override, webhook CRUD/test/preAuth ingr
   assert.ok(okIngress.body.runId)
   assert.equal(f.dispatched[0]!.model, 'claude-opus-4-6')
   assert.equal(f.dispatched[0]!.modelExplicit, true)
+
+  const duplicate = await f.call(`cluster/webhooks/${hookId}`, 'POST', rawBody, {
+    'x-signature': sig,
+  })
+  assert.equal(duplicate.status, 200)
+  assert.equal(duplicate.body.deduplicated, true)
+  assert.equal(f.dispatched.length, 1)
 
   // Emit stream event and query GET /runs and GET /runs/latest
   emitClusterStreamEventForJob(okIngress.body.jobId, {

@@ -43,6 +43,20 @@ describe('mediaPrepare video attachment hints', () => {
     assert.doesNotMatch(prompt, /当前没有视频理解工具/)
   })
 
+  test('explicit selection wins over an incompatible authority and unknown engines never borrow a tool', async () => {
+    const prompt = (engineId: string) => formatSavedMediaPrompt({
+      text: '看看视频', savedMedia: [sampleVideo], sessionKey: 'agent:main:webchat:dm:test',
+      peerId: 'test', engineId, turnAuthority: { engine: 'codex' }, runnerEngineId: 'codex',
+    })
+    const copy = await prompt('  Antigravity ')
+    assert.match(copy, /oc-studio review-copy/)
+    assert.doesNotMatch(copy, /video_understanding/)
+    for (const id of ['future', ' ', 'constructor']) {
+      assert.match(await prompt(id), /当前没有视频理解工具/)
+    }
+    assert.match(buildVideoAttachmentHint({ engineId: 'antigravity', assistant: true }), /当前没有视频理解工具/)
+  })
+
   test('keeps no-video-tool fallback for non-video engines, omitted engine, and assistant orchestrator mode', async () => {
     for (const engineId of [undefined, 'ccb', 'grok', 'zcode', 'pi']) {
       const prompt = await formatSavedMediaPrompt({

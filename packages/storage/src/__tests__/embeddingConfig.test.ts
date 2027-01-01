@@ -55,6 +55,37 @@ describe('embedding env config', () => {
     }
   })
 
+  it('only Gemini opts into pooling; unavailable or mismatched pool never revives direct credentials', () => {
+    const pooled = {
+      EMBEDDING_PROVIDER: 'gemini',
+      OC_MEMORY_GEMINI_POOL: '1',
+      OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
+      OPENCLAUDE_V3_MASTER_BASE_URL: 'https://master.invalid',
+      OPENCLAUDE_V3_CONTAINER_TOKEN: 'fixture',
+      get EMBEDDING_API_KEY(): string { throw new Error('unexpected direct key read') },
+      get GEMINI_API_KEY(): string { throw new Error('unexpected provider key read') },
+    }
+    const config = configFromEnv(pooled)
+    assert.equal(config.apiKey, '')
+    assert.equal(typeof config.memoryPool, 'function')
+    for (const mismatch of [
+      { OPENCLAUDE_V3_CONTAINER_TOKEN: '' },
+      { OC_SELFHOST_ENGINE_LOCAL_TURNS: '0' },
+      { OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC: '0' },
+      { EMBEDDING_BASE_URL: 'https://other.invalid' },
+      { EMBEDDING_DIMENSIONS: '768' },
+      { EMBEDDING_MODEL: 'other' },
+    ]) {
+      // Do not spread the throwing getters into the test input.
+      const rejected = configFromEnv(Object.assign(Object.create(pooled), mismatch))
+      assert.equal(rejected.memoryPool, undefined)
+      assert.equal(rejected.apiKey, '')
+    }
+    const normal = configFromEnv({ EMBEDDING_PROVIDER: 'openai', OC_MEMORY_GEMINI_POOL: '1', OPENAI_API_KEY: 'fixture' })
+    assert.equal(normal.memoryPool, undefined)
+    assert.equal(normal.apiKey, 'fixture')
+  })
+
   it('defaults DashScope compatible-mode to batch size 10 and Gemini/OpenAI to 100', () => {
     assert.equal(
       defaultEmbeddingBatchSize('https://dashscope.aliyuncs.com/compatible-mode/v1'),

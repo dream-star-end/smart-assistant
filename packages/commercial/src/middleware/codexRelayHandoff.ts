@@ -3,7 +3,7 @@ import { isCodexAccountProvider } from '../account-pool/groups.js'
 import type { IncomingMessage } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ContainerIdentity, makeContainerRequestVerifier } from '../auth/containerIdentity.js'
-import { extractChatGptAccountId } from '../codex-auth/extractAccountId.js'
+import { projectBoundCodexHeaders } from '../codex-auth/projectBoundHeaders.js'
 import { zeroBuffer } from '../crypto/keys.js'
 import { buildUpstreamHeaders, CODEX_UPSTREAM_AUTH_HEADER } from './codexUpstreamHeaders.js'
 import type { CodexRelayBindingRow, CodexRelayCtx, CodexRelayDeps, CodexRelayDispatcherInfo } from '../http/internalCodexRelay.js'
@@ -46,17 +46,7 @@ export class CodexHandoffs {
   }
 }
 
-export function projectReplacement(headers: Headers, token: Buffer): boolean {
-  const credential = token.toString('utf8')
-  const workspace = extractChatGptAccountId(credential)
-  if (!workspace || !/^[a-zA-Z0-9_-]{1,128}$/.test(workspace)) return false
-  headers.set('authorization', 'Bearer ' + credential)
-  headers.set('chatgpt-account-id', workspace)
-  for (const name of ['openai-project','openai-organization','x-codex-turn-state','x-codex-routing-hint']) {
-    headers.delete(name)
-  }
-  return true
-}
+export { projectBoundCodexHeaders as projectReplacement }
 
 type Replacement = { egress: CodexRelayDispatcherInfo; headers: Headers }
 type HandoffArgs = {
@@ -91,7 +81,7 @@ export async function waitForCodexReplacement(args: HandoffArgs): Promise<Replac
       if (!token) return null
       const headers = buildUpstreamHeaders(req, { acceptLanguageOverride: egress.acceptLanguage })
       try {
-        if (signal.aborted || !projectReplacement(headers, token)) return null
+        if (signal.aborted || !projectBoundCodexHeaders(headers, token)) return null
       } finally { zeroBuffer(token) }
       const owner = await verifyRequest(req, ctx)
       if (owner.userId !== identity.userId || owner.containerId !== identity.containerId) return null

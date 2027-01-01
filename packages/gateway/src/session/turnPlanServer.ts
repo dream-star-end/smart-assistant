@@ -47,7 +47,7 @@ export async function startTurnPlanServer(nonce: string, digest: string, paths: 
     return false
   }
   const listener = await listenTurnPlans({
-    path: join(paths.ipc, 'turn.sock'), hello: `hello ${nonce} ${digest}`,
+    directory: paths.ipc, nonce, digest,
     published, plan: planTurn, idleMs: paths.idleMs, drainMs: paths.drainMs,
   })
   try {

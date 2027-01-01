@@ -8,6 +8,9 @@ import {
   paths, ProjectMemoryLedger, recordAutoDreamSuccessfulSession,
 } from '@openclaude/storage'
 import { AutoDreamService } from '../autoDream.js'
+import { createDreamService } from '../autoDreamGatewayServices.js'
+import { AutoDreamPolicyClient } from '../autoDreamPolicy.js'
+import { memoryControls } from '../contracts/featurePorts.js'
 import { GatewayRuntimeState } from '../gatewayRuntimeState.js'
 import { installMemoryControlsPort } from '../memoryTurnObserver.js'
 import { verifiedMemoryOrigin } from '../memoryProvenance.js'
@@ -61,6 +64,38 @@ async function interrupt(runner: ReturnType<typeof extractor>, trigger: Awaited<
     MemoryDir.prototype.applyAutoAdds = original
   }
 }
+
+test('learning locates literal evidence on the original slice across whitespace changes', () => {
+  const { locateEvidenceSpan } = memoryControls()
+  const text = '要求：周报 [A+B]。\n另附 C++\t 图表。'
+  assert.deepEqual(locateEvidenceSpan(text, '周报 [A+B]'), { start: 3, length: '周报 [A+B]'.length })
+  assert.deepEqual(locateEvidenceSpan(text, '另附 C++ 图表'), {
+    start: text.indexOf('另附'), length: '另附 C++\t 图表'.length,
+  })
+  assert.equal(locateEvidenceSpan(text, '另附 C+ 图表'), undefined)
+})
+
+test('gateway delegates a media scan only for authorized legacy learning triggers', async t => {
+  const scans: string[] = []
+  const service = createDreamService({
+    runModel: async () => '', inflightSurface: () => undefined, log: () => {},
+    indexMedia: trigger => { scans.push(trigger.sessionKey) },
+  })
+  const trigger = {
+    agentId: 'scan', userId, sessionKey: 'scan-current', channel: 'webchat', userText: '', assistantText: '',
+  }
+  let current: Awaited<ReturnType<AutoDreamPolicyClient['get']>> = null
+  t.mock.method(AutoDreamPolicyClient.prototype, 'get', async () => current)
+  await service.maybeSchedule(trigger)
+  current = { ...policy, mode: 'optimizer_v2', enabled: true }
+  await service.maybeSchedule(trigger)
+  assert.deepEqual(scans, [])
+  current = { ...policy, mode: 'legacy_memory_v1', enabled: true }
+  await service.maybeSchedule(trigger)
+  current = { enabled: false }
+  await service.maybeSchedule(trigger)
+  assert.deepEqual(scans, [trigger.sessionKey])
+})
 
 test('deferred commit revalidates the unique user source without persisting the quotation or paying again', async () => {
   const agent = 'origin-replay'

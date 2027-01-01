@@ -11,6 +11,7 @@ import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost 
 import { OutboundRingBuffer } from '../../outboundRing.js'
 import type { RunDelegateInput } from '../../delegatePolicy.js'
 import { beginExternalTurnFlow, type ExternalTurnDeps } from '../../session/externalTurn.js'
+import { takeDurableEventOrdinal } from '../../session/sessionUtils.js'
 import type { AgentSession } from '../../sessionTypes.js'
 import {
   attachDispatchContext,
@@ -243,6 +244,7 @@ describe('Roundtable → origin leader', () => {
       return opts.decline ? { kind: 'in_flight' as const } : { kind: 'injected' as const }
     }
     const run = (text: string, id = 'user-msg') => executeRoundtableInboundTurn({
+      nextDurableEventOrdinal: () => takeDurableEventOrdinal(h.session),
       ...makeFrameAndOut(h.sessionKey, peerId, id, text),
       host: h.inboundHost, agent: makeAgentDef(workspaceDir), session: h.session,
       sessionKey: h.sessionKey, finalText: text, manager, injectContinuation: inject,
@@ -343,6 +345,8 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
 
     const runTag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const peerId = `web-rt-durable-${runTag}`
+    const issued: number[] = []
+    let interleaved = -1
     let plannerBlocks: RunDelegateInput['onPlannerBlock']
     const h = makeHarness({
       peerId,
@@ -352,6 +356,8 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
           plannerBlocks = input.onPlannerBlock
           plannerBlocks?.({ kind: 'text', text: '进' })
           plannerBlocks?.({ kind: 'text', text: '展：我先核对文档要求。\n' })
+          // A normal session event can land between the introduction and the first tool.
+          interleaved = takeDurableEventOrdinal(h.session)
           plannerBlocks?.({ kind: 'tool_use', blockId: 'read-1', toolName: 'Read', partial: true, messageId: 'child' })
           plannerBlocks?.({ kind: 'tool_use', blockId: 'read-1', toolName: 'Read', inputJson: { path: 'doc.md' } })
           plannerBlocks?.({ kind: 'tool_result', toolUseBlockId: 'read-1', toolName: 'Read', isError: false, output: '文档要求' })
@@ -450,6 +456,11 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
         },
         dispatch: async () => {
           await executeRoundtableInboundTurn({
+            nextDurableEventOrdinal: () => {
+              const ordinal = takeDurableEventOrdinal(h.session)
+              issued.push(ordinal)
+              return ordinal
+            },
             host: h.inboundHost,
             frame,
             agent: makeAgentDef(workspaceDir),
@@ -508,6 +519,9 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
       const [intro, findings, result] = persisted.assistantSegments!
       assert.ok(intro!.eventOrdinal! < read!.eventOrdinal! && read!.eventOrdinal! < findings!.eventOrdinal!)
       assert.ok(findings!.eventOrdinal! < boardTool.eventOrdinal! && boardTool.eventOrdinal! < result!.eventOrdinal!)
+      const replay = [intro!.eventOrdinal, read!.eventOrdinal, findings!.eventOrdinal, boardTool.eventOrdinal, result!.eventOrdinal]
+      assert.deepEqual(replay, issued)
+      assert.deepEqual([replay[0], interleaved, ...replay.slice(1), takeDurableEventOrdinal(h.session)], [0, 1, 2, 3, 4, 5, 6])
       assert.ok(boardTool.arrivedAt >= findings!.ts)
       const frameCount = h.delivered.length
       plannerBlocks?.({ kind: 'tool_use', blockId: 'late', toolName: 'Read' })
@@ -583,6 +597,7 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
     try {
       const turn1 = makeFrameAndOut(h.sessionKey, 'web-rt-phase0-2', 'm-rt-p0-1', '文档库选型')
       const p1 = executeRoundtableInboundTurn({
+        nextDurableEventOrdinal: () => takeDurableEventOrdinal(h.session),
         host: h.inboundHost,
         frame: turn1.frame,
         agent: makeAgentDef(workspaceDir),
@@ -610,6 +625,7 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
       // Resume from paused Phase 0 — Round 1 runs as open cross-exam, so blindOpeningRevealed MUST be true!
       const turn2 = makeFrameAndOut(h.sessionKey, 'web-rt-phase0-2', 'm-rt-p0-2', '继续讨论')
       const outcome2 = await executeRoundtableInboundTurn({
+        nextDurableEventOrdinal: () => takeDurableEventOrdinal(h.session),
         host: h.inboundHost,
         frame: turn2.frame,
         agent: makeAgentDef(workspaceDir),

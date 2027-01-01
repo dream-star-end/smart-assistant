@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { join } from 'node:path'
 import { createServer, type Socket } from 'node:net'
 
 const MAX_CONNECTIONS = 128 // limit-registered: gateway.turn_plan.connections
@@ -8,15 +9,16 @@ const IDLE_TIMEOUT_MS = 90_000 // limit-registered: gateway.turn_plan.idle_ms
 const DRAIN_TIMEOUT_MS = 12 * 60 * 60_000 // limit-registered: gateway.turn_plan.drain_ms
 
 interface PlanSocketOptions {
-  path: string
-  hello: string
+  directory: string
+  nonce: string
+  digest: string
   published(): Promise<boolean>
   plan(args: readonly number[]): number[]
   idleMs?: number
   drainMs?: number
 }
 
-function handle(socket: Socket, opts: PlanSocketOptions): void {
+function handle(socket: Socket, opts: PlanSocketOptions, hello: string): void {
   // Only complete requests renew the lease; trickled bytes can't keep it alive.
   const idle = setTimeout(() => socket.destroy(), opts.idleMs ?? IDLE_TIMEOUT_MS)
   socket.once('close', () => clearTimeout(idle))
@@ -24,7 +26,7 @@ function handle(socket: Socket, opts: PlanSocketOptions): void {
   // Do not buffer anything from an unadmitted peer in application memory.
   socket.pause()
   void opts.published().then(ok => {
-    if (!ok || socket.destroyed || !socket.write(opts.hello + '\n')) return socket.destroy()
+    if (!ok || socket.destroyed || !socket.write(hello)) return socket.destroy()
     let tail = ''
     socket.on('data', (chunk: Buffer) => {
       // Latin-1 preserves exact byte length. Valid requests are ASCII only.
@@ -62,14 +64,15 @@ function handle(socket: Socket, opts: PlanSocketOptions): void {
 }
 
 export async function listenTurnPlans(opts: PlanSocketOptions) {
+  const hello = `hello ${opts.nonce} ${opts.digest}\n`
   const peers = new Set<Socket>()
   const server = createServer(socket => {
     peers.add(socket)
     socket.once('close', () => peers.delete(socket))
-    handle(socket, opts)
+    handle(socket, opts, hello)
   })
   server.maxConnections = MAX_CONNECTIONS
-  server.listen(opts.path)
+  server.listen({ path: join(opts.directory, 'turn.sock') })
   await once(server, 'listening')
   let deadline: ReturnType<typeof setTimeout> | undefined
   const closed = new Promise<void>(resolve => server.once('close', () => {

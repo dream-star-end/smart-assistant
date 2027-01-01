@@ -2,11 +2,10 @@ import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createLimitRegistry, isRecord, readBoundedJson, sendJson } from '@openclaude/kernel'
 import { withUserError } from '@openclaude/protocol'
-import { canEmbedMemoryText, isPersonalMemoryRuntime, paths } from '@openclaude/storage'
+import { canEmbedMemoryText, isPersonalMemoryRuntime } from '@openclaude/storage'
 import type { MediaGardenItem } from '../mediaGarden.js'
-import { materializeTrustedImagePath } from '../remotePool/remoteMediaMaterializer.js'
+import { loadMediaAlbum, type MediaAlbum as Album } from '../contracts/featurePorts.js'
 
-type Album = Pick<typeof import('../mediaGarden.js'), 'readMediaGarden' | 'updateMediaGarden'>
 const limits = createLimitRegistry()
 const bodyLimit = 'gateway.media_album.note_bytes'
 limits.register({
@@ -60,23 +59,6 @@ function present(item: MediaGardenItem) {
   }
 }
 
-export async function albumThumb(
-  item: MediaGardenItem,
-  roots: readonly string[] = [paths.uploadsDir, paths.generatedDir],
-) {
-  if (item.kind !== 'image' || !item.path || !item.digest) return
-  const image = materializeTrustedImagePath(item.path, { trustedMediaRoots: roots })
-  const bytes = Buffer.from(image.data, 'base64')
-  if (hash(bytes) !== item.digest) return
-  const { default: sharp } = await import('sharp')
-  const thumb = await sharp(bytes, { limitInputPixels: 40_000_000 })
-    .rotate()
-    .resize(360, 300, { fit: 'inside', withoutEnlargement: true })
-    .webp()
-    .toBuffer()
-  return `data:image/webp;base64,${thumb.toString('base64')}`
-}
-
 function error(res: ServerResponse, code: number, message: string) {
   sendJson(res, code, withUserError({ error: message }, code))
 }
@@ -91,7 +73,7 @@ async function previews(res: ServerResponse, request: string, album: Album) {
   // to a type icon. Never cache bytes beyond this explicit management request.
   for (const item of selected) {
     if (res.destroyed) return
-    const thumb = await albumThumb(item).catch(() => undefined)
+    const thumb = await album.albumThumb(item).catch(() => undefined)
     if (thumb) previews[item.id] = thumb
   }
   if (Object.keys(previews).length) {
@@ -143,7 +125,7 @@ export async function handleMediaAlbum(
   res.setHeader('Cache-Control', 'private, no-store')
   if (!(deps?.enabled ?? isPersonalMemoryRuntime())) return error(res, 404, '未找到记忆相册。')
   try {
-    const album = deps?.album ?? (await import('../mediaGarden.js'))
+    const album = deps?.album ?? (await loadMediaAlbum())
     if (req.method === 'GET') {
       if (!url.search) {
         const items = (await album.readMediaGarden())

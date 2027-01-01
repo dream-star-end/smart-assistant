@@ -5,7 +5,7 @@ import {
   hasCursorSession, isCodexAccountProvider, isOfficialAccountProvider, poolMemberIdentity,
 } from '../providers/accountCapabilities.js'
 import {
-  glm53Efforts, glm53SwitchTarget, implicitProbeDriver, matchesCcbRoute, remoteModelBase,
+  glm53Efforts, glm53SwitchTarget, implicitProbeDriver, matchesCcbRoute, matchesCodexDriverRoute, remoteModelBase,
 } from '../providers/engineRouting.js'
 
 test('official account policy keeps partition, egress, identity and usage independent', () => {
@@ -78,6 +78,18 @@ test('catalog identity checks keep transport, upstream and context window togeth
   glm53Efforts('ccb').pop()
   assert.deepEqual(glm53Efforts('ccb'), ['high', 'max'])
   assert.deepEqual(glm53Efforts('zcode'), [])
+})
+
+test('Codex remote profiles require the exact engine and both registered route IDs', () => {
+  const driver = { driverId: 'codex', engineId: 'codex' }
+  const profile = { engine: 'codex', driver_id: driver.driverId, engine_id: driver.engineId }
+  assert.ok(matchesCodexDriverRoute(profile, driver))
+  for (const drift of [
+    { engine: 'cc' }, { engine: 'Codex' }, { engine: ['codex'] }, { engine: undefined },
+    { driver_id: 'cc' }, { engine_id: 'ccb' },
+  ]) {
+    assert.equal(matchesCodexDriverRoute({ ...profile, ...drift }, driver), false)
+  }
 })
 
 test('implicit remote drivers remain a strict subset and alias rules are transport-specific', () => {

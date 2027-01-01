@@ -80,6 +80,8 @@ type EmbeddingBackend = {
   baseUrl: string
   model: string
   dimensions: number
+  // Pool selection is independent of channel availability: never fall back to a direct key.
+  poolEnabled?: (env: NodeJS.ProcessEnv) => boolean
   apiKey: (env: NodeJS.ProcessEnv) => string | undefined
 }
 const openAiBackend: EmbeddingBackend = {
@@ -96,6 +98,7 @@ const embeddingBackends = new Map<string, EmbeddingBackend>([
       baseUrl: GEMINI_EMBEDDING_BASE_URL,
       model: GEMINI_EMBEDDING_2_MODEL,
       dimensions: GEMINI_EMBEDDING_2_DIMENSIONS,
+      poolEnabled: (env) => env.OC_MEMORY_GEMINI_POOL === '1',
       apiKey: (env) => env.GEMINI_API_KEY,
     },
   ],
@@ -111,7 +114,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): EmbeddingPr
   // advertise such a provider: the original name remains in the config.
   const backend = embeddingBackends.get(provider) ?? openAiBackend
   const baseUrl = env.EMBEDDING_BASE_URL ?? backend.baseUrl
-  const pooled = provider === 'gemini' && env.OC_MEMORY_GEMINI_POOL === '1'
+  const pooled = backend.poolEnabled?.(env) ?? false
   const memoryPool = pooled && isPersonalMemoryRuntime(env) && baseUrl === GEMINI_EMBEDDING_BASE_URL &&
     env.OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC !== '0' &&
     (env.EMBEDDING_MODEL ?? backend.model) === GEMINI_EMBEDDING_2_MODEL &&

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { mediaProbeEnvironment } from './storageRuntimeSettings.js'
 import { createLimitRegistry } from '@openclaude/kernel'
 import {
   MEDIA_VIDEO_MAX_DURATION_SEC, type MediaChunk, isVideoMediaMime, parseMp4DurationSeconds,
@@ -40,7 +41,7 @@ async function clip(
     '-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file', '-format_whitelist', 'mov,mp3,wav,ogg',
     '-ss', String(startSec), '-i', src, '-t', String(endSec - startSec), '-map_metadata', '-1',
     ...encode, '-b:a', '96k', out,
-  ], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir }, signal, timeout: 120_000 })
+  ], { cwd: dir, env: { ...mediaProbeEnvironment(), HOME: dir }, signal, timeout: 120_000 })
   const data = await readFile(out, { signal })
   if (!data.length) throw new Error('empty_media_clip')
   return { data, mimeType: video ? 'video/mp4' : 'audio/mpeg', pageStart: null, pageEnd: null, startSec, endSec }

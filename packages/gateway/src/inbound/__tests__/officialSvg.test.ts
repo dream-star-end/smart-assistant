@@ -151,6 +151,26 @@ function nativeFixture(t: TestContext) {
   return state
 }
 
+test('personal native tools require the local runner and any supplied authority to agree', t => {
+  const state = nativeFixture(t)
+  assert.equal(allowsAutoNative(admitted()), true)
+  for (const [runner, authority, allowed] of [
+    [{}, { engine: 'codex' }, true],
+    [{ engineId: 'ccb' }, { engine: 'codex' }, false],
+    [{}, { engine: 'ccb' }, false],
+    [{}, {}, false],
+    [{}, { engine: 'codex', executionBackend: 'remote' }, false],
+    [{ executionBackend: 'remote' }, { engine: 'codex' }, false],
+    [{ executionTarget: { kind: 'remote' } }, undefined, false],
+  ] as const) {
+    const turn = admitted()
+    Object.assign(turn.session.runner, runner)
+    Object.assign(turn, { authority })
+    assert.equal(allowsAutoNative(turn), allowed)
+  }
+  assert.equal(state.launches, 0)
+})
+
 test('auto admission rejects callbacks, masked continuations, team modes, attachments alone and opt-outs before spawn', async t => {
   const state = nativeFixture(t)
   for (const patch of [

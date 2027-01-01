@@ -2,7 +2,7 @@
 // This import is erased: constructing a process environment must not trigger admission.
 import type { IdentityCompatRuntimeContext } from './identityCompatRuntime.js'
 export type { IdentityCompatRuntimeContext }
-export { isProjectSearchEnabled } from './storageRuntimeSettings.js'
+export { isProjectSearchEnabled, mediaProbeEnvironment } from './storageRuntimeSettings.js'
 
 /** Preserve the raw child-process identity field; the separate admission check uses the trimmed id. */
 function identityCompatUserId(): string | undefined {

@@ -1,6 +1,5 @@
 import { sha256Hex } from '@openclaude/kernel'
 import { memoryControls } from './contracts/featurePorts.js'
-import { locateEvidenceSpan } from './memoryProvenance.js'
 import type { prepareExcerpts } from './autoDreamQueue.js'
 import type { Proposal, ProposalUpsert } from './autoDreamProposal.js'
 
@@ -83,11 +82,12 @@ export function bindLearningEvidence(
   proposal.upserts = proposal.upserts.filter(row => {
     const anchor = replay?.[row.file]
     if (anchor) row.evidence = replayQuote(row, batch, anchor)
-    const source = memoryControls().matchMemorySource(row.evidence, userSlices, selected)
+    const controls = memoryControls()
+    const source = controls.matchMemorySource(row.evidence, userSlices, selected)
     if (!source || !row.evidence) return !temporaryUnbound(row, slices)
     const text = userSlices[selected.indexOf(source)]!
     if (temporaryBound(text, row.evidence)) return false
-    const span = locateEvidenceSpan(text, row.evidence)
+    const span = controls.locateEvidenceSpan(text, row.evidence)
     if (span) {
       const matchedText = text.slice(span.start, span.start + span.length)
       anchors[row.file] = {

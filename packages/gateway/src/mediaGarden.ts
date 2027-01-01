@@ -1,9 +1,11 @@
-import { canEmbedMemoryText, isPersonalMemoryRuntime } from '@openclaude/storage'
+import { createHash } from 'node:crypto'
+import { canEmbedMemoryText, isPersonalMemoryRuntime, paths } from '@openclaude/storage'
 import { digest, label } from './contracts/engineRecallTopic.js'
 import { invalidateMemoryHints } from './engine/memoryPromptPolicy.js'
 import { type MediaSource, mediaCatalog, mediaPage, sourceCurrent } from './mediaAuthority.js'
 import { mediaNotes } from './mediaNotes.js'
 import { managedPendingOwner } from './ocDreamScopeClient.js'
+import { materializeTrustedImagePath } from './remotePool/remoteMediaMaterializer.js'
 
 export interface MediaGardenItem {
   id: string
@@ -108,4 +110,21 @@ export async function updateMediaGarden(
   if (!book.update(source, correction?.trim() ?? null, expectedRevision)) return false
   invalidateMemoryHints(scope.agent)
   return true
+}
+
+export async function albumThumb(
+  item: MediaGardenItem,
+  roots: readonly string[] = [paths.uploadsDir, paths.generatedDir],
+) {
+  if (item.kind !== 'image' || !item.path || !item.digest) return
+  const image = materializeTrustedImagePath(item.path, { trustedMediaRoots: roots })
+  const bytes = Buffer.from(image.data, 'base64')
+  if (createHash('sha256').update(bytes).digest('hex') !== item.digest) return
+  const { default: sharp } = await import('sharp')
+  const thumb = await sharp(bytes, { limitInputPixels: 40_000_000 })
+    .rotate()
+    .resize(360, 300, { fit: 'inside', withoutEnlargement: true })
+    .webp()
+    .toBuffer()
+  return `data:image/webp;base64,${thumb.toString('base64')}`
 }

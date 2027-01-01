@@ -96,7 +96,7 @@ import { markSelfClientTurnForAutoCompact } from './sessionAutoCompact.js'
 import { savePendingCheckpointWithGeneration } from './sessionCheckpointStore.js'
 import { bindAdmittedClientTurnSessionKey } from './turnDispatch.js'
 import { extractTurnFailureCode } from './turnFailureCodeExtractor.js'
-import { lookupRecentTerminalEntry, recordRecentTerminal } from './session/sessionUtils.js'
+import { lookupRecentTerminalEntry, recordRecentTerminal, takeDurableEventOrdinal } from './session/sessionUtils.js'
 import { forwardDispatchReceiptSender, getDispatchContext } from './turnDispatchInbox.js'
 import {
   _buildContextRebuiltFrame,
@@ -486,6 +486,7 @@ export async function dispatchInbound(
         }
         await executeRoundtableInboundTurn({
           host: this,
+          nextDurableEventOrdinal: () => takeDurableEventOrdinal(session),
           frame: extFrame,
           agent,
           session,

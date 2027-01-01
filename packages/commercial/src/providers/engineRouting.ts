@@ -34,6 +34,15 @@ export function glm53SwitchTarget(
   return row.engine === 'zcode' && row.provider_id === 'zcode' ? { engine: 'ccb', provider_id: 'zai' } : null
 }
 
+/** A Codex V4 profile needs an exact engine identity, independently of its
+ * registered driver IDs. A shared capability or protocol cannot stand in for it. */
+export function matchesCodexDriverRoute(
+  profile: Record<string, unknown>,
+  driver: { readonly driverId: string; readonly engineId: string },
+): boolean {
+  return profile.engine === 'codex' && profile.driver_id === driver.driverId && profile.engine_id === driver.engineId
+}
+
 /** Only drivers with a historical implicit ID may be inferred. In particular
  * grok-build and new drivers must supply their registered ID explicitly. */
 export function implicitProbeDriver(engine: unknown): string {

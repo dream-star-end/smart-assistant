@@ -5,6 +5,7 @@ import { lstat, open, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { createLimitRegistry } from '@openclaude/kernel'
 import { paths } from '@openclaude/storage'
+import { mediaProbeEnvironment } from '@openclaude/storage/launch'
 import { CODEX_AUDIO_MAX_BYTES, CODEX_AUDIO_MAX_FILES, type CodexAudioMime } from '../engine/codexAudioInput.js'
 import { isPersonalAstra } from '../engine/codexShared.js'
 import { allowsPersonalNative, type PersonalNativeTurn } from './personalNative.js'
@@ -110,7 +111,7 @@ async function audioSeconds(mime: CodexAudioMime, b: Buffer, deadline: number): 
       '-v', 'error', '-protocol_whitelist', 'pipe', '-format_whitelist', 'mov,mp3,ogg,matroska,webm',
       '-show_entries', 'format=format_name,duration:stream=codec_type,codec_name,duration:packet=duration_time',
       '-of', 'compact=p=1:nk=1', '-i', 'pipe:0',
-    ], { env: { PATH: process.env.PATH }, timeout, killSignal: 'SIGKILL', maxBuffer: CODEX_AUDIO_MAX_BYTES }, (err, out, stderr) => {
+    ], { env: mediaProbeEnvironment(), timeout, killSignal: 'SIGKILL', maxBuffer: CODEX_AUDIO_MAX_BYTES }, (err, out, stderr) => {
       resolve(err || stderr ? '' : out)
     })
     probe.stdin?.on('error', () => resolve(''))

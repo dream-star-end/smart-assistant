@@ -717,6 +717,9 @@
     },
     {
       "id": "gate-session-project-continuity",
+      "sharedEntries": [
+        "packages/gateway/src/session/turnPlanner.ts"
+      ],
       "title": "会话生命周期、模型切换交接与项目上下文",
       "modules": [
         "gateway-session"
@@ -757,6 +760,9 @@
     },
     {
       "id": "gate-engine-execution-adapters",
+      "sharedEntries": [
+        "packages/gateway/src/engine/inboundMediaPolicy.ts"
+      ],
       "title": "多推理引擎适配、常驻进程与流式解析",
       "modules": [
         "gateway-engines",
@@ -1278,6 +1284,9 @@
     },
     {
       "id": "gate-adapter-ai-providers",
+      "sharedEntries": [
+        "packages/commercial/src/codex-auth/projectBoundHeaders.ts"
+      ],
       "title": "商业版模型与媒体供应商代理（Grok、MiniMax、Codex Auth 与 Cursor）",
       "modules": [
         "adapters-providers",
@@ -1419,6 +1428,9 @@
     },
     {
       "id": "gate-infra-shell-core",
+      "sharedEntries": [
+        "packages/gateway/src/contracts/clusterWebhookIngress.ts"
+      ],
       "title": "[基础设施] 网关进程宿主、优雅启停与核心事件/日志/端口契约",
       "modules": [
         "gateway-shell",

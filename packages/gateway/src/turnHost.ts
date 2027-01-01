@@ -6,6 +6,7 @@ import { connectTurnJournal, releaseTurnJournal, startTurnObservers, _recoverTur
 import { registerGatewayPort } from './gatewayTypes.js'
 import { hashConsultTurnToken, verifyDelegateContextToken } from './callerIdentity.js'
 import type { LocalExecutionPort, SessionPreheatPort } from './contracts/gatewayPorts.js'
+import type { LoadMediaAlbum } from './contracts/featurePorts.js'
 import { bindTurnDecisions, type DecisionOwner } from './turnDecisions.js'
 import { advisorChoices, type AdvisorAdmissionPort } from './advisorHandlers.js'
 import {
@@ -25,6 +26,7 @@ import {
   MEMORY_EMBED_LOCAL_MAX_BODY_BYTES,
   type MemoryManagedLocalRequest,
 } from './memoryManagedLocal.js'
+import { scheduleMediaBackfill } from './mediaBackfill.js'
 import { createDreamService, createDreamOptimizer, dreamOperations } from './autoDreamGatewayServices.js'
 import {
   decideLocalExecution, resolveLocalExecutionIfEnforced, localExecutionOverride, resolveExecutionModel,
@@ -89,6 +91,7 @@ export function installTurnHost() {
   }
   const preheat: SessionPreheatPort = { validateEnginePreheatBody, runSessionPreheat }
   registerGatewayPort('localExecution', local)
+  registerGatewayPort<LoadMediaAlbum>('mediaAlbum', () => import('./mediaGarden.js'))
   installAssistantBoardPort()
   TurnSessionRuntime.installFeaturePorts()
   registerGatewayPort('preheat', preheat)
@@ -149,11 +152,11 @@ export function bindWorkspaceFeatures(
 type DreamPorts = Parameters<typeof createDreamService>[0]
 type OptimizerPorts = Parameters<typeof createDreamOptimizer>[0]
 export function createTurnMaintenance(
-  dream: DreamPorts,
+  dream: Omit<DreamPorts, 'indexMedia'>,
   optimizer: Omit<OptimizerPorts, 'log'>,
 ) {
   return {
-    learning: createDreamService(dream),
+    learning: createDreamService({ ...dream, indexMedia: scheduleMediaBackfill }),
     optimizer: createDreamOptimizer({ ...optimizer, log: dream.log }),
   }
 }

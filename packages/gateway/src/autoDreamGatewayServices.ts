@@ -6,7 +6,6 @@ import { _runAutoDreamModel, _runAutoDreamOptimizerModel, _hydrateAutoDreamOptim
 import { memoryDecisionForEnv, runRuntimeHygieneGc, type RuntimeHygieneGcOptions } from '@openclaude/storage'
 import { AutoDreamService, type AutoDreamDeps } from './autoDream.js'
 import { AutoDreamOptimizerService, type AutoDreamOptimizerDeps } from './autoDreamOptimizer.js'
-import { scheduleMediaBackfill } from './mediaBackfill.js'
 import { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 
 /** Only the auto-dream composition owns model runners. Agent HTTP handlers cannot dispatch them. */
@@ -18,11 +17,12 @@ export const dreamOperations = Object.freeze({
 
 export function createDreamService(ports: {
   runModel: AutoDreamDeps['runModel']
+  indexMedia: NonNullable<AutoDreamDeps['indexMedia']>
   inflightSurface: () => RuntimeHygieneGcOptions['inflightSurface']
   log: NonNullable<AutoDreamDeps['log']>
 }): AutoDreamService {
   return new AutoDreamService({
-    indexMedia: scheduleMediaBackfill,
+    indexMedia: ports.indexMedia,
     decideLearning: memoryDecisionForEnv() ?? undefined,
     runModel: ports.runModel,
     // The durable lastReport is available in memory settings. Background

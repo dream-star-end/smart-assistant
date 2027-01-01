@@ -16,6 +16,7 @@ import { registerGatewayPort } from './gatewayTypes.js'
 import { ignoresMemory, invalidateMemoryHints } from './engine/memoryPromptPolicy.js'
 import {
   forgetMemoryOrigin,
+  locateEvidenceSpan,
   matchMemorySource,
   reconcileMemoryRetirements,
   rememberMemoryOrigin,
@@ -205,6 +206,7 @@ export function startMemoryTurnObserver(bus: Pick<GatewayEventBus, 'on'> = event
 
 export function installMemoryControlsPort(): void {
   registerGatewayPort<MemoryControlsPort>('memoryControls', Object.freeze({
+    locateEvidenceSpan,
     matchMemorySource,
     rememberMemoryOrigin,
     reconcileMemoryRetirements,

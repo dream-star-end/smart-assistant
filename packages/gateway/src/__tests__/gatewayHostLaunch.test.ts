@@ -100,6 +100,11 @@ async function probe(role: Role) {
     agentsConfig: { agents: [{ id: 'main' }], routes: [], default: 'main' },
     channelFactories: [],
   })
+  const { loadMediaAlbum } = await import('../contracts/featurePorts.js')
+  const album = await loadMediaAlbum()
+  assert.equal(typeof album.readMediaGarden, 'function')
+  assert.equal(typeof album.updateMediaGarden, 'function')
+  assert.equal(typeof album.albumThumb, 'function')
   // Boot before importing the SDK on both CLI paths: the standalone entry
   // must not be what installs the runtime for either concrete role.
   await gateway.start()

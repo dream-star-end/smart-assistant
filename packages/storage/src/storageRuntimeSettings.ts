@@ -14,6 +14,16 @@ export function storagePolicyHomes() {
   }
 }
 
+/** Subprocess allowlists: resolve tools at invocation time, never inherit credentials.
+ * Only PDF splitters need the user profile for installed modules and resources. */
+export function mediaProbeEnvironment(env: Readonly<NodeJS.ProcessEnv> = process.env) {
+  return { PATH: env.PATH }
+}
+
+export function pdfSplitEnvironment(env: Readonly<NodeJS.ProcessEnv> = process.env) {
+  return { ...mediaProbeEnvironment(env), HOME: env.HOME }
+}
+
 export function managedRuntimeFlag(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.OC_MANAGED_AGENT_RUNTIME === '1'
 }
