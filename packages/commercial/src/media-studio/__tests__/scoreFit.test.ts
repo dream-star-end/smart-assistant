@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { type ComposeSpec, type MusicEdit, buildCommand } from '../compose/spec.js'
 
 const cut: ComposeSpec = {
@@ -58,7 +59,34 @@ function magnitude(pcm: Buffer, at: number, hz = 400) {
   return Math.hypot(x, y) / 200
 }
 
-test('FFmpeg: decoded short source loops through the cut, fades, ducks and recovers', (t) => {
+// A runner can have Docker (the PG/Redis fixtures) but no host ffmpeg.
+// Build the existing Studio sandbox once for this test, never tag or publish it.
+// Local runs without ffmpeg may supply an already-built image by immutable ID.
+function mixRenderer(): [string, ...string[]] {
+  const probe = spawnSync('ffmpeg', ['-version'], { timeout: 5000 })
+  if ((probe.error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+    assert.ifError(probe.error)
+    assert.equal(probe.status, 0, probe.stderr.toString())
+    return ['ffmpeg']
+  }
+  let image = process.env.OC_STUDIO_FFMPEG_IMAGE_ID
+  if (!image && process.env.CI === 'true') {
+    const context = fileURLToPath(new URL('../../../media-studio/ffmpeg/', import.meta.url))
+    // Cold image export can take 150s. Leave the shard's 240s idle watchdog intact.
+    image = execFileSync('docker', ['build', '--quiet', context], {
+      encoding: 'utf8', timeout: 190000,
+    }).trim()
+  }
+  assert.ok(image, 'Install ffmpeg or supply the Studio sandbox OC_STUDIO_FFMPEG_IMAGE_ID')
+  assert.match(image, /^sha256:[a-f0-9]{64}$/)
+  return [
+    'docker', 'run', '--rm', '--pull=never', '--network=none', '--read-only',
+    '--user=1000:1000', '--cap-drop=ALL', '--security-opt=no-new-privileges', image, 'ffmpeg',
+  ]
+}
+
+test('FFmpeg: decoded short source loops through the cut, fades, ducks and recovers', () => {
+  const [program, ...prefix] = mixRenderer()
   // Synthetic test tones only. Run the actual compose graph (including loudnorm), tap pre-AAC PCM.
   function render(edit: MusicEdit, narration: boolean) {
     const inputs = [
@@ -68,8 +96,9 @@ test('FFmpeg: decoded short source loops through the cut, fades, ducks and recov
       'sine=frequency=400:duration=1.2:sample_rate=44100',
     ]
     const result = spawnSync(
-      'ffmpeg',
+      program,
       [
+        ...prefix,
         '-nostdin',
         '-loglevel',
         'error',
@@ -95,7 +124,6 @@ test('FFmpeg: decoded short source loops through the cut, fades, ducks and recov
       ],
       { timeout: 15000 },
     )
-    if ((result.error as NodeJS.ErrnoException)?.code === 'ENOENT') return undefined
     assert.ifError(result.error)
     assert.equal(result.status, 0, result.stderr.toString())
     assert.equal(result.stdout.length, 6 * 8000 * 2)
@@ -103,21 +131,20 @@ test('FFmpeg: decoded short source loops through the cut, fades, ducks and recov
   }
 
   const solo = render({}, false)
-  if (!solo) return t.skip('ffmpeg executable unavailable; filter-graph assertions still run')
   const body = magnitude(solo, 0.9)
   assert.ok(body > 100)
   assert.ok(magnitude(solo, 0.01) < body / 5)
   for (const seam of [1.15, 2.25, 3.35, 4.45, 5.4]) assert.ok(magnitude(solo, seam) > body / 2)
   assert.ok(magnitude(solo, 5.94) < body / 5)
 
-  const ducked = render({ duckDb: 12 }, true)!
-  const bypass = render({ duckDb: 0 }, true)!
+  const ducked = render({ duckDb: 12 }, true)
+  const bypass = render({ duckDb: 0 }, true)
   const ratio = magnitude(ducked, 2.35) / magnitude(bypass, 2.35)
   assert.ok(ratio > 0.23 && ratio < 0.45, `12 dB duck: ${ratio}`)
   assert.ok(magnitude(ducked, 2.35, 960) > 0.9 * magnitude(bypass, 2.35, 960))
   assert.ok(magnitude(ducked, 4) > 0.85 * magnitude(bypass, 4))
 
-  const manual = render({ outSec: 1.2 }, false)!
+  const manual = render({ outSec: 1.2 }, false)
   assert.ok(magnitude(manual, 0.6) > 100)
   assert.ok(magnitude(manual, 1.14) < magnitude(manual, 0.6) / 5)
   assert.equal(magnitude(manual, 4), 0)
