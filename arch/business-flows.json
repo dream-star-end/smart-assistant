@@ -2099,7 +2099,9 @@
         "scripts/__tests__/check-ws-frames-compat.test.ts",
         "scripts/__tests__/v5SelfhostE1AndWebSpeedup.test.ts",
         "scripts/v5-lease-verify-scope.test.py",
-        "packages/web-react/src/lib/firstScreenBudget.test.ts"
+        "packages/web-react/src/lib/firstScreenBudget.test.ts",
+        "scripts/__tests__/commercialGateReceipt.test.ts",
+        "scripts/__tests__/v5MasterIncidentProofs.test.ts"
       ],
       "targets": [
         "path-replay",
@@ -2107,7 +2109,9 @@
       ],
       "readerPaths": [
         "scripts/host/oc-host-cmd-gate.sh",
-        "deploy/v5/feature-flags-registry.json"
+        "deploy/v5/feature-flags-registry.json",
+        ".github/workflows/v5-commercial-gate-receipts.yml",
+        "scripts/check-v5-master-incident-proofs.ts"
       ]
     },
     {
