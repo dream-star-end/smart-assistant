@@ -586,10 +586,11 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
     expect(screen.getAllByText("当前有多项待确认操作，请点击卡片按钮逐项确认")).toHaveLength(2);
   });
 
-  it("shows change summary in composer reply banner and requires explicit modal re-confirmation for high-risk actions", async () => {
+  it.each([true, false])("keeps high risk consistent across card, reply and confirmation (destructive=%s)", async (destructive) => {
     const a = actions();
-    const highDetail: SystemActionDetail = {
+    const highDetail: SystemActionDetail & { riskTier?: "high" } = {
       ...detail(),
+      ...(!destructive && { riskTier: "high" as const }),
       operationId: "sessions.delete",
       title: "删除会话",
       replySessionId: "web-test",
@@ -607,8 +608,8 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
           { label: "历史消息", value: "清空" },
         ],
         consequences: ["删除后无法恢复"],
-        destructive: true,
-        riskTier: "high",
+        destructive,
+        riskTier: destructive ? "high" : "low",
       },
     };
     a.getDetail = vi.fn(async () => highDetail);
@@ -650,7 +651,10 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
     const summaryList = screen.getByLabelText("关键变更摘要");
     expect(within(summaryList).getByText("活跃")).toBeVisible();
     expect(within(summaryList).getByText("永久删除")).toBeVisible();
-    expect(screen.getByText("破坏性操作")).toBeVisible();
+    expect(screen.queryByText("低风险")).not.toBeInTheDocument();
+    expect(screen.getByText("高风险操作提醒")).toBeVisible();
+    if (destructive) expect(screen.getByText("破坏性操作")).toBeVisible();
+    else expect(screen.getAllByText("高风险操作")).toHaveLength(2);
 
     const notify = vi.fn(() => true);
     let firstPromise!: Promise<boolean>;
@@ -659,6 +663,8 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
     });
     // High-risk text reply must open confirmation modal instead of executing immediately.
     const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("高风险操作提醒")).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "确认执行高风险操作" })).toBeEnabled();
     expect(a.confirm).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
 

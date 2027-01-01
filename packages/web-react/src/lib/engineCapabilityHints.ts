@@ -5,13 +5,14 @@ type EngineHints = {
   forcedUnattended?: true;
   textOnly?: true;
   swarm?: true;
+  studioPlugins?: true;
 };
 
 // Browser-side presentation only. A new catalog engine must explicitly choose
 // its hints; none of these grant execution or override the model's vision flag.
 const ENGINE_HINTS: Record<Engine, EngineHints> = {
   ccb: {},
-  codex: {},
+  codex: { studioPlugins: true },
   cursor: {},
   // Both local read_file and remote multimodal input follow supports_vision.
   antigravity: { forcedUnattended: true, swarm: true },

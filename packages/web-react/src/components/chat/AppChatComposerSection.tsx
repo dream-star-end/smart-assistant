@@ -10,7 +10,7 @@ import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
 import type { AssistantInflightState } from "../../hooks/useAssistantInflight";
 import type { AssistantPendingDecisionsState } from "../../hooks/useAssistantPendingDecisions";
 import { useModelSwitchQuoting } from "../../hooks/sessionModelSwitchHelpers";
-import { type ExecutionEnv, isModelIdRemotePool, isRemotePoolModel } from "../../lib/modelExecutionEnv";
+import { type ExecutionEnv, isModelIdRemotePool, supportsStudioPluginMenu } from "../../lib/modelExecutionEnv";
 import { desktopDeviceName, queueExecutionHandoff } from "../../lib/sessionExecution";
 import { Button, Spinner, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
@@ -651,7 +651,7 @@ export function AppChatComposerSection(
         activePlugins={activePlugins}
         studioEligible={!demo && !gated && !assistantMode && props.agent.id === "main" &&
           !props.activeExpertTeam && !props.swarmMode && props.collabMode === "solo" &&
-          effectiveExecutionEnv === "cloud" && activeModel?.engine === "codex" && !isRemotePoolModel(activeModel)}
+          supportsStudioPluginMenu(activeModel, effectiveExecutionEnv)}
         onOpenPluginsManage={demo ? undefined : props.openPluginsManage}
         knownAgents={demo ? undefined : props.myAgents}
         currentAgentId={demo ? undefined : props.agent.id}

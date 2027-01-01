@@ -17,7 +17,7 @@ import {
 } from '../../lib/chat/tool/context'
 import { attachWheelFence, isScrollNavigationKey } from '../../lib/chat/wheelFence'
 import {
-  isModelDegraded, type ModelPickerRow, modelCostLabel, modelPickerRows,
+  isModelDegraded, type ModelPickerRow, modelCostLabel, modelLabel, modelPickerRows,
   resolveContextPickerSelection, resolveCursorPickerSelection,
 } from '../../lib/cursorModelPicker'
 import { parseModelDisplayMeta } from '../../lib/modelDisplayMeta'
@@ -27,7 +27,6 @@ import { WORKFLOW_NODE_SPECS, type WorkflowNode } from '../../lib/studio/workflo
 import { cn } from '../../lib/utils'
 import type { CardCallbacks } from '../chat/cards'
 import type { TurnActivityInfo } from '../chat/TurnActivity'
-import { modelLabel } from '../modelSelectorMeta'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -372,8 +371,11 @@ export function StudioContainerDirector(props: StudioContainerDirectorProps) {
                 pickerEntries.map((entry) => {
                   const parsed = parseModelDisplayMeta(entry.label, entry.id)
                   return (
-                    <DropdownMenuItem key={entry.key} title={entry.label} onSelect={() => selectModel(entry.id)} className="gap-2">
-                      <Check size={14} className={cn('shrink-0 text-accent', !entry.active && 'opacity-0')} />
+                    <DropdownMenuItem key={entry.key} title={entry.label} aria-current={entry.active || undefined}
+                      onSelect={() => selectModel(entry.id)} className="gap-2">
+                      <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center text-accent">
+                        {entry.active && <Check size={14} />}
+                      </span>
                       <ModelFamilyIcon model={`${entry.id} ${entry.label}`} size={14} className="shrink-0 text-muted" />
                       <span className="flex min-w-0 flex-1 items-center gap-1.5">
                         <span className="truncate">{parsed.cleanName}</span>

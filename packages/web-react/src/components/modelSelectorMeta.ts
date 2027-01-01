@@ -9,15 +9,7 @@ export function isDegraded(m: PublicModel): boolean {
   return isModelDegraded(m);
 }
 
-/**
- * 模型展示名。后端 PublicModel.display_name 是权威标签（pricing.ts），但前端类型
- * 宽松透传（`{ id: string; [k]: unknown }`），故运行时做一次 string narrowing，
- * 缺失/非串时退回 model id —— 绝不臆造映射，避免与后端两套权威源漂移。
- */
-export function modelLabel(m: PublicModel): string {
-  const dn = (m as { display_name?: unknown }).display_name;
-  return typeof dn === "string" && dn.trim() ? dn : m.id;
-}
+export { modelLabel } from "../lib/cursorModelPicker";
 
 export type LockedSelectInfo = {
   label: string;

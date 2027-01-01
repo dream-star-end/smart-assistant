@@ -38,9 +38,13 @@ export const RISK_META: Record<
   },
 };
 
-export function resolveRiskTier(preview: SystemActionPreview): SystemActionRiskTier {
-  if (preview.destructive || preview.riskTier === "high") return "high";
-  if (preview.riskTier === "low") return "low";
+// Older card details may carry a high-risk flag outside the preview. It may
+// raise the displayed risk and require a second confirmation, never lower it.
+type PreviewSource = { preview: SystemActionPreview | null; riskTier?: unknown };
+
+export function resolveRiskTier({ preview, riskTier }: PreviewSource): SystemActionRiskTier {
+  if (preview?.destructive || preview?.riskTier === "high" || riskTier === "high") return "high";
+  if (preview?.riskTier === "low") return "low";
   return "medium";
 }
 
@@ -159,15 +163,17 @@ function PriceSection({ preview }: { preview: SystemActionPreview }) {
 }
 
 export function Preview({
-  value,
+  detail,
   inModal = false,
   showFullConsequences = inModal,
 }: {
-  value: SystemActionPreview;
+  detail: PreviewSource;
   inModal?: boolean;
   showFullConsequences?: boolean;
 }) {
-  const tier = resolveRiskTier(value);
+  const value = detail.preview;
+  if (!value) return null;
+  const tier = resolveRiskTier(detail);
   const riskMeta = RISK_META[tier];
   const showScope = Boolean(value.scope.trim()) && (inModal || !isOpaqueScopeId(value.scope));
   const diffRows = pairPreviewChanges(value.before, value.after);

@@ -91,6 +91,12 @@
     },
     {
       "id": "client-web-api-and-adapters",
+      "sharedEntries": [
+        "packages/web-react/src/lib/modelExecutionEnv.ts",
+        "packages/web-react/src/lib/engineCapabilityHints.ts",
+        "packages/web-react/src/lib/cursorModelPicker.ts",
+        "packages/web-react/src/lib/systemActionPreview.tsx"
+      ],
       "title": "Web接口客户端、宿主适配与纯逻辑工具层（通用工具/基础设施）",
       "modules": [
         "web-lib",
@@ -226,6 +232,9 @@
     {
       "id": "client-web-chat-thread",
       "sharedEntries": [
+        "packages/web-react/src/components/chat/AppChatComposerSection.tsx",
+        "packages/web-react/src/components/modelSelectorMeta.ts",
+        "packages/web-react/src/components/composer/useSystemActionReply.tsx",
         "packages/web-react/src/components/chat/AppChatViewport.tsx"
       ],
       "title": "Web对话主链、输入发送、消息与工具卡渲染",

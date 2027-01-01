@@ -64,6 +64,12 @@ export type ModelPickerRow =
   | { kind: 'locked-cursor-family'; row: LockedCursorFamilyRow }
   | { kind: 'locked-plain'; model: LockedPublicModel }
 
+/** 聊天与工坊共用后端原始展示名；缺失、空白或非字符串时才回退到模型 ID。 */
+export function modelLabel(model: PublicModel): string {
+  const name = model.display_name
+  return typeof name === 'string' && name.trim() ? name : model.id
+}
+
 export function modelCostLabel(
   model: { cost_x?: number } | undefined,
   multiplier = 1,

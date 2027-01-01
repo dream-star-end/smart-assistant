@@ -5,7 +5,7 @@ import { useToolCardActions } from "../../lib/chat/tool/context";
 import { isConfirmationReply, replyCard, sendSystemActionReply } from "../../lib/systemActionReply";
 import type { BuildModeMessageLike } from "../../lib/sessionBuildMode";
 import { useChatLiveContext } from "../../hooks/chatLiveContext";
-import { Preview, RISK_META, resolveRiskTier } from "../iui/SystemActionPreview";
+import { Preview, RISK_META, resolveRiskTier } from "../../lib/systemActionPreview";
 import { Badge, Button, Modal, useToast } from "../ui";
 
 interface CompactChangeItem {
@@ -47,15 +47,6 @@ function extractBannerChanges(preview: SystemActionPreview): {
     items: all.slice(0, 3),
     extraCount: Math.max(0, all.length - 3),
   };
-}
-
-function isHighRiskCard(card: NonNullable<ReturnType<typeof replyCard>>): boolean {
-  const detail = card.detail as { riskTier?: string; preview?: SystemActionPreview | null };
-  return Boolean(
-    detail.preview?.destructive ||
-      detail.preview?.riskTier === "high" ||
-      detail.riskTier === "high",
-  );
 }
 
 interface HighRiskPendingConfirm {
@@ -190,7 +181,7 @@ export function useSystemActionReply(
       ? () => current.current === target && live.current()
       : () => !document.hidden && activeCard() === target;
     if (!stillValid()) return false;
-    if (isHighRiskCard(target)) {
+    if (resolveRiskTier(target.detail) === "high") {
       return new Promise<boolean>((resolve) => {
         const entry: HighRiskPendingConfirm = {
           target,
@@ -223,8 +214,8 @@ export function useSystemActionReply(
   }
 
   const preview = bound?.detail.preview;
-  const high = Boolean(bound && isHighRiskCard(bound));
-  const riskTier = preview ? resolveRiskTier(preview) : null;
+  const riskTier = bound?.detail.preview ? resolveRiskTier(bound.detail) : null;
+  const high = riskTier === "high";
   const riskMeta = riskTier ? RISK_META[riskTier] : null;
   const bannerChanges = preview ? extractBannerChanges(preview) : null;
   const price = preview?.price;
@@ -240,8 +231,9 @@ export function useSystemActionReply(
         .filter(Boolean)
         .join(" · ")
     : "";
-  const modalPreview = highRiskConfirm?.target.detail.preview ?? null;
-  const modalTier = modalPreview ? resolveRiskTier(modalPreview) : "high";
+  const modalDetail = highRiskConfirm?.target.detail;
+  const modalPreview = modalDetail?.preview;
+  const modalTier = modalDetail ? resolveRiskTier(modalDetail) : "high";
   const modalRiskMeta = RISK_META[modalTier];
   const modalExpired = Boolean(
     highRiskConfirm && highRiskConfirm.target.detail.expiresAt <= Date.now(),
@@ -372,7 +364,7 @@ export function useSystemActionReply(
           </>
         }
       >
-        {modalPreview && <Preview value={modalPreview} inModal />}
+        {modalDetail && <Preview detail={modalDetail} inModal />}
       </Modal>
     </>
   );
