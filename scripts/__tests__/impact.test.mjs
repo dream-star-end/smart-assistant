@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -849,4 +849,88 @@ test('shared protocol surfaces include the actual author and each consumer witho
   assert.ok(client.reads.includes('protocol.exports'))
   assert.ok(!client.writes.includes('protocol.exports'))
   assert.equal(compare(client, plan('packages/gateway/src/routes/mediaAlbum.ts')).action, 'joint-replay')
+})
+
+// The runner checks out PR code only after discarding its read-only API token.
+test('peer snapshot covers later pages and old names; failed, short and moving peers stay incomplete', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'impact-peer-step-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const workflow = readFileSync('.github/workflows/v5-impact.yml', 'utf8')
+  const first = workflow.split('      - uses: actions/checkout@')[0]
+  assert.ok(first.includes('GH_TOKEN:'))
+  assert.ok(!workflow.slice(first.length).includes('GH_TOKEN:'))
+  const body = first.split('        run: |\n')[1].replace(/^ {10}/gm, '')
+  // Two list pages; PR 41 needs a file page, PR 43 needs the pre-rename path.
+  function fakeGh() {
+    const args = process.argv.slice(2)
+    if (process.env.FAIL_LIST || !args.includes('--paginate') || !args.includes('--slurp'))
+      process.exit(1)
+    if (args.includes('graphql')) {
+      const full = args.some(s => s.includes('changeType'))
+      const rows = Array.from({ length: 45 }, (_, i) => ({
+        number: i + 1,
+        baseRefOid: 'a'.repeat(40),
+        headRefOid: (!full && i === 43 ? 'c' : 'b').repeat(40),
+        changedFiles: [40, 41, 44].includes(i) ? 2 : 1,
+        files: { nodes: [{ path: 'docs/x.md', changeType: i === 42 ? 'RENAMED' : 'MODIFIED' }] },
+      }))
+      const pages = [rows.slice(0, 40), rows.slice(40)].map((nodes, n) => ({
+        data: { repository: { pullRequests: {
+          totalCount: rows.length, nodes, pageInfo: { hasNextPage: !n, endCursor: 'x' },
+        } } },
+      }))
+      return console.log(JSON.stringify(pages))
+    }
+    const n = Number(args.find(x => x.includes('/files?')).split('/files?')[0].split('/').pop())
+    if (n === 42) process.exit(1)
+    const row = { filename: 'docs/x.md', status: 'modified' }
+    const pages = [[row]]
+    const path = 'scripts/impact/plan.mjs'
+    if (n === 43 && !process.env.NO_RENAME)
+      Object.assign(row, { status: 'renamed', previous_filename: path })
+    if (n === 41) pages.push([{ filename: path, status: 'added' }])
+    console.log(JSON.stringify(pages))
+  }
+  writeFileSync(join(dir, 'gh'), `#!/usr/bin/env node\n(${fakeGh.toString()})()`, { mode: 0o755 })
+  const snapshot = (env = {}) => {
+    execFileSync('bash', ['-c', body], {
+      cwd: dir,
+      env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'test/project',
+        CURRENT: '2', RUNNER_TEMP: dir, ...env },
+    })
+    return read(join(dir, 'impact-peers.json'))
+  }
+  const result = snapshot()
+  const peer = (n) => result.peers.find(p => p.name === `PR-${n}`)
+  assert.equal(result.peers.length, 44)
+  assert.equal(peer(2), undefined)
+  assert.equal(result.complete, false)
+  for (const n of [41, 43]) {
+    assert.equal(peer(n).complete, true)
+    assert.ok(peer(n).files.includes('scripts/impact/plan.mjs'))
+  }
+  for (const n of [42, 44, 45]) {
+    assert.equal(peer(n).complete, false)
+    assert.ok(peer(n).files.includes('docs/x.md'))
+  }
+  const changed = snapshot({ NO_RENAME: '1' })
+  assert.equal(changed.peers.find(p => p.name === 'PR-43').complete, false)
+  assert.deepEqual(snapshot({ FAIL_LIST: '1' }), { complete: false, peers: [] })
+})
+
+test('partial declarations cannot prove independence or erase known collisions', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'impact-peer-report-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'input.json')
+  writeFileSync(file, JSON.stringify({ complete: true, peers: [
+    { name: 'partial', files: ['docs/a.md'], complete: false },
+    { name: 'known', files: [shared], complete: false },
+    { name: 'full', files: ['docs/a.md'], complete: true },
+  ] }))
+  const result = JSON.parse(execFileSync(process.execPath,
+    ['scripts/impact/report.mjs', '--brief', '--stdin', '--peers', file, '--json'],
+    { input: JSON.stringify([shared]), encoding: 'utf8' }))
+  assert.equal(result.peersComplete, false)
+  assert.deepEqual(result.peers.map(x => x.action), ['unknown', 'serialize-files', 'independent'])
+  assert.equal(compare(plan(shared), { ...plan('docs/old.md'), removed: ['J01'] }).action, 'unknown')
 })

@@ -197,7 +197,7 @@ export function compare(a, b) {
       ? 'serialize-proof'
       : writers.length || consumers.length
         ? 'joint-replay'
-        : a.unknown.length || b.unknown.length
+        : a.unknown.length || b.unknown.length || a.removed.length || b.removed.length
           ? 'unknown'
           : 'independent'
   return { action, files, artifacts, writers, consumers }
