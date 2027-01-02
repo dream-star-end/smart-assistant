@@ -146,6 +146,8 @@ export {
   isGoalAlreadyClearedError,
   isGoalsFeatureDisabledError,
   _codexUsageToAnthropicShape,
+  CODEX_INLINE_BASE64_STRIP_THRESHOLD,
+  _stripInlineBase64Media,
   _stringifyItemBounded,
   _CODEX_5H_WINDOW_MINS,
   _CODEX_7D_WINDOW_MINS,

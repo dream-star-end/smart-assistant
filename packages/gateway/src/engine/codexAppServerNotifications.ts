@@ -47,6 +47,7 @@ import {
   _SUPPRESSED_ITEM_TYPES,
   _normaliseCodexItemType,
   _isContextCompactionItem,
+  _stripInlineBase64Media,
   _stringifyItemBounded,
   type RuntimeRateLimits,
   _parseCodexRateLimits,
@@ -279,7 +280,7 @@ export function handleLine(this: CodexNotificationHost, line: string): void {
     } catch {
       payload = { rawLine: line, parseError: true }
     }
-    this.emit('runtime_event', payload)
+    this.emit('runtime_event', _stripInlineBase64Media(payload))
   }
   if (msg.kind === 'unknown') {
     this.emit('parse_error', { line, error: 'unknown JSON-RPC shape' })
@@ -781,7 +782,7 @@ export function handleNotification(
         this.emit('runtime_event', {
           type: 'openclaude_handler_error',
           handler: 'handleItemCompleted',
-          item: structuredClone(itemUnk),
+          item: structuredClone(_stripInlineBase64Media(itemUnk)),
           error:
             err instanceof Error
               ? { name: err.name, message: err.message, stack: err.stack }
@@ -1276,13 +1277,16 @@ export async function handleItemCompleted(
   // codex:unknown。
   const pairName = itemType ? `codex:${itemType}` : 'codex:unknown'
   const outcome = codexToolOutcome(item)
+  const sanitizedItem = _stripInlineBase64Media(item)
+  const sanitizedVisibleItem =
+    itemType === item.type ? sanitizedItem : { ...sanitizedItem, type: itemType }
   this.emitToolResult(
     itemId,
-    _stringifyItemBounded(item),
+    _stringifyItemBounded(sanitizedItem),
     outcome.isError,
     {
       name: pairName,
-      input: visibleItem,
+      input: sanitizedVisibleItem,
     },
     outcome.terminationReason === undefined
       ? undefined
@@ -1306,7 +1310,7 @@ export function emitAssistantToolUse(
     session_id: this.threadId,
     message: {
       role: 'assistant',
-      content: [{ type: 'tool_use', id, name, input }],
+      content: [{ type: 'tool_use', id, name, input: _stripInlineBase64Media(input) }],
     },
   } satisfies RunnerMessage)
   this.recordCallUsageTarget(id)
@@ -1412,6 +1416,7 @@ export function emitToolResult(
     )
   }
   this.emittedToolResultIds.add(toolUseId)
+  const safeContent = _stripInlineBase64Media(content)
   this.emit('message', {
     type: 'user',
     session_id: this.threadId,
@@ -1421,7 +1426,7 @@ export function emitToolResult(
         {
           type: 'tool_result',
           tool_use_id: toolUseId,
-          content,
+          content: safeContent,
           is_error: isError,
           ...(engineMeta?.exitCode !== undefined ? { exit_code: engineMeta.exitCode } : {}),
           ...(engineMeta?.terminationReason !== undefined

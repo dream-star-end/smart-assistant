@@ -21,6 +21,7 @@ import { PartialHistorySkeleton } from "../HistorySkeleton";
 import { GeneratingPlaceholderCard, TeamPanel } from "../lazyTimelineCards";
 import type { PermissionRespond } from "../permissionPromptState";
 import {
+  hasPendingTurnRecords,
   keepDistinctActivity,
   ProcessDisclosure,
   processSections,
@@ -148,6 +149,7 @@ function renderProcessGroupItem(
         bounds.startedAt ?? "",
         bounds.endedAt ?? "",
         turnOutcome(bounds.following),
+        hasPendingTurnRecords(bounds.following) ? 1 : 0,
         ...sections.map((section) => (ctx.disclosureValues[`detail:${section.key}`] || sectionHit(section) ? 1 : 0)),
         ...it.items.map((leaf) => computeLeafMemoKey(leaf, ctx)),
       ].join("\u0001");

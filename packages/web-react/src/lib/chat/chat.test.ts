@@ -5125,7 +5125,10 @@ describe("Phase-A final-only tape projection retry", () => {
         _clientMessageId: clientMessageId,
       },
     ];
-    sock.applyServerMessages(sessionId, "main", unpublishedTimeline(sessionId), true, 2, {
+    const interleaveTimeline = unpublishedTimeline(sessionId).map((row) =>
+      row.role === "assistant" ? { ...row, text: "mid-1mid-2" } : row,
+    );
+    sock.applyServerMessages(sessionId, "main", interleaveTimeline, true, 2, {
       serverUpdatedAt: 2,
       historyRevision: 1,
       timelineGeneration: 2,
@@ -5185,7 +5188,10 @@ describe("Phase-A final-only tape projection retry", () => {
         _clientMessageId: clientMessageId,
       },
     ];
-    sock.applyServerMessages(sessionId, "main", unpublishedTimeline(sessionId), true, 2, {
+    const interleaveTimeline = unpublishedTimeline(sessionId).map((row) =>
+      row.role === "assistant" ? { ...row, text: "mid-1mid-2" } : row,
+    );
+    sock.applyServerMessages(sessionId, "main", interleaveTimeline, true, 2, {
       serverUpdatedAt: 2,
       historyRevision: 1,
       timelineGeneration: 2,

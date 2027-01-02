@@ -379,7 +379,7 @@ export function createDurableReplayDrive(ctx: ReplayDriveContext) {
           {
             id: "browser-phase-a-answer",
             role: "assistant",
-            text: "BROWSER_PHASE_A_INTERLEAVE_FALLBACK",
+            text: "BROWSER_PHASE_A_INTERLEAVE_A1BROWSER_PHASE_A_INTERLEAVE_A2",
             ts: 5,
             _source: "server",
             _seq: 2,

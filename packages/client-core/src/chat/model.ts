@@ -507,6 +507,12 @@ export type ChatMessage = {
   /** Per-tape display degrade (visible_head/anchor fallback). */
   _displayDegraded?: boolean;
   _displayDegradeReason?: string;
+  /** Phase-A fallback is still waiting for exact tape records to materialize. */
+  _recordsPending?: boolean;
+  /** Final assistant segment text carried by a Phase-A fallback row so clients
+   *  that missed the final segment can render only the missing answer without
+   *  repeating earlier live fragments. */
+  _visibleHeadFinalSegmentText?: string;
   /** Phase-A unpublished fallback kept as pending-exact authority but not
    *  rendered: live assistant fragments already occupy the visible text slots.
    *  INC-20260831-TURNEND-ORDER-COLLAPSE */
@@ -517,6 +523,9 @@ export type ChatMessage = {
    *  final answer does not vanish until Phase-B exact rows arrive.
    *  INC-20260903-TURNEND-LAST-SEGMENT-FLASH */
   _unpublishedFallbackLiveText?: string;
+  /** Internal: raw server Phase-A fallback text preserved across incremental
+   *  merges after visible `text` has been trimmed to the missing final tail. */
+  _unpublishedFallbackServerText?: string;
   /** Sanitizer placeholder for a structurally invalid history/socket row. */
   _corruptPlaceholder?: boolean;
   _corruptReason?: "missing-id" | "malformed";

@@ -57,6 +57,7 @@ const LosslessTapeSettlementSchema = z.object({
   requestId: z.string().min(1).max(256).optional(),
   engineBillings: z.array(DurableBillingEntrySchema).default([]),
   text: z.string(),
+  finalSegmentText: z.string().optional(),
   ts: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   truncated: z.boolean().optional(),
   errorCode: z.string().min(1).max(256).optional(),

@@ -141,4 +141,51 @@ describe('live unit and cursor-reset replay convergence', () => {
     assert.deepEqual(rows.map(m => m.text), ['想想'])
     assert.equal(session._streamingThinking, rows[0])
   })
+
+  it('stamps frame.ts onto replayed text, thinking, and cron rows instead of wall-clock Date.now()', async t => {
+    const { send, session } = harness(t)
+    const historicalTextTs = Date.now() - 8 * 60_000
+    const historicalThinkingTs = historicalTextTs - 15_000
+    const historicalCronTs = historicalTextTs - 30_000
+
+    send({
+      ...frame(1, { kind: 'thinking', messageId: 'srv-hist-thinking', text: '历史思考' }),
+      payload: {
+        ...frame(1, { kind: 'thinking', messageId: 'srv-hist-thinking', text: '历史思考' }).payload,
+        ts: historicalThinkingTs,
+      },
+    })
+    send({
+      ...frame(2, { kind: 'text', messageId: 'srv-hist-text', text: '历史正文片段' }),
+      payload: {
+        ...frame(2, { kind: 'text', messageId: 'srv-hist-text', text: '历史正文片段' }).payload,
+        ts: historicalTextTs,
+      },
+    })
+    send({
+      ...frame(3, { kind: 'text', messageId: 'srv-hist-cron', text: '定时推送' }),
+      payload: {
+        ...frame(3, { kind: 'text', messageId: 'srv-hist-cron', text: '定时推送' }).payload,
+        ts: historicalCronTs,
+        cronJob: { id: 'cron-1', label: '巡检' },
+      },
+    })
+    const beforeFallback = Date.now()
+    send({
+      ...frame(4, { kind: 'text', messageId: 'srv-invalid-ts', text: '缺省时间戳' }),
+      payload: {
+        ...frame(4, { kind: 'text', messageId: 'srv-invalid-ts', text: '缺省时间戳' }).payload,
+        ts: 0,
+      },
+    })
+    const afterFallback = Date.now()
+
+    assert.equal(session.messages.find(m => m.id === 'srv-hist-thinking')?.ts, historicalThinkingTs)
+    assert.equal(session.messages.find(m => m.id === 'srv-hist-text')?.ts, historicalTextTs)
+    const cronRow = session.messages.find(m => m.id === 'srv-hist-cron')
+    assert.equal(cronRow?.ts, historicalCronTs)
+    assert.equal(cronRow?.completedAt, historicalCronTs)
+    const fallbackTs = session.messages.find(m => m.id === 'srv-invalid-ts')?.ts ?? 0
+    assert.ok(fallbackTs >= beforeFallback && fallbackTs <= afterFallback)
+  })
 })
