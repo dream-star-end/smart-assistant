@@ -213,7 +213,10 @@ write_web_dist_reuse_record() { # <staging> <key-or-empty> <mode> <full-sha> [do
 master_seed_frontend_buildinfo() { # <donor-or-empty> <staging> [prefer-freshest:0|1]; never share a writable donor inode
   local donor="${1:-}" staging="$2" prefer_freshest="${3:-0}"
   [[ -d "$staging" && ! -L "$staging" && -d "$staging/packages" && ! -L "$staging/packages" \
-    && -d "$staging/packages/web-react" && ! -L "$staging/packages/web-react" ]] || return 0
+    && -d "$staging/packages/web-react" && ! -L "$staging/packages/web-react" ]] || {
+      echo 'web-diag phase=seed source=none reason=unsafe_destination' >&2 || :
+      return 0
+    }
   python3 - "$staging" "$donor" "$prefer_freshest" "${OC_V5_TSC_CACHE_DIR:-}" "${MASTER_RELEASES_ROOT:-}" "${MASTER_LIVE_LINK:-}" "${REPO_ROOT:-}" <<'PY'
 import os
 from pathlib import Path
@@ -222,6 +225,20 @@ import stat
 import sys
 
 staging, donor, prefer_freshest, raw_cache, releases_root, live_link, repo_root = sys.argv[1:8]
+# Report only classifications, never candidate paths or file contents. The
+# source priority is the existing tie-breaker, not a new selection policy.
+sources = ("release", "live", "donor", "cache")
+rejected = {"unavailable": 0, "missing": 0, "unsafe": 0}
+candidates: list[tuple[int, int, int, int, str]] = []
+
+def report(source, reason, size=0):
+    try:
+        counts = " ".join(f"{k}={v}" for k, v in rejected.items())
+        os.write(2, (f"web-diag phase=seed source={source} reason={reason} bytes={size} "
+                     f"candidates={len(candidates)} {counts}\n").encode())
+    except OSError:
+        pass
+
 euid = os.geteuid()
 MAX_BYTES = 64 * 1024 * 1024
 O_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -282,22 +299,25 @@ def valid_file_stat(st: os.stat_result) -> bool:
 
 dest_fd = open_trusted_dir_fd(f"{staging}/packages/web-react", is_cache_path=False, tail_strict_depth=3)
 if dest_fd is None:
+    report("none", "unsafe_destination")
     raise SystemExit(0)
 
 try:
-    candidates: list[tuple[int, int, int, int, str]] = []
     open_fds: list[int] = []
 
     def add_candidate_dir(dir_path: str, filename: str, tier: int, prio: int, is_cache: bool, strict_depth: int) -> None:
         dfd = open_trusted_dir_fd(dir_path, is_cache_path=is_cache, tail_strict_depth=strict_depth)
         if dfd is None:
+            rejected["unavailable"] += 1
             return
         try:
             st = os.stat(filename, dir_fd=dfd, follow_symlinks=False)
-        except OSError:
+        except OSError as exc:
+            rejected["missing" if isinstance(exc, FileNotFoundError) else "unavailable"] += 1
             os.close(dfd)
             return
         if not valid_file_stat(st):
+            rejected["unsafe"] += 1
             os.close(dfd)
             return
         open_fds.append(dfd)
@@ -312,13 +332,16 @@ try:
             if not raw_dir:
                 return
             if repo_root and os.path.abspath(raw_dir) == os.path.abspath(repo_root):
+                rejected["unsafe"] += 1
                 return
             d = Path(raw_dir)
             if not d.is_absolute() or ".." in d.parts or is_poisoned(d):
+                rejected["unsafe"] += 1
                 return
             if require_complete:
                 rfd_root = open_trusted_dir_fd(str(d), is_cache_path=False, tail_strict_depth=1)
                 if rfd_root is None:
+                    rejected["unavailable"] += 1
                     return
                 try:
                     cst = os.stat(".complete", dir_fd=rfd_root, follow_symlinks=False)
@@ -327,6 +350,7 @@ try:
                 finally:
                     os.close(rfd_root)
                 if cst is None or not stat.S_ISREG(cst.st_mode):
+                    rejected["unsafe"] += 1
                     return
             add_candidate_dir(f"{raw_dir}/packages/web-react", "tsconfig.tsbuildinfo", tier=tier, prio=prio, is_cache=False, strict_depth=3)
 
@@ -361,7 +385,8 @@ try:
             except OSError:
                 continue
             try:
-                if not valid_file_stat(os.fstat(rfd)):
+                opened = os.fstat(rfd)
+                if not valid_file_stat(opened):
                     continue
                 tmp_name = f".tsbuildinfo.seed-{os.urandom(8).hex()}"
                 wfd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=dest_fd)
@@ -374,6 +399,7 @@ try:
                         os.chmod(fout.fileno(), 0o644)
                         os.utime(fout.fileno(), (0, 0))
                     os.rename(tmp_name, "tsconfig.tsbuildinfo", src_dir_fd=dest_fd, dst_dir_fd=dest_fd)
+                    report(sources[_prio], "copied", opened.st_size)
                     break
                 except BaseException:
                     if wfd >= 0:
@@ -386,6 +412,8 @@ try:
             finally:
                 if rfd >= 0:
                     os.close(rfd)
+        else:
+            report("none", "reopen_failed" if candidates else "no_candidate")
     finally:
         for dfd in open_fds:
             os.close(dfd)
@@ -407,6 +435,13 @@ import stat
 import sys
 
 staging, cache_raw = sys.argv[1:3]
+
+def report(reason):
+    try:
+        os.write(2, f"web-diag phase=cache_write reason={reason}\n".encode())
+    except OSError:
+        pass
+
 euid = os.geteuid()
 MAX_BYTES = 64 * 1024 * 1024
 O_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -460,6 +495,7 @@ def open_trusted_dir_fd(raw_path: str, create_missing_last_two: bool, is_cache_p
 try:
     src_dir_fd = open_trusted_dir_fd(f"{staging}/packages/web-react", create_missing_last_two=False, is_cache_path=False, tail_strict_depth=3)
 except (OSError, ValueError):
+    report("unsafe_destination")
     raise SystemExit(0)
 
 rfd = -1
@@ -467,9 +503,11 @@ try:
     try:
         rfd = os.open("tsconfig.tsbuildinfo", O_FILE_FLAGS, dir_fd=src_dir_fd)
     except OSError:
+        report("source_unavailable")
         raise SystemExit(0)
     src_st = os.fstat(rfd)
     if not stat.S_ISREG(src_st.st_mode) or src_st.st_uid != euid or (src_st.st_mode & 0o022) != 0 or src_st.st_size <= 0 or src_st.st_size > MAX_BYTES:
+        report("unsafe_source")
         raise SystemExit(0)
 
     cdir_fd = open_trusted_dir_fd(cache_raw, create_missing_last_two=True, is_cache_path=True, tail_strict_depth=1)
@@ -486,6 +524,7 @@ try:
                 os.fsync(fout.fileno())
                 os.chmod(fout.fileno(), file_mode)
             os.rename(tmp_name, "web-react.tsbuildinfo", src_dir_fd=cdir_fd, dst_dir_fd=cdir_fd)
+            report("saved")
         except BaseException:
             if wfd >= 0:
                 os.close(wfd)

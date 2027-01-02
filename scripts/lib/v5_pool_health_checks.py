@@ -38,6 +38,29 @@ class Health(unittest.TestCase):
         self.assertNotIn('client-core', report['large_compiles'])
         self.assertNotIn('web-build', report['large_compiles'])
 
+    def test_keyed_window_keeps_missing_terminal_separate_from_timeout_or_cancel(self):
+        key = 'a' * 32
+        def op(i, action='submit', result=''):
+            return (f'pool_op_v1 op_key={key} attempt_key={str(i)*32} profile=web-ts '
+                    f'action={action} elapsed_ms=17{result}')
+
+        timeout = ' outcome=not_started stage=admission reason=queue_timeout rc=- timed_out=1'
+        cancel = ' outcome=cancelled stage=admission reason=cancelled rc=- timed_out=0'
+        lost = ' outcome=unknown stage=run reason=transport rc=- timed_out=1'
+        report = stats(op(1), op(2), op(3), op(1, 'exit', timeout), op(4), op(3, 'exit', cancel),
+                       op(4, 'exit', lost), op(2, 'start'), op(5, 'exit', cancel),
+                       op(3, 'exit', cancel), op(2), op(2, 'exit'), op(6).replace(key, 'private'),
+                       'pool_wait_v1 profile=web-ts pressure=0 wait_ms=17 acquired=0 '
+                       f'op_key={key} attempt_key={"1"*32}', GUEST + '75')
+        self.assertEqual(report['attempts'], dict(submitted=4, terminal=3, without_terminal=1,
+                                                 oldest_open_us=2, timed_out=2, cancelled=1,
+                                                 unconfirmed_run=1, terminal_only=1, duplicates=2))
+        self.assertEqual(report['invalid'], 2)
+        self.assertEqual(report['queue']['waited'], 1)
+        self.assertEqual(report['decisions'], 1)
+        self.assertNotIn(key, json.dumps(report))
+        self.assertNotIn('private', json.dumps(report))
+
     def test_queue_records_are_not_dispatches_or_recovery(self):
         wait = 'pool_wait_v1 profile=client-core pressure=1 wait_ms=5024 acquired=1'
         report = stats(FAIL, wait, BUSY.replace('reason=busy', 'reason=queue_timeout'),

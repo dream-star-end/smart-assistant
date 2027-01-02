@@ -772,7 +772,14 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
                     self.assertEqual(json.loads(raw), dict(request, rc=rc))
             profile = 'unknown' if stage == 'request' else 'web-ts'
             route = 'guest' if rc is not None else 'unavailable'
-            self.assertRegex(journal.getvalue(),
+            lines = journal.getvalue().splitlines(keepends=True)
+            self.assertNotIn(secret, journal.getvalue())
+            self.assertNotIn(JOB_A, journal.getvalue())
+            self.assertNotIn(LOCK_1, journal.getvalue())
+            self.assertEqual(sum('action=submit' in line for line in lines), int(stage != 'request'))
+            self.assertEqual(sum('action=exit' in line for line in lines), int(stage != 'request'))
+            decision, = [line for line in lines if line.startswith('pool_dispatch_v1 ')]
+            self.assertRegex(decision,
                              rf'\Apool_dispatch_v1 profile={profile} route={route} stage={stage} '
                              rf'reason={reason} elapsed_ms=[0-9]+ rc={rc if rc is not None else "-"}\n\Z')
 

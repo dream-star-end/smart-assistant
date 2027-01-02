@@ -7,13 +7,16 @@ matching git base/tree objects locally, verifies package-lock.json sha256, build
 and syncs deps-<lock>.sqfs on demand to the selected restricted ingress over a
 dedicated forced-command SSH key, streams a minimal git packfile to RUN, verifies
 the returned JSON nonce/snapshot/rc strictly, and returns UNAVAILABLE\n on any
-refusal, preemption, timeout, or error to trigger seamless local fallback.
+refusal, preemption, timeout, or error for legacy clients. The gate envelope
+distinguishes verified NOT STARTED from a lost RUN result; only the former
+may authorize a local fallback.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 import fcntl
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
@@ -429,7 +432,13 @@ class SshIngressTransport:
 
             t = threading.Thread(target=writer, daemon=True)
             t.start()
-            timer = threading.Timer(timeout, proc.kill)
+            expired = threading.Event()
+
+            def expire():
+                expired.set()
+                proc.kill()
+
+            timer = threading.Timer(timeout, expire)
             timer.daemon = True
             timer.start()
             try:
@@ -438,6 +447,8 @@ class SshIngressTransport:
             finally:
                 timer.cancel()
             t.join(timeout=2)
+            if expired.is_set() and not reply:
+                raise TimeoutError('ingress deadline')
             return reply
         except Exception:
             try:
@@ -452,27 +463,54 @@ class SshIngressTransport:
 
 class _DispatchLog:
     """One broker decision, not proof of client delivery or local execution."""
-    def __init__(self):
+    def __init__(self, op_key=None, attempt_key=None):
         self.start = time.monotonic_ns()
         self.profile = 'unknown'
         self.code = 'request.invalid'
         self.wait_left = 0.0
         self.busy_nodes = set()
+        self.op_key = op_key or secrets.token_hex(16)
+        self.attempt_key = attempt_key or secrets.token_hex(16)
+        self.run_start_ms = 0
+        self.timed_out = False
 
-    def emit(self, result=None):
-        # Never serialize a request, remote status, exception or path. The only
-        # external values are the validated profile and validated guest rc.
-        try:
+    @property
+    def keys(self):
+        return f'op_key={self.op_key} attempt_key={self.attempt_key}'
+
+    def outcome(self, result):
+        if result is not None:
+            return 'guest'
+        if self.run_start_ms:
+            return 'unknown'
+        return 'cancelled' if self.code == 'admission.cancelled' else 'not_started'
+
+    def mark(self, action, extra=''):
+        if self.profile in PROFILES:
             ms = (time.monotonic_ns() - self.start) // 1_000_000
-            profile = self.profile if self.profile in PROFILES else 'unknown'
-            rc = result['rc'] if result is not None else None
-            guest = type(rc) is int and 0 <= rc <= 255
-            stage, reason = ('run.completed' if guest else self.code).split('.')
-            print(f'pool_dispatch_v1 profile={profile} route={"guest" if guest else "unavailable"} '
-                  f'stage={stage} reason={reason} elapsed_ms={ms} rc={rc if guest else "-"}',
-                  file=sys.stderr, flush=True)
+            self.write(f'pool_op_v1 {self.keys} profile={self.profile} action={action} elapsed_ms={ms}{extra}')
+
+    @staticmethod
+    def write(line):
+        try:
+            # One write per record, even with concurrent workers.
+            sys.stderr.write(line + '\n')
+            sys.stderr.flush()
         except Exception:
             pass  # A closed journal must not change dispatch or fallback.
+
+    def emit(self, result=None):
+        # v1 is fullmatched by the client and release diagnostics. Keep it
+        # byte-compatible; the keyed companion is the reconciliation record.
+        ms = (time.monotonic_ns() - self.start) // 1_000_000
+        rc = result['rc'] if result is not None else '-'
+        stage, reason = ('run.completed' if result is not None else self.code).split('.')
+        self.timed_out |= reason in ('queue_timeout', 'pack_busy', 'cold_busy', 'timeout')
+        self.mark('exit', f' outcome={self.outcome(result)} stage={stage} reason={reason}'
+                  f' rc={rc} timed_out={int(self.timed_out)}')
+        route = 'guest' if result is not None else 'unavailable'
+        self.write(f'pool_dispatch_v1 profile={self.profile} route={route} '
+                   f'stage={stage} reason={reason} elapsed_ms={ms} rc={rc}')
 
 
 @dataclass
@@ -702,6 +740,9 @@ class BrokerServer:
             return 'release_queue', 0
         try:
             status = self._remote_status(node.transport)
+        except (TimeoutError, subprocess.TimeoutExpired):
+            node.backoff()
+            return 'timeout', 0
         except Exception:
             status = None
         if not status:
@@ -738,13 +779,8 @@ class BrokerServer:
                   for node, (state, ms) in zip(self.nodes, probes) if state in ('warm', 'cold')]
         event.busy_nodes = {idx for idx, (state, _) in enumerate(probes) if state == 'busy'}
         selected = min(ranked)[-1] if ranked else None
-        if len(self.nodes) > 1:
-            try:
-                summary = ','.join(f'{state}:{ms}' for state, ms in probes)
-                print(f'pool_route_v1 selected={selected if ranked else "-"} probes={summary}',
-                      file=sys.stderr, flush=True)
-            except Exception:
-                pass
+        summary = ','.join(f'{state}:{ms}' for state, ms in probes)
+        event.write(f'pool_route_v1 selected={selected if ranked else "-"} probes={summary} {event.keys}')
         if selected is None:
             event.code = 'status.' + probes[eligible[0].index][0]
             return None, False
@@ -771,8 +807,8 @@ class BrokerServer:
                 and doc.get('lock') == lock_sha and doc.get('sha256') == sha):
             raise RuntimeError('SYNC_DEPS rejected')
 
-    def dispatch_request(self, req, conn=None):
-        event = _DispatchLog()
+    def dispatch_request(self, req, conn=None, *, event=None):
+        event = event or _DispatchLog()
         result = None
         try:
             result = self._dispatch(req, event, conn)
@@ -821,6 +857,7 @@ class BrokerServer:
         with self._changed:
             self._waiting.append(ticket)
         try:
+            event.mark('queued')
             while True:
                 if not self._can_continue(event, conn):
                     return None, False
@@ -874,12 +911,9 @@ class BrokerServer:
                 self._changed.notify_all()
             if waited:
                 event.wait_left = max(0.0, deadline - time.monotonic())
-                try:
-                    ms = int((time.monotonic() - started) * 1000)
-                    print(f'pool_wait_v1 profile={event.profile} pressure={int(pressured)} '
-                          f'wait_ms={ms} acquired={int(acquired)}', file=sys.stderr, flush=True)
-                except (OSError, ValueError):
-                    pass
+                ms = int((time.monotonic() - started) * 1000)
+                event.write(f'pool_wait_v1 profile={event.profile} pressure={int(pressured)} '
+                            f'wait_ms={ms} acquired={int(acquired)} {event.keys}')
 
     def _stage_lock(self, name, event, conn):
         # Bound host work independently of VM execution. A cold transfer
@@ -904,6 +938,7 @@ class BrokerServer:
     def _dispatch(self, req, event, conn=None):
         validate_request(req)
         event.profile = req['profile']
+        event.mark('submit')
         if not self._admit(event):
             return None
 
@@ -964,6 +999,10 @@ class BrokerServer:
                     event.code = 'admission.release_queue'
                     return None
                 event.code = 'run.transport'
+                # Conservative handoff boundary, not proof of VM execution.
+                # Same host and clock domain as gate /proc/uptime.
+                event.run_start_ms = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+                event.mark('start', f' start_ms={event.run_start_ms}')
                 raw = node.transport.call(
                     header,
                     body_path=pack_path,
@@ -981,7 +1020,8 @@ class BrokerServer:
                     node.failures = 0
                     node.retry_after = 0
                 return result
-        except Exception:
+        except Exception as exc:
+            event.timed_out = isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))
             if node is not None and (event.code.startswith('run.') or event.code == 'deps.sync'):
                 node.backoff()
             return None
@@ -1000,11 +1040,22 @@ class BrokerServer:
                     conn.sendall(UNAVAILABLE)
                     return
                 req = json.loads(raw.decode('ascii'), object_pairs_hook=unique_keys)
+                if isinstance(req, dict) and set(req) == {'op_key', 'attempt_key', 'req'}:
+                    # Local Unix envelope only. Never relax or extend the
+                    # strict guest request/nonce/snapshot contract.
+                    if not all(type(req[k]) is str and HEX32_RE.fullmatch(req[k])
+                               for k in ('op_key', 'attempt_key')):
+                        conn.sendall(UNAVAILABLE)
+                        return
+                    event = _DispatchLog(req['op_key'], req['attempt_key'])
+                    result = self.dispatch_request(req['req'], conn, event=event)
+                    reply = dict(op_key=event.op_key, attempt_key=event.attempt_key,
+                                 outcome=event.outcome(result), timed_out=event.timed_out,
+                                 start_ms=event.run_start_ms, result=result)
+                    conn.sendall((encode(reply) + '\n').encode('ascii'))
+                    return
                 result = self.dispatch_request(req, conn)
-                if result is None:
-                    conn.sendall(UNAVAILABLE)
-                else:
-                    conn.sendall((encode(result) + '\n').encode('ascii'))
+                conn.sendall(UNAVAILABLE if result is None else (encode(result) + '\n').encode('ascii'))
             except Exception:
                 try:
                     conn.sendall(UNAVAILABLE)
@@ -1130,7 +1181,127 @@ def config_from_env():
     return cfg
 
 
+def _gate_exchange(client, job, op_key):
+    """Host-direct only. After send, silence is NEVER a negative receipt."""
+    attempt = secrets.token_hex(16)
+    sent = False
+    try:
+        target = client.resolve_sock()
+        client._check_broker_sock(target)
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(2)
+            conn.connect(str(target))
+            _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            client.require(uid == client.BROKER_UID, 'untrusted broker')
+            envelope = dict(op_key=op_key, attempt_key=attempt, req=job)
+            # One bounded write, including for parallel root/web attempts.
+            os.write(1, f'send {job["profile"]} {attempt}\n'.encode('ascii'))
+            sent = True
+            conn.sendall((encode(envelope) + '\n').encode('ascii'))
+            conn.shutdown(socket.SHUT_WR)
+            conn.settimeout(client.relay_budget(job['profile']))
+            with conn.makefile('rb') as stream:
+                line = stream.readline(LINE_LIMIT + 1)
+        client.require(line.endswith(b'\n'), 'incomplete receipt')
+        reply = client.decode(line)
+        client.require(isinstance(reply, dict) and
+                       set(reply) == {'op_key', 'attempt_key', 'outcome', 'timed_out', 'start_ms', 'result'}
+                       and reply['op_key'] == op_key and reply['attempt_key'] == attempt
+                       and type(reply['timed_out']) is bool, 'bad receipt')
+        outcome, result = reply['outcome'], reply['result']
+        start_ms = reply['start_ms']
+        now_ms = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+        client.require(type(start_ms) is int and 0 <= start_ms <= now_ms
+                       and bool(start_ms) == (outcome in ('guest', 'unknown')), 'invalid RUN boundary')
+        if outcome == 'guest':
+            # _precheck_remote checks the entire echoed job and the rc.
+            client.require(isinstance(result, dict), 'missing result')
+        else:
+            client.require(outcome in ('not_started', 'cancelled', 'unknown') and result is None,
+                           'bad outcome')
+        return outcome, result, reply['timed_out'], start_ms
+    except (OSError, ValueError) as exc:
+        return 'unknown' if sent else 'not_started', None, isinstance(exc, TimeoutError), 0
+
+
+def gate_precheck(selection):
+    """Remote-only adapter. Reuse the client's pin, singleflight and budgets;
+    never use its ambiguous process status 75 as permission to replay."""
+    op_key = os.environ['OC_V5_POOL_OP_KEY']
+    path = Path.cwd() / 'scripts/v5-build-pool.py'
+    if (Path(__file__).resolve() != path.parent / 'lib/v5_pool_broker.py'
+            or path.resolve(strict=True) != path):
+        raise ValueError('run at the worktree root')
+    spec = importlib.util.spec_from_file_location('pool_client', path)
+    client = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(client)
+    client.require(HEX32_RE.fullmatch(op_key) and selection in (*client.PAIR, 'typecheck')
+                   and not os.getenv('CI') and not os.getenv('GITHUB_ACTIONS'), 'invalid gate request')
+    profiles = client.PAIR if selection == 'typecheck' else (selection,)
+    signal.alarm(sum(client.relay_budget(p) + client.LOCAL_SEC + 240 for p in profiles))
+    cache = client.flight_dir(True)
+    timeout = threading.Event()
+    starts = {}
+
+    class Direct(client.Worktree):
+        # A shared return code has no negative receipt, even when it is 75.
+        outcome = 'shared'
+
+        def dispatch(self, job):
+            self.outcome, result, expired, started = _gate_exchange(client, job, op_key)
+            if started:
+                starts[job['profile']] = started
+            if expired:
+                timeout.set()
+            return result
+
+    def finish(state, rc):
+        first_start = min(starts.values(), default=0)
+        print(f'decision {state} {rc} {int(timeout.is_set())} {first_start}', flush=True)
+        return rc
+
+    def check(profile):
+        wt = Direct(Path.cwd(), host_direct=True, allow_dirty=True)
+        rc, _, stale = client._precheck_remote(wt, profile, cache, pin)
+        return ('unknown' if stale else wt.outcome), rc
+
+    tree = Direct(Path.cwd(), host_direct=True, allow_dirty=True)
+    pin = tree.snapshot()
+    if not pin:
+        return finish('not_started', 75)
+    with ThreadPoolExecutor(max_workers=len(profiles)) as pool:
+        results = dict(zip(profiles, pool.map(check, profiles)))
+    # Keep the client's one sibling retry, but only on confirmed non-dispatch.
+    if any(rc == 0 for _, rc in results.values()):
+        for profile in profiles:
+            if results[profile][0] == 'not_started':
+                results[profile] = check(profile)
+    # A real compiler failure takes priority over an unavailable sibling.
+    for state, rc in results.values():
+        if rc not in (0, 75) and state in ('guest', 'shared'):
+            return finish(state, rc)
+    for state, rc in results.values():
+        if rc and state in ('guest', 'shared'):
+            return finish(state, rc)
+        if state in ('unknown', 'cancelled'):
+            return finish(state, 75)
+    missing = [p for p, (state, _) in results.items() if state == 'not_started']
+    if len(missing) == len(profiles):
+        return finish('not_started', 75)
+    if tree.snapshot() != pin:
+        return finish('unknown', 75)
+    if missing:  # Never repeat the half that already passed.
+        return finish(missing[0], 75)
+    return finish('shared' if all(s == 'shared' for s, _ in results.values()) else 'guest', 0)
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--gate-precheck':
+        try:
+            return gate_precheck(sys.argv[2])
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+            print('pool precheck failed closed:', type(exc).__name__, file=sys.stderr)
+            return 75
     if len(sys.argv) != 1 or os.getuid() != 0 or os.geteuid() != 0:
         print('v5_pool_broker must run as root with no args', file=sys.stderr)
         return 2

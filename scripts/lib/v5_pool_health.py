@@ -25,7 +25,13 @@ DECISION = re.compile(
     r'pool_dispatch_v1 profile=([a-z][a-z0-9-]{0,39}) route=(guest|unavailable) '
     r'stage=([a-z_]+) reason=([a-z_]+) elapsed_ms=[0-9]+ rc=(-|[0-9]{1,3})')
 WAIT = re.compile(
-    r'pool_wait_v1 profile=[a-z][a-z0-9-]{0,39} pressure=([01]) wait_ms=([0-9]{1,9}) acquired=([01])')
+    r'pool_wait_v1 profile=[a-z][a-z0-9-]{0,39} pressure=([01]) wait_ms=([0-9]{1,9}) acquired=([01])'
+    r'(?: op_key=[a-f0-9]{32} attempt_key=[a-f0-9]{32})?')
+OP = re.compile(
+    r'pool_op_v1 op_key=([a-f0-9]{32}) attempt_key=([a-f0-9]{32}) profile=([a-z][a-z0-9-]{0,39}) '
+    r'action=(submit|queued|start|exit) elapsed_ms=[0-9]+(?: start_ms=[0-9]{1,15})?'
+    r'(?: outcome=(guest|not_started|cancelled|unknown) stage=[a-z_]+ reason=[a-z_]+ '
+    r'rc=(?:-|[0-9]{1,3}) timed_out=([01]))?')
 
 
 def journal():
@@ -37,7 +43,7 @@ def journal():
     for line in result.stdout.splitlines():
         row = json.loads(line)
         message = row.get('MESSAGE')
-        if isinstance(message, str) and message.startswith(('pool_dispatch_v1 ', 'pool_wait_v1 ')):
+        if isinstance(message, str) and message.startswith(('pool_dispatch_v1 ', 'pool_wait_v1 ', 'pool_op_v1 ')):
             yield int(row['__REALTIME_TIMESTAMP']), message
 
 
@@ -46,7 +52,24 @@ def summarize(rows):
     compiles = {}
     streak = planned = cancelled = invalid = last_guest = last_failure = 0
     waited = acquired = pressure_waits = max_wait = timeouts = 0
+    # Count only attempts submitted in-window; an exit from a previous
+    # window cannot close an unrelated sibling or reset the failure streak.
+    submitted, terminal = {}, {}
+    duplicates = 0
     for timestamp, line in rows:
+        if line.startswith('pool_op_v1 '):
+            op = OP.fullmatch(line)
+            if not op or (op[4] == 'exit') != bool(op[5]):
+                invalid += 1
+                continue
+            key = op[1], op[2], op[3]
+            if op[4] == 'submit':
+                duplicates += int(key in submitted)
+                submitted.setdefault(key, timestamp)
+            elif op[4] == 'exit':
+                duplicates += int(key in terminal)
+                terminal.setdefault(key, (op[5], int(op[6])))
+            continue
         w = WAIT.fullmatch(line)
         if w:
             waited += 1
@@ -96,7 +119,14 @@ def summarize(rows):
         item['remote_pct'] = round(100 * item['guest'] / item['decisions'], 2)
     guest = sum(codes.values())
     total = guest + sum(stages.values())
-    return dict(window_hours=24, decisions=total, guest=guest, guest_rc=dict(codes),
+    opened = submitted.keys() - terminal.keys()
+    closed = [terminal[k] for k in submitted.keys() & terminal.keys()]
+    attempts = dict(submitted=len(submitted), terminal=len(closed), without_terminal=len(opened),
+                    oldest_open_us=min((submitted[k] for k in opened), default=0),
+                    timed_out=sum(t for _, t in closed), cancelled=sum(o == 'cancelled' for o, _ in closed),
+                    unconfirmed_run=sum(o == 'unknown' for o, _ in closed),
+                    terminal_only=len(terminal) - len(closed), duplicates=duplicates)
+    return dict(window_hours=24, decisions=total, guest=guest, guest_rc=dict(codes), attempts=attempts,
                 large_compiles=compiles,
                 queue=dict(waited=waited, acquired=acquired, under_pressure=pressure_waits,
                            max_wait_ms=max_wait, timeouts=timeouts),

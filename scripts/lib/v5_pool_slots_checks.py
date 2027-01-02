@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import select
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,226 @@ def child_hold(root):
         hosts[A].run = hold
         result = server(root).dispatch_request(request(1))
         return 0 if result == dict(request(1), rc=0) else 1
+
+
+def fields(line):
+    return dict(token.split('=', 1) for token in line.split() if '=' in token)
+
+
+class GateTests(unittest.TestCase):
+    """Real forced command -> host-direct client -> Unix socket -> broker.
+    Only the snapshot, endpoint, local npm and journal sinks are fixtures.
+    """
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.log = stack.enter_context(redirect_stderr(io.StringIO()))
+        hosts, _ = stack.enter_context(fakes(root))
+        self.node = hosts[A]
+        self.server = server(root, wait=0.15)
+        cfg = self.server.cfg
+        cfg.guest_sock = root / 'pool.sock'
+        cfg.allowed_uid = os.getuid()
+        workers = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        task = workers.submit(self.server.serve_forever)
+        stack.callback(task.result, timeout=3)
+        stack.callback(self.server.stop)
+        # bind() alone does not guarantee that listen() has completed.
+        for _ in range(100):
+            try:
+                with socket.socket(socket.AF_UNIX) as probe:
+                    probe.connect(str(cfg.guest_sock))
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                time.sleep(0.01)
+        else:
+            self.fail('private broker did not listen')
+        src = Path(__file__).resolve().parents[1]
+        self.wt = root / 'wt-offline'
+        lib = self.wt / 'scripts/lib'
+        lib.mkdir(parents=True)
+        (self.wt / '.git').touch()
+        for name in ['v5_pool_broker.py', 'v5_pool_health.py']:
+            (lib / name).write_bytes((src / 'lib' / name).read_bytes())
+        (lib / 'v5_pool_peer.py').write_text(
+            "PROFILES = {'web-ts': ['npm'], 'root-ts': ['tsc']}\n"
+            f"if __name__ == '__main__': print({broker.encode(request(1)['snapshot'])!r})\n")
+        (lib.parent / 'v5-build-pool.py').write_text((src / 'v5-build-pool.py').read_text()
+                                                     .replace('BROKER_UID = 0', 'BROKER_UID = os.getuid()'))
+        (root / 'gate').write_text((src / 'host/oc-host-cmd-gate.sh').read_text()
+                                   .replace('[[ -S /dev/log ]]', 'true'))
+        (root / 'logger').write_text(f'#!/bin/sh\necho "$*" >> {root}/journal\n')
+        (root / 'npm').write_text(f'#!/bin/sh\necho "$*" >> {root}/local\nexit 19\n')
+        for name in ['logger', 'npm']:
+            (root / name).chmod(0o700)
+        (root / 'meminfo').write_text('MemAvailable: 8192000 kB\n')
+        (root / 'deploy').touch()
+        with sqlite3.connect(root / 'lease') as db:
+            db.executescript('CREATE TABLE train(resource,status); CREATE TABLE lease(resource,status);')
+        db.close()
+        self.env = dict(PATH=f'{root}:' + os.environ['PATH'], HOME=str(root),
+                        OC_HOST_GATE_SLOTS_DIR=str(root / 'slots'), OC_HOST_SYSTEMD_RUN_BIN='none',
+                        OC_HOST_LEASE_DB_PATH=str(root / 'lease'), OC_HOST_DEPLOY_LOCK_PATH=str(root / 'deploy'),
+                        OC_HOST_MEMINFO_FILE=str(root / 'meminfo'), OC_HOST_WAIT_TIMEOUT_SEC='1',
+                        OC_HOST_POOL_SOCK=str(cfg.guest_sock), OC_HOST_POOL_WORKTREES_DIR=str(root),
+                        OC_V5_POOL_FLIGHT_DIR=str(root / 'flight'), OC_V5_POOL_OP_KEY='f'*32,
+                        SSH_ORIGINAL_COMMAND=f'cd {self.wt} && npm run typecheck --workspace packages/web-react')
+
+    def invoke(self, rc):
+        proc = subprocess.run(['bash', str(self.root / 'gate')], env=self.env, capture_output=True,
+                              text=True, timeout=8)
+        self.assertEqual(proc.returncode, rc, proc.stderr)
+        rows = [fields(line) for line in (self.root / 'journal').read_text().splitlines()]
+        self.assertEqual(rows[0]['action'], 'submit')
+        self.assertEqual(sum(r.get('terminal') == '1' for r in rows), 1)
+        self.assertEqual(rows[-1]['rc'], str(rc))
+        key = rows[0]['op_key']
+        self.assertRegex(key, '^[a-f0-9]{32}$')
+        self.assertNotEqual(key, 'f'*32)
+        self.assertEqual({r['op_key'] for r in rows}, {key})
+        events = [fields(line) for line in self.log.getvalue().splitlines()
+                  if line.startswith('pool_op_v1 ')]
+        self.assertTrue(events)
+        self.assertEqual({e['op_key'] for e in events}, {key})
+        attempts = [r['attempt_key'] for r in rows if r['action'] == 'pool_send']
+        for action in ('submit', 'exit'):
+            self.assertCountEqual(attempts, [e['attempt_key'] for e in events if e['action'] == action])
+        return rows, events
+
+    def test_gate_verified_75_and_unconfirmed_run_never_replayed(self):
+        for code in (75, 124, 2, None):
+            self.log.seek(0)
+            self.log.truncate()
+            (self.root / 'journal').write_text('')
+
+            def run(req):
+                self.assertEqual(set(req), {'v', 'nonce', 'profile', 'snapshot'})
+                if code is None:
+                    raise TimeoutError('private failure')
+                return code
+
+            self.node.run = run
+            before = len(self.node.runs)
+            rows, events = self.invoke(code or 75)
+            self.assertEqual(len(self.node.runs), before + 1)
+            self.assertFalse((self.root / 'local').exists())
+            self.assertNotIn('admit', [r['action'] for r in rows])
+            self.assertEqual([e['action'] for e in events], ['submit', 'queued', 'start', 'exit'])
+            self.assertEqual(events[-1]['outcome'], 'guest' if code else 'unknown')
+            self.assertEqual(events[-1]['timed_out'], str(int(code is None)))
+            self.assertNotIn(self.node.runs[-1]['nonce'], self.log.getvalue())
+            self.assertNotIn('private failure', self.log.getvalue())
+            route, = [fields(line) for line in self.log.getvalue().splitlines()
+                      if line.startswith('pool_route_v1 ')]
+            self.assertEqual(route['op_key'], rows[0]['op_key'])
+            self.assertEqual(route['attempt_key'], events[0]['attempt_key'])
+
+    def test_gate_queue_timeout_before_run_falls_back_once_and_preserves_local_rc(self):
+        with broker._try_lock(self.server._node_paths[0]):
+            rows, events = self.invoke(19)
+        self.assertFalse(self.node.runs)
+        waited, = [fields(line) for line in self.log.getvalue().splitlines()
+                   if line.startswith('pool_wait_v1 ')]
+        self.assertEqual(waited['attempt_key'], events[0]['attempt_key'])
+        self.assertEqual(waited['op_key'], rows[0]['op_key'])
+        self.assertEqual((self.root / 'local').read_text().splitlines(),
+                         ['run typecheck --workspace packages/web-react'])
+        self.assertEqual(events[-1]['reason'], 'queue_timeout')
+        self.assertEqual(events[-1]['timed_out'], '1')
+        self.assertEqual(events[-1]['outcome'], 'not_started')
+        admitted, = [r for r in rows if r['action'] == 'admit']
+        self.assertEqual(admitted['wait_sec'], '0')
+        self.assertEqual(admitted['slot'], 'heavy-1/3')
+        self.assertEqual(admitted['joint'], '3/5')
+        self.assertGreaterEqual(int(admitted['pre_offload_ms']), 140)
+        self.assertGreaterEqual(int(admitted['e2e_wait_ms']), int(admitted['pre_offload_ms']))
+
+    def test_parallel_typecheck_has_two_attempts_and_no_replay_on_partial_failure(self):
+        self.env['SSH_ORIGINAL_COMMAND'] = f'cd {self.wt} && npm run typecheck'
+        self.node.run = lambda req: 75 if req['profile'] == 'web-ts' else 0
+        rows, events = self.invoke(75)
+        self.assertEqual(len({e['attempt_key'] for e in events}), 2)
+        self.assertCountEqual([r['profile'] for r in self.node.runs], ['root-ts', 'web-ts'])
+        self.assertFalse((self.root / 'local').exists())
+
+    def test_partial_refusal_retries_only_missing_profile_then_runs_just_that_half(self):
+        self.env['SSH_ORIGINAL_COMMAND'] = f'cd {self.wt} && npm run typecheck'
+        reserve = self.server._reserve
+
+        def deny_web(pin, event, conn, held):
+            if event.profile == 'web-ts':
+                event.code = 'admission.disabled'
+                return None, False
+            return reserve(pin, event, conn, held)
+
+        with patch.object(self.server, '_reserve', side_effect=deny_web):
+            rows, events = self.invoke(19)
+        self.assertEqual([req['profile'] for req in self.node.runs], ['root-ts'])
+        self.assertEqual(len({e['attempt_key'] for e in events}), 3)
+        self.assertEqual((self.root / 'local').read_text().splitlines(),
+                         ['run typecheck --workspace packages/web-react'])
+        self.assertIn('pool_offload_fallback', [row['action'] for row in rows])
+
+    def test_unbound_negative_receipt_never_grants_a_local_replay(self):
+        def mismatched(conn):
+            with conn:
+                envelope = json.loads(conn.makefile('rb').readline(2049))
+                reply = dict(op_key=envelope['op_key'], attempt_key='0'*32,
+                             outcome='not_started', timed_out=False, start_ms=0, result=None)
+                conn.sendall((broker.encode(reply) + '\n').encode())
+
+        with patch.object(self.server, 'handle_connection', side_effect=mismatched):
+            proc = subprocess.run(['bash', str(self.root / 'gate')], env=self.env, capture_output=True,
+                                  text=True, timeout=8)
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertFalse((self.root / 'local').exists())
+        self.assertIn('outcome=unknown', (self.root / 'journal').read_text())
+
+    def test_guest_success_does_not_charge_run_time_as_wait(self):
+        self.node.run = lambda req: time.sleep(0.15) or 0
+        rows, events = self.invoke(0)
+        self.assertEqual(len(self.node.runs), 1)
+        self.assertFalse((self.root / 'local').exists())
+        started, = [e for e in events if e['action'] == 'start']
+        wait = int(rows[-1]['e2e_wait_ms'])
+        self.assertEqual(wait, int(started['start_ms']) - int(rows[0]['submit_ms']))
+        self.assertGreaterEqual(int(rows[-1]['pre_offload_ms']) - wait, 100)
+
+    def test_bad_envelope_is_not_logged_or_sent_to_a_node(self):
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(2)
+            conn.connect(str(self.server.cfg.guest_sock))
+            conn.sendall((broker.encode(dict(op_key='private', attempt_key='2'*32, req=request(1))) + '\n').encode())
+            self.assertEqual(conn.recv(2049), broker.UNAVAILABLE)
+        self.assertFalse(self.node.commands)
+        self.assertNotIn('private', self.log.getvalue())
+
+    def test_cancel_in_pool_queue_closes_reader_and_never_launches(self):
+        self.server.cfg.queue_sec = 3
+        with broker._try_lock(self.server._node_paths[0]), subprocess.Popen(
+                ['bash', str(self.root / 'gate')], env=self.env, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE) as proc:
+            for _ in range(150):
+                if self.server._waiting or proc.poll() is not None:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(self.server._waiting)
+            proc.terminate()
+            proc.communicate(timeout=2)
+            self.assertEqual(proc.returncode, 143)
+            for _ in range(100):
+                if 'reason=cancelled' in self.log.getvalue():
+                    break
+                time.sleep(0.01)
+            self.assertIn('reason=cancelled', self.log.getvalue())
+        rows = [fields(line) for line in (self.root / 'journal').read_text().splitlines()]
+        self.assertEqual(rows[-1]['action'], 'cancel')
+        self.assertIn('op_key=' + rows[-1]['op_key'], self.log.getvalue())
+        self.assertIn('outcome=cancelled', self.log.getvalue())
+        self.assertGreater(int(rows[-1]['pre_offload_ms']), 0)
+        self.assertEqual(rows[-1]['terminal'], '1')
+        self.assertFalse(self.node.runs or (self.root / 'local').exists())
 
 
 class BudgetTests(unittest.TestCase):

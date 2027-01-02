@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -804,6 +804,91 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
   }
 })
 
+test('selfhost: web diagnostics distinguish missing, leaf, shared and invalid seeds without granting CI credit', t => {
+  const { repo, baseSha } = initRepo(t)
+  const src = readFileSync(join(ROOT, 'scripts/v5-selfhost-master-release-lib.sh'), 'utf8')
+  const frontend = src.slice(src.indexOf('  master_job_frontend() {'), src.indexOf('  local job job_id job_fn'))
+  const web = join(repo, 'packages/web-react')
+  const info = 'packages/web-react/tsconfig.tsbuildinfo'
+  const donor = join(repo, 'private donor')
+  writeRel(web, 'tsconfig.json', JSON.stringify({
+    compilerOptions: { noEmit: true, incremental: true, isolatedModules: true, strict: true,
+      types: [], lib: ['ES5'], tsBuildInfoFile: 'tsconfig.tsbuildinfo' }, include: ['src'],
+  }))
+  writeRel(web, 'src/base.ts', 'export interface X { n: number }')
+  writeRel(web, 'src/public.ts', 'export * from "./base"')
+  writeRel(web, 'src/App.tsx', 'import type {X} from "./public"; export const v:X = {n:1}')
+  writeRel(web, 'src/leaf.test.ts', 'export const n = 1')
+  writeRel(repo, 'package-lock.json', '{}')
+  writeRel(repo, 'node_modules/.bin/vite', `#!/bin/bash
+mkdir -p dist; echo '<meta name="oc-build" content="0123456789">' >dist/index.html`)
+  chmodSync(join(repo, 'node_modules/.bin/vite'), 0o755)
+  symlinkSync(fileURLToPath(import.meta.resolve('typescript/bin/tsc')), join(repo, 'node_modules/.bin/tsc'))
+  const run = (name: string, seed?: string) => {
+    rmSync(join(repo, info), { force: true })
+    if (seed) writeRel(donor, info, seed)
+    const gate = join(repo, name)
+    mkdirSync(gate)
+    const sidecar = join(gate, 'frontend-tsc-sec.diag')
+    if (name === 'collision') writeFileSync(sidecar, 'DO_NOT_LOG\n')
+    const r = spawnSync('bash', ['-euo', 'pipefail', '-c', `
+      source "$SCRIPT_DIR/lib/master-release/02-preflight-and-frontend.sh"
+      staging=$PWD; master_web_dist_key() { :; }; mlog() { echo "$*" >&2; }
+      ${frontend}
+      master_job_frontend
+    `], { cwd: repo, timeout: 20_000, encoding: 'utf8', env: {
+      PATH: process.env.PATH, HOME: repo, SCRIPT_DIR: join(ROOT, 'scripts'), MASTER_GATE_TMPDIR: gate,
+      full_sha: baseSha, donor, OC_V5_FORCE_LOCAL_WEB_TSC: '1',
+    } })
+    assert.equal(r.status, name === 'bad' ? 1 : 0, r.stderr + r.stdout)
+    if (seed) assert.equal(readFileSync(join(donor, info), 'utf8'), seed)
+    assert.doesNotMatch(r.stdout, /web-diag/)
+    assert.doesNotMatch(r.stderr, /private donor|DO_NOT_LOG/)
+    if (name === 'collision') assert.equal(readFileSync(sidecar, 'utf8'), 'DO_NOT_LOG\n')
+    if (name !== 'bad') assert.match(readFileSync(join(gate, 'frontend.result'), 'utf8'), /^built \d+ \d+\.\d{3}\n$/)
+    else assert.match(r.stdout, /TS2322/)
+    return r.stderr
+  }
+  const cold = run('cold')
+  const seed = readFileSync(join(repo, info), 'utf8')
+  assert.match(cold, /web-diag phase=dist .*reason=key_unavailable/)
+  assert.match(cold, /web-diag phase=seed source=none reason=no_candidate/)
+  assert.match(cold, /web-diag phase=tsc .*seed=missing/)
+  assert.match(cold, /tool_sha256=[a-f0-9]{64} config_sha256=[a-f0-9]{64} lock_sha256=[a-f0-9]{64}/)
+  assert.match(cold, /peak_rss_kib=[1-9]\d* cpu_ms=\d+/)
+  assert.match(cold, /web-diag phase=vite elapsed_ms=\d+ .*rc=0/)
+  assert.match(cold, /web-diag phase=local .*mode=parallel .*tsc_rc=0/)
+  const output = cold.match(/output_sha256=([a-f0-9]{64})/)?.[1]
+  assert.ok(output)
+  writeRel(web, 'src/leaf.test.ts', 'export const n = 2')
+  const leaf = run('leaf', seed)
+  assert.match(leaf, /phase=seed source=donor reason=copied/)
+  assert.ok(leaf.includes('seed_sha256=' + output))
+  assert.match(leaf, /seed=version_match .*delta=inputs_changed .*changed=1 .*reachable=1\b/)
+  writeRel(web, 'src/leaf.test.ts', 'export const n = 1')
+  writeRel(web, 'src/base.ts', 'export interface X { n: number; x?: number }')
+  const shared = run('shared', seed)
+  assert.match(shared, /changed=1 .*reachable=3\b/)
+  assert.match(shared, /version_as_signature=1 signature_changed=1 signature_reachable=3\b/)
+  // A source version change alone need not invalidate consumers once TS has
+  // computed and retained the declaration signature of the edited module.
+  const shaped = readFileSync(join(repo, info), 'utf8')
+  writeRel(web, 'src/base.ts', 'export interface X { n: number; x?: number } // same public type')
+  assert.match(run('body', shaped), /changed=1 .*reachable=3 version_as_signature=0 signature_changed=0 signature_reachable=0\b/)
+  assert.match(run('damaged', '{DO_NOT_LOG'), /seed=invalid_json/)
+  assert.match(run('collision', seed), /phase=tsc reason=unavailable/)
+  const config = JSON.parse(readFileSync(join(web, 'tsconfig.json'), 'utf8'))
+  config.compilerOptions.target = 'ES2015'
+  writeRel(web, 'tsconfig.json', JSON.stringify(config))
+  const options = run('options', seed)
+  assert.match(options, /delta=options_changed/)
+  assert.notEqual(options.match(/config_sha256=(\w+)/)?.[1], cold.match(/config_sha256=(\w+)/)?.[1])
+  writeRel(web, 'src/base.ts', 'export interface X { n: string }')
+  const bad = run('bad', JSON.stringify({ ...JSON.parse(seed), version: 'DO_NOT_LOG' }))
+  assert.match(bad, /seed=version_mismatch/)
+  assert.match(bad, /tsc_rc=[1-9]/)
+})
+
 test('selfhost: reuse a verified full web typecheck only for the matching worker checkout', t => {
   const { repo, baseSha } = initRepo(t)
   git(repo, 'remote', 'add', 'origin', 'https://github.com/dream-star-end/smart-assistant.git')
@@ -897,6 +982,8 @@ esac`)
   const hit = run({ TSC_RC: '44' })
   assert.equal(hit.status, 0, hit.stderr)
   assert.match(hit.stdout, /verified full same-tree/)
+  assert.match(hit.stderr, /web-diag phase=proof elapsed_ms=\d+ .*rc=0/)
+  assert.doesNotMatch(hit.stderr, /web-diag phase=tsc /)
   assert.match(hit.stdout, /local-vite/)
   assert.doesNotMatch(hit.stdout, /local-tsc/)
   const tailCase = (options: Record<string, string>, reads: number, tsc: number, status: number) => {
