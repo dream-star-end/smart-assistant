@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { describe, test } from 'node:test'
@@ -88,6 +89,8 @@ function isolatedEnv(): { env: NodeJS.ProcessEnv; cleanup: () => void } {
       OPENCLAUDE_V3_MASTER_BASE_URL: undefined,
       OPENCLAUDE_V3_CONTAINER_TOKEN: undefined,
       OPENCLAUDE_V3_CONTAINER_TOKEN_FILE: undefined,
+      // Negative CLI probes must never inherit a live turn's delegation authority.
+      OPENCLAUDE_DELEGATE_CONTEXT_FILE: undefined,
     },
     cleanup: () => rmSync(home, { recursive: true, force: true }),
   }
@@ -344,7 +347,7 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     image: scriptProbe('oc-flow.py', ['image', '--help'], { code: 0, stdout: /--model/ }),
     layers: scriptProbe('oc-flow.py', ['layers', '--help'], { code: 0, stdout: /image_path/ }),
     svg: scriptProbe('oc-flow.py', ['svg', '--help'], { code: 0, stdout: /--embed/ }),
-    video: scriptProbe('oc-flow.py', ['video', '--help'], { code: 0, stdout: /--duration/ }),
+    video: scriptProbe('oc-flow.py', ['video', '--help'], { code: 0, stdout: /--duration[\s\S]*veo-lite:\s+4\/6\/8/ }),
     fetch: scriptProbe('oc-flow.py', ['fetch', '--help'], { code: 0, stdout: /job_id/ }),
   },
   'oc-science': {
@@ -1160,6 +1163,53 @@ function productionSurfaces(): Record<string, Set<string>> {
     'oc-xlsx': xlsxCommands(),
   }
 }
+
+test('oc-flow rejects unsupported Veo durations before any request and preserves valid submissions', async t => {
+  const manual = source('packages/commercial/agent-sandbox/ccb-baseline/skills/flow-media/SKILL.md')
+  assert.match(manual, /\| `veo-lite` \| 4\/6\/8 s only \(default 6 s\)/)
+  assert.doesNotMatch(manual, /(?:Veo 3\.1 Lite|veo-lite)[^\n]*4[-–]8\s*s?\b/)
+  const calls: string[] = []
+  const submitted: Record<string, unknown>[] = []
+  const server = createServer(async (req, res) => {
+    calls.push(req.method + ' ' + req.url)
+    if (req.method === 'GET') {
+      res.end(JSON.stringify({ enabled: true, bridge_online: true }))
+      return
+    }
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    submitted.push(JSON.parse(Buffer.concat(chunks).toString()))
+    // Stop at the submission boundary: never start a job or poll for results.
+    res.writeHead(400).end(JSON.stringify({ error: { code: 'TEST_STOP' } }))
+  })
+  t.after(() => { server.close() })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address()
+  assert.ok(addr && typeof addr === 'object')
+  const video = (model: string, duration?: number) => run('python3', [
+    '-IB', join(BIN_DIR, 'oc-flow.py'), 'video', 'clip', '--model', model,
+    ...(duration === undefined ? [] : ['--duration', String(duration)]),
+  ], { env: {
+    OPENCLAUDE_V3_MASTER_BASE_URL: `http://127.0.0.1:${addr.port}`,
+    OPENCLAUDE_V3_CONTAINER_TOKEN: 'test',
+    no_proxy: '127.0.0.1',
+  } })
+  for (const duration of [5, 7, 3, 9]) {
+    const result = await video('veo-lite', duration)
+    assert.equal(result.code, 1)
+    assert.deepEqual(calls, [], String(duration))
+    assert.equal(JSON.parse(result.stderr).code, 'FLOW_INVALID_INPUT')
+  }
+  for (const model of ['veo-lite', 'omni-1.2-flash']) {
+    for (const duration of model === 'veo-lite' ? [undefined, 4, 6, 8] : [undefined, 5, 7]) {
+      const result = await video(model, duration)
+      assert.equal(JSON.parse(result.stderr).code, 'TEST_STOP')
+      assert.deepEqual(calls.splice(0), ['GET /internal/v3/flow-media/status', 'POST /internal/v3/flow-media/jobs'])
+      assert.equal(submitted.at(-1)?.model, model)
+      assert.equal(submitted.at(-1)?.duration_sec, duration)
+    }
+  }
+})
 
 describe('V5 oc-* public surface coverage contract', () => {
   test('browser Skill only documents reviewed commands from the pinned Playwright CLI', () => {

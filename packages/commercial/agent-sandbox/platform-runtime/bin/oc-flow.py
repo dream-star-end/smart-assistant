@@ -59,6 +59,8 @@ PROMPT_MAX_CHARS = 4000
 MAX_SOURCES = 7
 MAX_SVG_SOURCES = 14
 VEO_LITE_MAX_SOURCES = 3
+VEO_LITE_DURATIONS = (4, 6, 8)
+VEO_LITE_CHOICES = "/".join(map(str, VEO_LITE_DURATIONS))
 MAX_SOURCE_BYTES = 10 * 1024 * 1024
 
 DEFAULT_IMAGE_MODEL = "nano3"
@@ -304,9 +306,8 @@ def cmd_status(ns: argparse.Namespace) -> int:
             if m.get("estimatedClipFlowCredits") is not None:
                 extras.append(f"<= {m['estimatedClipFlowCredits']} Flow/clip")
             if m.get("minDurationSec") is not None and m.get("maxDurationSec") is not None:
-                extras.append(
-                    f"{m['minDurationSec']}-{m['maxDurationSec']}s (default {m.get('defaultDurationSec')}s)"
-                )
+                durations = VEO_LITE_CHOICES if mid == "veo-lite" else f"{m['minDurationSec']}-{m['maxDurationSec']}"
+                extras.append(f"{durations}s (default {m.get('defaultDurationSec')}s)")
             suffix = f" [{', '.join(extras)}]" if extras else ""
             print(f"  - {mid} ({kind}): {label}{suffix}")
     return 0
@@ -494,8 +495,8 @@ def run(kind: str, ns: argparse.Namespace) -> int:
     effective_model = ns.model or (DEFAULT_IMAGE_MODEL if kind == "image" else DEFAULT_VIDEO_MODEL)
     if kind == "video" and ns.duration is not None:
         if effective_model == "veo-lite":
-            if ns.duration < 4 or ns.duration > 8:
-                raise FlowFailure("FLOW_INVALID_INPUT", "veo-lite --duration must be 4..8 seconds")
+            if ns.duration not in VEO_LITE_DURATIONS:
+                raise FlowFailure("FLOW_INVALID_INPUT", f"veo-lite --duration must be {VEO_LITE_CHOICES} seconds")
         else:
             if ns.duration < 3 or ns.duration > 15:
                 raise FlowFailure(
@@ -689,7 +690,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="SEC",
-        help="clip duration in seconds (omni-1.2-flash: 3-15, default 5; veo-lite: 4-8, default 6)",
+        help=f"clip duration in seconds (omni-1.2-flash: 3-15, default 5; veo-lite: {VEO_LITE_CHOICES}, default 6)",
     )
     video_p.add_argument("--mode", choices=("t2v", "i2v", "r2v"), default=None, help="optional mode override")
     video_p.add_argument(

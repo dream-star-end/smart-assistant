@@ -261,6 +261,26 @@ describe('Flow protocol pricing & validation (OCV5-1206)', () => {
     )
   })
 
+  it('direct Flow accepts only discrete Veo durations without narrowing Omni', () => {
+    const video = { kind: 'video', prompt: 'orbit', model: 'veo-lite' }
+    assert.equal(parseFlowSubmission(video).durationSec, 6)
+    for (const duration_sec of [4, 6, 8]) {
+      assert.equal(parseFlowSubmission({ ...video, duration_sec }).durationSec, duration_sec)
+    }
+    for (const duration_sec of [5, 7, 3, 9]) {
+      assert.throws(
+        () => parseFlowSubmission({ ...video, duration_sec }),
+        (err: unknown) => err instanceof FlowError && err.status === 400 && err.code === 'FLOW_INVALID_REQUEST',
+        String(duration_sec),
+      )
+    }
+    const omni = { ...video, model: 'omni-1.2-flash' }
+    assert.equal(parseFlowSubmission(omni).durationSec, 5)
+    for (const duration_sec of [3, 5, 7, 15]) {
+      assert.equal(parseFlowSubmission({ ...omni, duration_sec }).durationSec, duration_sec)
+    }
+  })
+
   it('parses allowlist and rejects invalid aspect/duration combinations', () => {
     assert.equal(parseFlowAllowedUids(undefined), 'all')
     assert.equal(parseFlowAllowedUids(['all']), 'all')

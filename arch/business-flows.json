@@ -752,10 +752,10 @@
       "writes": [
         "studio.constraints"
       ],
-      "journey": "CLI / Web → 图配置 → 模型能力 → 校验 → 入队",
+      "journey": "CLI / Web → 图配置或直连请求 → 模型能力 → 校验 → 入队",
       "identity": "provider + model + inputMode",
       "expect": "省略取合法默认；显式非法不产生任务",
-      "counterexample": "Veo 4/5/6/8、Omni 5、首尾帧约束",
+      "counterexample": "Veo 4/5/6/7/8、Omni 5、首尾帧约束；刷新失败保留草稿，切换账号后丢弃旧响应",
       "tests": [
         "packages/commercial/src/__tests__/studioProviders.test.ts",
         "packages/commercial/src/__tests__/ocStudioDelivery.test.ts",
@@ -764,7 +764,10 @@
         "packages/commercial/src/__tests__/grokVisionProxyHandler.test.ts",
         "packages/commercial/src/__tests__/studioOrchestrator.integ.test.ts",
         "packages/web-react/src/components/studio/StudioCreative.test.tsx",
-        "packages/commercial/src/__tests__/studioWorkflowPlan.test.ts"
+        "packages/commercial/src/__tests__/studioWorkflowPlan.test.ts",
+        "packages/web-react/src/hooks/useStudioProviders.test.tsx",
+        "packages/commercial/src/__tests__/ocCliSurfaceCoverage.test.ts",
+        "packages/commercial/src/flow/__tests__/flowHub.test.ts"
       ],
       "targets": [
         "cli",
@@ -774,7 +777,10 @@
       "readerPaths": [
         "packages/web-react/src/components/studio/StudioCreative.tsx",
         "packages/web-react/src/components/studio/StudioFlow.tsx",
-        "packages/commercial/src/media-studio/workflow/nodeRequests.ts"
+        "packages/commercial/src/media-studio/workflow/nodeRequests.ts",
+        "packages/web-react/src/hooks/useStudioProviders.ts",
+        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-flow.py",
+        "packages/commercial/agent-sandbox/ccb-baseline/skills/flow-media/SKILL.md"
       ]
     },
     {
@@ -2028,6 +2034,7 @@
         "scripts/lib/incrementalHygieneArch.ts",
         "arch/",
         ".github/scripts/ci-commercial-paths-filter.sh",
+        ".github/scripts/commercial-unit-gate.sh",
         ".github/workflows/v5-impact.yml",
         ".github/workflows/v5-mobile.yml",
         ".github/workflows/v5-desktop.yml",
@@ -2084,13 +2091,14 @@
       "journey": "任务意图 → 文件变更 → 选测分配 → 终态责任",
       "identity": "base + tree + fixture + runner",
       "expect": "现有门不被削减；未知不作成功；下游检查有明确去向",
-      "counterexample": "改名、未识别语言、共享制品、树漂移与缺证据",
+      "counterexample": "改名、未识别语言、共享制品、树漂移与缺证据；分片重叠、漏测或吞掉失败退出码",
       "tests": [
         "scripts/__tests__/impact.test.mjs",
         "scripts/__tests__/checkArchitectureScope.test.ts",
         "scripts/__tests__/checkArchitectureUpgrades.test.ts",
         "scripts/__tests__/selectGates.test.ts",
         "scripts/__tests__/ciSyncPerfGates.test.ts",
+        "scripts/__tests__/commercialUnitShardGate.test.ts",
         "scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts",
         "packages/commercial/src/configRegistry/__tests__/operationalInputs.unit.test.ts",
         "packages/gateway/src/__tests__/gatewayComposition.test.ts",
@@ -2993,6 +3001,7 @@
         "packages/gateway/src/localBridgeAuth.ts",
         "packages/gateway/src/settings/containerRuntime.ts",
         "apps/desktop/src/host/gatewayProcess.mjs",
+        "apps/desktop/test/fixtures/stub-gateway.mjs",
         "apps/desktop/test/fixtures/real-local-bridge-gateway.mjs",
         "apps/desktop/test/fixtures/bridge-source-loader.mjs",
         "packages/commercial/src/desktop/tunnelDirectory.ts",
@@ -3013,9 +3022,10 @@
       "journey": "桌面宿主启动 → 本机监听 → 健康检查 → HTTP 与 WebSocket 桥接",
       "identity": "host process + bind address + local bridge",
       "expect": "独立桌面环境和工作区均可加载真实网关模块，本机监听与桥接校验保持一致",
-      "counterexample": "无工作区 tsx 时仍须启动；非本机来源或不匹配的桥接凭据不得受信",
+      "counterexample": "无工作区 tsx 时仍须启动；非本机来源或不匹配的桥接凭据不得受信；停止或重启后旧子进程不得残留",
       "tests": [
         "apps/desktop/test/host-gateway-integration.test.mjs",
+        "apps/desktop/test/host-gateway-process.test.mjs",
         "packages/gateway/src/__tests__/gatewayBind.test.ts",
         "packages/gateway/src/__tests__/localBridgeAuth.test.ts",
         "packages/gateway/src/__tests__/wsHandshakeLocalBridge.test.ts",
@@ -3382,6 +3392,35 @@
         "packages/gateway/src/__tests__/taskFeedbackJudge.test.ts",
         "packages/gateway/src/__tests__/taskMemory.test.ts",
         "packages/gateway/src/__tests__/taskMemoryRuntime.test.ts"
+      ]
+    },
+    {
+      "id": "J37",
+      "title": "已合并工作树安全回收",
+      "keywords": [
+        "工作树回收",
+        "工作树清理",
+        "worktree GC",
+        "gc-merged-worktrees"
+      ],
+      "paths": [
+        "scripts/gc-merged-worktrees.sh",
+        "scripts/lib/merged_worktree_gc.py"
+      ],
+      "reads": [],
+      "writes": [
+        "worktree.retention"
+      ],
+      "journey": "枚举主仓与 bare 仓工作树 → 核实合入与闲置 → 检查锁和引用 → 预览 → 执行前复核",
+      "identity": "owning repo + worktree path + HEAD + review token",
+      "expect": "默认预览不删除；仅清理已证实合并、闲置且无保护的工作树",
+      "counterexample": "detached 未合入、合入后新增提交、锁定、占用、跨 bare 仓引用的 donor 和失效预览凭据均保留",
+      "tests": [
+        "scripts/__tests__/v5WorktreeGc.test.ts",
+        "scripts/__tests__/test_merged_worktree_gc.py"
+      ],
+      "targets": [
+        "isolated-worktrees"
       ]
     }
   ],

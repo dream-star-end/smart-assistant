@@ -77,7 +77,7 @@ MiniMax H3 收费视频操作前必读 `skill_view("minimax-media")`；改价或
 - **项目审片取材**：已有本轮原声或已核实的本版文件就直接使用。否则用 `oc-studio workflow get <pid> --json` 或 `inspect` 核定目标，调 `oc-studio review-input <pid> --node <nid> --json`（项目素材改用 `--asset <aid>`，二选一）。只准备该版本文件，`reviewed:false` 不代表已审。取 `path`、`mediaKind`、`sha`；MP4/WebM 的 `nextTool` 是下一步元数据调用建议。失效、冲突或不明确就核对版本，不绕过校验、不批量下载。
 - **原声与字幕**：Codex 有当轮原声时直接听辨原话、语气、停顿与底噪；路径、转写或波形不等于听过。需自动字幕用 `proc_stt`：STT 提供时间码，Codex 仅校对句内文字。只有节点 `outputData.captionProof.status` 为 `checked` 才算已校对；`skipped`、`unavailable` 或缺失均不算。精彩片段与剪辑建议按 `highlights[].index` 回查原句，详见 `references/models-audio-music.md` §3.4。勿为分析擅自换账号、开启额外付费服务或重做已成功的转写。
 - **探活与效果最优选型**：先跑 `oc-studio status --json`（`enabled: false` 如实告知），图像新建禁选保留 ID（`nano-pro`/`nano2`/`imagen4`/`muse-image`），离线绝不暗换通道。
-- **Flow 视频硬校验**：`image`/`image_end` 与 `image_ref` **绝对互斥**；`veo-lite` 必改默认 `--duration 5` 为 `4`/`6`/`8`；`omni-1.2-flash` 带尾帧 `≤10s`；Flow 视频画幅仅 `16:9`/`9:16`；非循环镜头禁首尾同图（真循环顶层写 `"sameFrameLoop": true`，禁放 `config` 内）。
+- **Flow 视频硬校验**：`image`/`image_end` 与 `image_ref` **绝对互斥**；`oc-studio video` 省略 `--duration` 时由最终模型决定时长。常规 `veo-lite` 默认 6 秒，显式仅可选 4/6/8 秒（参考图 `r2v` 请指定 8 秒）；`omni-1.2-flash` 默认 5 秒，带尾帧 `≤10s`；Flow 视频画幅仅 `16:9`/`9:16`；非循环镜头禁首尾同图（真循环顶层写 `"sameFrameLoop": true`，禁放 `config` 内）。
 - **OpenAI Sound 边界**：仅 `creative.sound` 就绪且用户点名时传 `--channel sound`（配音需 `voice: true`，DAG 写 `soundVoice` 禁 `voiceId`/`speed`，多段锁 `female`/`male` 禁 `auto`，禁仿声/克隆/歌词）；不可用如实告知、不替换、不重试。
 - **字幕与质检红线**：自动字幕源为 `proc_stt.cues`，手工字幕用 `timeline.captionTrack`，**严禁接 `qa_inspect.cues`**；质检后下游只接 `qa_inspect.video` 透传端口禁双接原片。
 - **三档视频审片协议（成片/粗剪验收必走）**：
