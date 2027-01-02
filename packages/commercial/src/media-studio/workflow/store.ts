@@ -229,9 +229,22 @@ export function normalizeTimeline(raw: unknown): WorkflowTimeline {
             typeof a.outSec === 'number' && Number.isFinite(a.outSec) && a.outSec > (rawIn ?? 0)
               ? Math.round(a.outSec * 100) / 100
               : undefined
+          const kind = (a.kind === 'music' || a.kind === 'sfx' ? a.kind : 'voice') as 'voice' | 'music' | 'sfx'
+          const mix = readAudioMix(a)
+          // Preserve explicit boolean ducking; otherwise default music tracks to ducking ON
+          // (unless duckDb === 0) so saved manual timelines inherit compose_cut sidechain ducking,
+          // and honor explicit duckDb > 0 on SFX tracks.
+          const ducking =
+            typeof a.ducking === 'boolean'
+              ? a.ducking
+              : kind === 'music'
+                ? mix.duckDb !== 0
+                : kind === 'sfx'
+                  ? (mix.duckDb ?? 0) > 0
+                  : false
           return {
             id: typeof a.id === 'string' && a.id ? a.id.slice(0, 64) : `audio-${idx + 1}`,
-            kind: (a.kind === 'music' || a.kind === 'sfx' ? a.kind : 'voice') as 'voice' | 'music' | 'sfx',
+            kind,
             ...(typeof a.nodeId === 'string' ? { nodeId: a.nodeId } : {}),
             ...(typeof a.takeId === 'string' ? { takeId: a.takeId } : {}),
             label: typeof a.label === 'string' && a.label.trim() ? a.label.trim().slice(0, 80) : `音轨 ${idx + 1}`,
@@ -242,8 +255,8 @@ export function normalizeTimeline(raw: unknown): WorkflowTimeline {
             ...(rawIn !== undefined ? { inSec: rawIn } : {}),
             ...(rawOut !== undefined ? { outSec: rawOut } : {}),
             gain: typeof a.gain === 'number' && Number.isFinite(a.gain) ? Math.max(0, Math.min(2, a.gain)) : 1,
-            ...readAudioMix(a),
-            ducking: Boolean(a.ducking),
+            ...mix,
+            ducking,
             muted: Boolean(a.muted),
             fadeInSec: Math.max(0, Math.min(10, Number(a.fadeInSec) || 0)),
             fadeOutSec: Math.max(0, Math.min(10, Number(a.fadeOutSec) || 0)),

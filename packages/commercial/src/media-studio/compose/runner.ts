@@ -23,7 +23,7 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises'
-import { hostname } from 'node:os'
+import { cpus, hostname } from 'node:os'
 import { join } from 'node:path'
 import { type Duplex, Writable } from 'node:stream'
 
@@ -191,6 +191,8 @@ export interface ComposeRunnerOptions {
   killGraceMs?: number
   /** Test seam: bound on each create / attach / start call (default 60 s). */
   setupTimeoutMsOverride?: number
+  /** Per-container CPU quota in nanoseconds (defaults to 2..4 cores scaled to host CPUs). */
+  nanoCpus?: number
 }
 
 export interface ComposeResult {
@@ -478,7 +480,9 @@ export class ComposeRunner {
           Memory: 2 * 1024 * 1024 * 1024,
           MemorySwap: 2 * 1024 * 1024 * 1024,
           MemorySwappiness: 0,
-          NanoCpus: 2_000_000_000,
+          NanoCpus:
+            this.opts.nanoCpus ??
+            Math.min(4, Math.max(2, Math.floor(cpus().length / 2))) * 1_000_000_000,
           PidsLimit: 256,
           Tmpfs: { '/tmp': 'rw,nosuid,nodev,noexec,size=268435456,mode=0700,uid=1000,gid=1000' },
           Mounts: [

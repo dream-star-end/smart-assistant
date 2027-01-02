@@ -96,3 +96,86 @@ test('editable master reuses one upload for picture and independent ambience, re
   assert.equal(changed.files[changed.spec.voice![1]!.file], '4'.repeat(64))
   assert.ok(buildCommand({ op: 'compose', spec: changed.spec }).argv.includes('-vn'))
 })
+
+test('manual timeline music tracks default to sidechain ducking when ducking is omitted, while explicit opt-out and sfx duckDb work', () => {
+  const cutId = randomUUID()
+  const vidId = randomUUID()
+  const voId = randomUUID()
+  const bgm1Id = randomUUID()
+  const bgm2Id = randomUUID()
+  const sfxDuckId = randomUUID()
+  const sfxDryId = randomUUID()
+
+  const normalized = normalizeTimeline({
+    composeNodeId: cutId,
+    clipMode: 'manual',
+    audioMode: 'manual',
+    clips: [{ id: 'c1', nodeId: vidId, inSec: 0, outSec: 8, durationSec: 8 }],
+    audioTracks: [
+      { id: 'v1', kind: 'voice', nodeId: voId, startSec: 1, durationSec: 4, gain: 1 },
+      { id: 'm1', kind: 'music', nodeId: bgm1Id, startSec: 0, inSec: 0, outSec: 8, durationSec: 8, gain: 0.85 },
+      { id: 'm2', kind: 'music', nodeId: bgm2Id, startSec: 4, inSec: 0, outSec: 4, durationSec: 4, gain: 0.6 },
+      { id: 'sx1', kind: 'sfx', nodeId: sfxDuckId, startSec: 2, inSec: 0, outSec: 3, durationSec: 3, gain: 0.5, duckDb: 7 },
+      { id: 'sx2', kind: 'sfx', nodeId: sfxDryId, startSec: 2, inSec: 0, outSec: 3, durationSec: 3, gain: 0.4 },
+    ],
+  })
+  assert.equal(normalized.audioTracks[0]!.ducking, false)
+  assert.equal(normalized.audioTracks[1]!.ducking, true)
+  assert.equal(normalized.audioTracks[2]!.ducking, true)
+  assert.equal(normalized.audioTracks[3]!.ducking, true)
+  assert.equal(normalized.audioTracks[4]!.ducking, false)
+
+  const makeNode = (id: string, kind: WorkflowNode['kind'], sha: string, mime: string): WorkflowNode => ({
+    id, kind, config: {}, projectId: 'p', label: id, status: 'succeeded', stale: false,
+    position: { x: 0, y: 0 }, activeTakeId: null, outputData: { blobSha: sha, mime },
+    lastError: null, progress: 100, progressLabel: '', groupId: null, createdAt: '', updatedAt: '',
+  })
+  const input = {
+    node: makeNode(cutId, 'compose_cut', '', ''),
+    projectAspect: '16:9' as const,
+    projectSettings: { workflowTimeline: normalized },
+    nodes: [
+      makeNode(vidId, 'gen_video', '1'.repeat(64), 'video/mp4'),
+      makeNode(voId, 'gen_tts', '2'.repeat(64), 'audio/wav'),
+      makeNode(bgm1Id, 'source_asset', '3'.repeat(64), 'audio/mpeg'),
+      makeNode(bgm2Id, 'source_asset', '4'.repeat(64), 'audio/mpeg'),
+      makeNode(sfxDuckId, 'source_asset', '5'.repeat(64), 'audio/wav'),
+      makeNode(sfxDryId, 'source_asset', '6'.repeat(64), 'audio/wav'),
+    ],
+    edges: [],
+    inputs: { videos: [], audios: [], cues: [] },
+  }
+  const plan = planCut(input, prepareCut(input), new Map())
+  assert.equal(plan.spec.music?.duckDb, 12)
+  assert.equal(plan.spec.voice?.[1]?.duckDb, 12)
+  assert.equal(plan.spec.voice?.[2]?.duckDb, 7)
+  assert.equal(plan.spec.voice?.[3]?.duckDb, 0)
+  const graph = buildCommand({ op: 'compose', spec: plan.spec }).argv
+  const fc = graph[graph.indexOf('-filter_complex') + 1]!
+  assert.match(fc, /\[mus\]\[keymus\]sidechaincompress=/)
+  assert.match(fc, /\[a1\]\[keya1\]sidechaincompress=/)
+  assert.match(fc, /\[a2\]\[keya2\]sidechaincompress=/)
+  assert.doesNotMatch(fc, /\[a3\]\[keya3\]sidechaincompress=/)
+
+  // Explicit ducking: false or duckDb: 0 on music must still opt out cleanly.
+  const optOut = normalizeTimeline({
+    ...normalized,
+    audioTracks: [
+      normalized.audioTracks[0]!,
+      { ...normalized.audioTracks[1]!, ducking: false },
+      { id: 'm-zero', kind: 'music', nodeId: bgm2Id, startSec: 4, durationSec: 4, gain: 0.6, duckDb: 0 },
+    ],
+  })
+  assert.equal(optOut.audioTracks[1]!.ducking, false)
+  assert.equal(optOut.audioTracks[2]!.ducking, false)
+  const optOutPlan = planCut(
+    { ...input, projectSettings: { workflowTimeline: optOut } },
+    prepareCut({ ...input, projectSettings: { workflowTimeline: optOut } }),
+    new Map(),
+  )
+  assert.equal(optOutPlan.spec.music?.duckDb, 0)
+  assert.equal(optOutPlan.spec.voice?.[1]?.duckDb, 0)
+  const optOutGraph = buildCommand({ op: 'compose', spec: optOutPlan.spec }).argv
+  assert.doesNotMatch(optOutGraph[optOutGraph.indexOf('-filter_complex') + 1]!, /sidechaincompress=/)
+})
+

@@ -206,12 +206,17 @@ function editedVoice(file: string, t: TimelineAudioTrack, duck: boolean, duratio
   const out = editedTime(t.outSec, 600)
   const fadeInSec = editedTime(t.fadeInSec, 5)
   const fadeOutSec = editedTime(t.fadeOutSec, 5)
+  const mix = readAudioMix(t)
+  const wantsDuck =
+    t.kind === 'music'
+      ? t.ducking !== false
+      : t.ducking === true || (t.ducking !== false && (mix.duckDb ?? 0) > 0)
   return {
     file, startSec,
-    ...readAudioMix(t),
+    ...mix,
     ...(t.kind === 'sfx' || t.kind === 'music' ? {
       bed: true,
-      duckDb: t.ducking && duck ? t.duckDb ?? 12 : 0,
+      duckDb: wantsDuck && duck ? mix.duckDb ?? 12 : 0,
     } : {}),
     gainDb: gainToDb(typeof t.gain === 'number' ? t.gain : 1),
     ...(inSec !== undefined ? { inSec } : {}),
