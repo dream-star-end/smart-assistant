@@ -7,6 +7,7 @@ import type {
   ClusterRunTriggerKind,
 } from '@openclaude/protocol'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
+import { AssistantError } from '../contracts/assistantErrors.js'
 import {
   CLUSTER_RUNS_SCHEMA_SQL,
   MAX_NODE_RUNS,
@@ -146,9 +147,15 @@ function formatPlanBlockText(block: {
   return redactTraceText(parts.join('\n'), MAX_RUN_STEP_TEXT_CHARS)
 }
 
+function onlyFailedTools(steps: readonly ClusterRunStep[]): boolean {
+  const tools = steps.filter(step => step.kind === 'tool')
+  return tools.length > 0 && tools.every(step => step.status === 'error')
+}
+
 export class ClusterRunTraceAccumulator {
   private readonly steps: ClusterRunStep[] = []
   private readonly toolIndexByCallId = new Map<string, number>()
+  private sawToolSuccess = false
   model: string | null
   inputTokens?: number
   outputTokens?: number
@@ -175,6 +182,10 @@ export class ClusterRunTraceAccumulator {
     let count = 0
     for (const step of this.steps) if (step.kind === 'tool') count += 1
     return count
+  }
+
+  allToolsFailed(): boolean {
+    return !this.sawToolSuccess && onlyFailedTools(this.steps)
   }
 
   private pushStep(step: ClusterRunStep): boolean {
@@ -294,6 +305,8 @@ export class ClusterRunTraceAccumulator {
       (block.outputJson !== undefined ? safeJsonPreview(block.outputJson, MAX_RUN_OUTPUT_PREVIEW_CHARS) : '')
     const outputPreview = rawPreview ? redactTraceText(rawPreview, MAX_RUN_OUTPUT_PREVIEW_CHARS) : undefined
     const status: 'done' | 'error' = block.isError ? 'error' : 'done'
+    // A retry can succeed after the retained step list has filled up.
+    if (!block.isError) this.sawToolSuccess = true
 
     let matchIdx = callId ? this.toolIndexByCallId.get(callId) : undefined
     if (matchIdx === undefined) {
@@ -413,6 +426,7 @@ export class ClusterRunTraceAccumulator {
 }
 
 export interface ClusterTraceManagerStorePort {
+  getNodeRunDetail(userId: string, nodeId: string, runId: string): ClusterNodeRunDetail
   createNodeRun(userId: string, input: Omit<CreateNodeRunInput, 'startedAt'> & { startedAt?: number }): ClusterNodeRunDetail
   updateNodeRunProgress(userId: string, runId: string, input: Omit<UpdateNodeRunProgressInput, 'nowMs'> & { nowMs?: number }): void
   appendRunStep(userId: string, runId: string, step: Omit<ClusterRunStep, 'id'>, nowMs?: number): ClusterRunStep | undefined
@@ -526,6 +540,30 @@ export class ClusterTraceManager {
     trackClusterTraceJob(newJobId, (jid, ev, meta) => this.onStreamEvent(jid, ev, meta))
   }
 
+  allToolsFailed(userId: string, nodeId: string, jobId: string, runId?: string | null): boolean {
+    if (!runId) return false
+    const acc = this.byJob.get(jobId)
+    if (acc) return acc.runId === runId && acc.allToolsFailed()
+    // Reconciliation after restart: never infer failure from a truncated or unrelated trace.
+    try {
+      const run = this.store.getNodeRunDetail(userId, nodeId, runId)
+      return run.jobId === jobId && run.steps.length < MAX_RUN_STEPS && onlyFailedTools(run.steps)
+    } catch (err) {
+      if (err instanceof AssistantError && err.code === 'CLUSTER_RUN_NOT_FOUND') return false
+      throw err
+    }
+  }
+
+  // The caller releases only after commit: reconciliation needs even unflushed
+  // evidence if an inbox write rolls back the entire terminal transaction.
+  releaseJob(jobId: string): void {
+    untrackClusterTraceJob(jobId)
+    const acc = this.byJob.get(jobId)
+    if (!acc) return
+    this.byJob.delete(jobId)
+    this.byRunId.delete(acc.runId)
+  }
+
   completeJob(input: {
     userId: string
     jobId: string
@@ -535,12 +573,7 @@ export class ClusterTraceManager {
     succeeded: boolean
     nowMs: number
   }): { runId?: string; finalModel?: string } {
-    untrackClusterTraceJob(input.jobId)
     const acc = this.byJob.get(input.jobId)
-    if (acc) {
-      this.byJob.delete(input.jobId)
-      this.byRunId.delete(acc.runId)
-    }
     const runId = acc?.runId ?? input.fallbackRunId ?? undefined
     const finalModel = acc?.model ?? undefined
     if (runId) {

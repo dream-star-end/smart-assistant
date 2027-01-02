@@ -1,3 +1,4 @@
+import { ClusterHandoffStore } from './clusterHandoffStore.js'
 import { ClusterJournal, reportMode } from './clusterJournal.js'
 import { resolveDutyPatch } from './clusterDuty.js'
 import { randomUUID } from 'node:crypto'
@@ -72,6 +73,7 @@ export type AppendClusterLiveEventInput = Omit<ClusterLiveEvent, 'id' | 'at'> & 
 
 export class AssistantClusterStore {
   readonly journal: ClusterJournal
+  readonly handoffs: ClusterHandoffStore
   private readonly now: () => number
 
   constructor(
@@ -88,6 +90,7 @@ export class AssistantClusterStore {
     }
     this.db.exec(CLUSTER_WEBHOOK_INDEX_SQL)
     this.journal = new ClusterJournal(db)
+    this.handoffs = new ClusterHandoffStore(db)
   }
 
   private getUserTimezoneOffset(userId: string): number {

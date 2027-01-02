@@ -16,6 +16,7 @@ import {
 } from '@openclaude/protocol'
 import { AssistantError } from '../contracts/assistantErrors.js'
 import type { ConfirmationRecord } from './callbackInbox.js'
+import type { HandoffContext, PendingHandoff } from './clusterHandoffStore.js'
 import type { AssistantClusterStore } from './clusterStore.js'
 
 export interface ClusterCommandDeps {
@@ -103,7 +104,7 @@ export function buildResidentPrompt(
   sections.push(
     [
       '[安全与静默协议]',
-      '1. 若本次巡检无实质变化或无需打扰下游与用户，请仅回复 HEARTBEAT_OK，勿编造汇报。',
+      '1. 仅在已完成核验且无实质变化时回复 HEARTBEAT_OK。无法核验时请说明缺口，不得当作无变化。',
       '2. 严禁未经用户明确拍板擅自执行外发消息/邮件、不可逆删除、生产发布或资金扣费；如遇高风险动作仅给建议并等待审批。',
       '3. 请结论先行、精炼输出，便于下游常驻节点或个人助理直接消费。',
     ].join('\n'),
@@ -154,7 +155,7 @@ export function formatTerminalEventLabel(
 
 export function checkDownstreamBlock(target: ClusterNode): string | undefined {
   if (target.status === 'paused') return `下游节点「${target.name}」已暂停`
-  if (target.status === 'running' && target.activeJobId) return `下游节点「${target.name}」正在运行中`
+  if (target.isHub && target.status === 'running' && target.activeJobId) return `下游节点「${target.name}」正在运行中`
   if (target.wakesToday >= target.maxWakesPerDay) {
     return `下游节点「${target.name}」今日唤醒已达上限 (${target.wakesToday}/${target.maxWakesPerDay})`
   }
@@ -170,14 +171,14 @@ export function formatSteerErrorHint(err: AssistantError): string {
 
 export interface ClusterEdgeCascadeDeps {
   readonly store: AssistantClusterStore
-  readonly wakeNode: (userId: string, nodeId: string, input: ClusterPromptWakeOptions) => Promise<unknown>
+  readonly wakeNode: (userId: string, nodeId: string, input: ClusterPromptWakeOptions, item?: PendingHandoff) => Promise<unknown>
   readonly emitPush?: (userId: string, jobId?: string) => void
   readonly hubBlocked?: (reason: string) => void
   readonly warn?: (error: unknown) => void
 }
 
 function recordEdgeBlock(
-  deps: ClusterEdgeCascadeDeps,
+  deps: Pick<ClusterEdgeCascadeDeps, 'store' | 'emitPush'>,
   userId: string,
   edge: ClusterEdge,
   historyText: string,
@@ -203,7 +204,7 @@ function recordEdgeBlock(
 }
 
 function checkEdgeGuardrails(
-  deps: ClusterEdgeCascadeDeps,
+  deps: Pick<ClusterEdgeCascadeDeps, 'store' | 'emitPush'>,
   userId: string,
   edge: ClusterEdge,
   nodeName: string,
@@ -232,7 +233,48 @@ function checkEdgeGuardrails(
   return target
 }
 
-export async function cascadeClusterOutgoingEdges(
+// Save the professional work before the source releases its terminal transaction.
+// The hub has its own direct notification fallback, not an extra queued inference.
+export function stageClusterHandoffs(
+  store: AssistantClusterStore,
+  input: HandoffContext & { nodeId: string; silent: boolean; nowMs: number },
+  waking: (target: string) => boolean,
+): void {
+  const { userId, nodeId, nodeName, silent, hopDepth, nowMs, runId } = input
+  for (const edge of store.listOutgoingEdges(userId, nodeId)) {
+    if (edge.toNodeId === CLUSTER_HUB_NODE_ID || (silent && edge.trigger === 'non_silent')) continue
+    const target = checkEdgeGuardrails({ store }, userId, edge, nodeName, hopDepth, nowMs, runId)
+    if (!target || !store.handoffs.enqueue(edge, input)) continue
+    if (target.activeJobId || waking(target.id)) {
+      const label = `「${target.name}」正在运行，交接已排队，空闲后补送`
+      store.appendNodeLog(userId, nodeId, 'edge', label, nowMs)
+      store.appendRunStep(userId, runId, { kind: 'system', at: nowMs, label }, nowMs)
+    }
+  }
+}
+
+export async function drainClusterHandoffs(
+  deps: ClusterEdgeCascadeDeps, now: () => number, stopped: () => boolean, uid?: string,
+): Promise<void> {
+  const { store } = deps
+  for (const item of store.handoffs.ready(now(), uid)) {
+    if (stopped()) break
+    if (!store.handoffs.pending(item)) continue
+    const { userId, edgeId, nodeName, hopDepth, runId } = item
+    const edge = store.getEdge(userId, edgeId)
+    if (!edge) continue
+    const nowMs = now()
+    const target = checkEdgeGuardrails(deps, userId, edge, nodeName, hopDepth, nowMs, runId)
+    if (!target) {
+      store.handoffs.remove(item)
+      continue
+    }
+    if (target.activeJobId) continue
+    await sendHandoff(deps, edge, target, { ...item, nowMs }, item)
+  }
+}
+
+export async function cascadeClusterHub(
   deps: ClusterEdgeCascadeDeps,
   input: {
     allowHub?: boolean
@@ -240,56 +282,79 @@ export async function cascadeClusterOutgoingEdges(
     summary: string; hopDepth: number; rootChainId: string; nowMs: number; runId?: string
   },
 ): Promise<void> {
-  const { userId, nodeId, nodeName, silent, summary, hopDepth, rootChainId, nowMs, runId } = input
+  const { userId, nodeId, nodeName, silent, hopDepth, nowMs, runId } = input
   for (const edge of deps.store.listOutgoingEdges(userId, nodeId)) {
-    if (input.allowHub === false && edge.toNodeId === CLUSTER_HUB_NODE_ID) continue
+    if (!input.allowHub || edge.toNodeId !== CLUSTER_HUB_NODE_ID) continue
     if (edge.trigger === 'non_silent' && silent) continue
     const target = checkEdgeGuardrails(deps, userId, edge, nodeName, hopDepth, nowMs, runId)
     if (!target) {
-      if (edge.toNodeId === CLUSTER_HUB_NODE_ID && !silent && hopDepth + 1 <= edge.maxHops) {
+      if (!silent && hopDepth + 1 <= edge.maxHops) {
         deps.hubBlocked?.(deps.store.getEdge(userId, edge.id)?.history[0]?.blockedReason ?? '下游不可用')
       }
       continue
     }
-    try {
-      const receipt = await deps.wakeNode(userId, edge.toNodeId, {
-        reason: `来自「${nodeName}」的「${edge.label}」接力（第 ${hopDepth + 1} 跳）`,
-        hopDepth: hopDepth + 1,
-        rootChainId,
-        upstreamSummary: summary.slice(0, 4000),
-        fromNodeName: nodeName,
-        edgeLabel: edge.label,
-        triggerKind: 'edge',
-      })
-      if (receipt && typeof receipt === 'object' && 'approvalPending' in receipt && receipt.approvalPending) {
-        recordEdgeBlock(deps, userId, edge, edge.label, '等待用户审批', '交接待审批', nowMs, target.id, runId)
-        continue
-      }
-    } catch (err) {
-      recordEdgeBlock(deps, userId, edge, edge.label, '下游未能启动', '交接未能启动', nowMs, target.id)
-      if (target.isHub && !silent) deps.hubBlocked?.('下游未能启动')
-      if (runId) {
-        deps.store.appendRunStep(userId, runId, {
-          kind: 'edge_out', at: nowMs, label: `触发下游「${target.name}」失败`, status: 'error',
-          text: err instanceof Error ? err.message : String(err),
-        }, nowMs)
-      }
-      deps.warn?.(err)
-      continue
+    await sendHandoff(deps, edge, target, input)
+  }
+}
+
+type Transfer = Omit<HandoffContext, 'runId'> & { runId?: string; silent?: boolean; nowMs: number }
+
+async function sendHandoff(
+  deps: ClusterEdgeCascadeDeps, edge: ClusterEdge, target: ClusterNode, input: Transfer, item?: PendingHandoff,
+): Promise<void> {
+  const { userId, nodeName, summary, hopDepth, rootChainId, silent, runId, nowMs } = input
+  try {
+    const receipt = await deps.wakeNode(userId, edge.toNodeId, {
+      reason: `来自「${nodeName}」的「${edge.label}」接力（第 ${hopDepth + 1} 跳）`,
+      hopDepth: hopDepth + 1,
+      rootChainId,
+      upstreamSummary: summary.slice(0, 4000),
+      fromNodeName: nodeName,
+      edgeLabel: edge.label,
+      triggerKind: 'edge',
+    }, item)
+    if (receipt && typeof receipt === 'object' && 'approvalPending' in receipt && receipt.approvalPending) {
+      recordEdgeBlock(deps, userId, edge, edge.label, '等待用户审批', '交接待审批', nowMs, target.id, runId)
+      if (item) deps.store.handoffs.remove(item)
+      return
     }
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code
+    if (item && code && /^SQLITE_(BUSY|LOCKED)(_|$)/.test(code)) return
+    if (item && err instanceof AssistantError &&
+        (err.code === 'CLUSTER_NODE_BUSY' || err.code === 'CLUSTER_APPROVAL_PENDING' || err.code === 'CLUSTER_HANDOFF_CANCELLED')) return
+    if (item) deps.store.handoffs.remove(item)
+    recordEdgeBlock(deps, userId, edge, edge.label, '下游未能启动', '交接未能启动', nowMs, target.id)
+    if (target.isHub && !silent) deps.hubBlocked?.('下游未能启动')
     if (runId) {
       deps.store.appendRunStep(userId, runId, {
-        kind: 'edge_out', at: nowMs, label: `触发下游「${target.name}」`, status: 'done',
-        text: `${edge.label}：${nodeName} → ${target.name}`,
+        kind: 'edge_out', at: nowMs, label: `触发下游「${target.name}」失败`, status: 'error',
+        text: err instanceof Error ? err.message : String(err),
       }, nowMs)
     }
-    deps.store.recordEdgeFired(userId, edge.id, { text: `${nodeName} → ${target.name}：${summary.slice(0, 120)}`, nowMs })
-    deps.store.appendLiveEvent(userId, {
-      kind: 'edge_fire', fromNodeId: edge.fromNodeId, toNodeId: edge.toNodeId, edgeId: edge.id,
-      label: `${edge.label}：${nodeName} → ${target.name}`, tone: 'accent', at: nowMs,
-    })
-    deps.emitPush?.(userId)
+    deps.warn?.(err)
+    return
   }
+  // Queued transfers are acknowledged atomically by recordNodeWake.
+  if (!item) recordHandoff(deps.store, edge, target, input)
+  deps.emitPush?.(userId)
+}
+
+export function recordHandoff(
+  store: AssistantClusterStore, edge: ClusterEdge, target: ClusterNode, input: Transfer,
+): void {
+  const { userId, nodeName, runId, nowMs, summary } = input
+  if (runId) {
+    store.appendRunStep(userId, runId, {
+      kind: 'edge_out', at: nowMs, label: `触发下游「${target.name}」`, status: 'done',
+      text: `${edge.label}：${nodeName} → ${target.name}`,
+    }, nowMs)
+  }
+  store.recordEdgeFired(userId, edge.id, { text: `${nodeName} → ${target.name}：${summary.slice(0, 120)}`, nowMs })
+  store.appendLiveEvent(userId, {
+    kind: 'edge_fire', fromNodeId: edge.fromNodeId, toNodeId: edge.toNodeId, edgeId: edge.id,
+    label: `${edge.label}：${nodeName} → ${target.name}`, tone: 'accent', at: nowMs,
+  })
 }
 
 const SEED_RE = /初始化|推荐模板|导入推荐|一键部署|默认集群|\bseed\b|\bstarter\b/i
