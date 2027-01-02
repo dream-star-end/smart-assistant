@@ -34,6 +34,17 @@ const waits = {
 };
 
 function describe(n: ReleaseNotice) {
+  if (n.phase === "feature") {
+    const generation = n.generation == null || (n.code !== "absent" && n.activation === "unverified")
+      ? "" : " · 第" + n.generation + "代";
+    const scope = (n.feature ?? "变更") + "（范围：" + (n.scope ?? "未核实") + generation + "）";
+    if (n.code === "absent") return scope + "代码覆盖已撤回，激活与验收未核实";
+    if (n.activation === "disabled") return scope + "已撤回（开关关闭）";
+    if (n.activation === "reverted") return scope + "已撤回（反向变更）";
+    if (n.code !== "contained" || n.activation !== "active") return scope + "激活与验收未核实";
+    return scope + "已激活，" + (n.acceptance === "passed" ? "验收通过" :
+      n.acceptance === "failed" ? "验收未通过" : "验收未核实");
+  }
   if (n.phase === "busy" && n.wait && Object.hasOwn(waits, n.wait)) return waits[n.wait];
   if (n.phase === "satisfied" && n.policy === "verify") return "主服务已切换，待确认运行版本和业务效果";
   return Object.hasOwn(phases, n.phase) ? phases[n.phase]! : "状态已更新";
@@ -41,11 +52,39 @@ function describe(n: ReleaseNotice) {
 
 const receiptPhases = new Set(["busy", "retry-pending", "accepted", "fallback", "expired"]);
 
+// Delivery order is not proof order. Only the current ride can own the
+// headline; a late receipt or another scope cannot erase a withdrawal.
+function featureHeadline(rows: ReleaseNotice[], progress?: ReleaseNotice) {
+  const id = progress?.id ?? rows.find(n => n.phase === "feature")?.id;
+  const effects = rows.filter(n => n.phase === "feature" && n.id === id &&
+    (!progress || (n.revision > progress.revision && n.sha === progress.sha)) &&
+    n.feature && n.scope && Number.isSafeInteger(n.version) && Number.isSafeInteger(n.generation) &&
+    Number.isSafeInteger(n.seq));
+  const version = Math.max(...effects.map(n => n.version!));
+  const current = new Map<string, ReleaseNotice>();
+  for (const effect of effects) {
+    if (effect.version !== version) continue;
+    const key = JSON.stringify([effect.feature, effect.scope]);
+    const prior = current.get(key);
+    if (!prior || prior.seq! < effect.seq!) current.set(key, effect);
+  }
+  const latest = [...current.values()];
+  const revoked = latest.filter(n => n.code === "absent" || n.activation === "disabled" || n.activation === "reverted");
+  const scoped = latest.filter(n => n.source !== "git");
+  const selected = revoked.length ? revoked : scoped.length ? scoped : latest;
+  if (!selected[0]) return null;
+  const summary = selected.slice(0, 2).map(describe).join("；");
+  const more = selected.length > 2 ? "（共 " + selected.length + " 个范围）" : "";
+  return { latest: selected[0], summary: summary + more };
+}
+
 // A late callback for an older delivery belongs in history, not in the
 // headline of the latest release. A new registration or relock resets it.
 function headline(newest: ReleaseNotice[]) {
-  const progress = newest.find(row => !receiptPhases.has(row.phase));
-  const latest = progress ? newest.find(row => row.id === progress.id) : newest[0];
+  const progress = newest.find(row => row.phase !== "feature" && !receiptPhases.has(row.phase));
+  const feature = featureHeadline(newest, progress);
+  if (feature) return feature;
+  const latest = progress ? newest.find(row => row.id === progress.id && row.phase !== "feature") : newest[0];
   if (!latest) return null;
   let summary = describe(latest);
   if (progress && receiptPhases.has(latest.phase)) {

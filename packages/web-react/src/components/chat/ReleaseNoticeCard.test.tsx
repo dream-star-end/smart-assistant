@@ -125,3 +125,50 @@ test("dual-slot recovery lock displays an explicit pause reason instead of host-
   await act(async () => { render(<ReleaseNoticeCard {...props} />); });
   expect(screen.getByText("发布队列因回滚保护锁暂停，待核验恢复", { selector: "summary span" })).toBeVisible();
 });
+
+const feature = {
+  ...row, phase: "feature", revision: 20, feature: "预览", scope: "网页端", version: 4,
+  generation: 3, seq: 1, code: "contained", activation: "active", acceptance: "unverified",
+  source: "runtime",
+} as const;
+
+test("only current scoped withdrawals reach the headline; history and sibling scopes survive", async () => {
+  vi.useFakeTimers();
+  const off = { ...feature, revision: 21, seq: 2, activation: "disabled", source: "flag" } as const;
+  const peer = { ...feature, revision: 22, scope: "桌面端" };
+  vi.mocked(readReleaseNotices)
+    .mockResolvedValueOnce([peer, off, row, feature, off, { ...row, revision: 23, phase: "accepted" }])
+    .mockResolvedValueOnce([{ ...feature, revision: 24, version: 6, generation: 4, activation: "unverified" },
+      { ...off, revision: 25 }]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  const summary = document.querySelector("summary");
+  expect(summary).toHaveTextContent(/预览.*网页端.*第3代.*撤回.*开关/);
+  expect(summary).not.toHaveTextContent(/桌面端.*撤回|验收通过|回调已送达/);
+  expect(document.querySelectorAll("li")).toHaveLength(5);
+  expect(document.querySelector("ol")).toHaveTextContent(/桌面端.*已激活/);
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  expect(summary).toHaveTextContent(/范围.*网页端.*未核实/);
+  expect(summary).not.toHaveTextContent("撤回");
+  expect(document.querySelector("ol")).toHaveTextContent("撤回");
+});
+
+test.each([
+  ["absent", "unverified", "代码覆盖已撤回"],
+  ["contained", "reverted", "反向变更"],
+  ["contained", "unverified", "激活与验收未核实"],
+] as const)("scope text for %s %s is not a global verdict", async (code, activation, text) => {
+  vi.mocked(readReleaseNotices).mockResolvedValueOnce([row, { ...feature, code, activation }]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  const title = document.querySelector("summary");
+  expect(title).toHaveTextContent(text);
+  expect(title).toHaveTextContent("网页端");
+  expect(title).not.toHaveTextContent("验收通过");
+});
+
+test("a late feature withdrawal does not replace a newer ride", async () => {
+  vi.mocked(readReleaseNotices).mockResolvedValueOnce([row, { ...row, id: "other", phase: "registered", revision: 20 },
+    { ...feature, revision: 21, activation: "disabled" }]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  expect(document.querySelector("summary")).toHaveTextContent("等待发布");
+  expect(document.querySelector("ol")).toHaveTextContent("撤回");
+});

@@ -138,6 +138,7 @@ lease_schema_ready() {
 SELECT CASE WHEN
   (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('lease','train','outbox','event','pr_lease')) = 5
   AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='release_receipt_v1')
+  AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_effect_v1')
   AND EXISTS(SELECT 1 FROM pragma_table_info('lease') WHERE name='lane')
   AND EXISTS(SELECT 1 FROM pragma_table_info('train') WHERE name='lane')
 THEN 1 ELSE 0 END;" 2>/dev/null || echo 0)"

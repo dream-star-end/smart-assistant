@@ -37,9 +37,9 @@ CREATE TABLE IF NOT EXISTS release_coverage_v1 (
 );
 COMMIT;
 """
-# Only immutable failed SHA rides. Strict policies must NOT inherit a sibling's
+# Only immutable terminal SHA rides. Strict policies must NOT inherit a sibling's
 # inclusion receipt. Invalid policy documents are never treated as legacy.
-FAILED = """
+RIDES = """
 SELECT id,want_sha,
  CASE WHEN result_json IS NULL THEN 0
       WHEN NOT json_valid(result_json) THEN 1
@@ -49,9 +49,12 @@ SELECT id,want_sha,
       WHEN json_type(result_json,'$.request') IS NOT NULL
        AND json_type(result_json,'$.request')!='object' THEN 1
       ELSE 0 END
- FROM lease WHERE resource='deploy:selfhost' AND mode='ride' AND status='failed'
- AND length(want_sha)=40
+ FROM lease WHERE resource='deploy:selfhost' AND mode='ride' AND length(want_sha)=40
 """
+FAILED = RIDES + " AND status='failed'"
+SUBSCRIBED = RIDES + """ AND status='satisfied'
+ AND EXISTS(SELECT 1 FROM release_subscription_v1 s WHERE s.lease_id=lease.id
+            AND s.uid=lease.owner_uid)"""
 
 
 @dataclass(frozen=True)
@@ -139,6 +142,84 @@ def latest(db):
     return Proof(*row) if row else None
 
 
+# The fallback names the only scope Git can speak for; it is not a feature receipt.
+DEFAULT_SCOPE = ("登记变更", "主服务")
+PUBLIC_NAME = re.compile(r"[\w.-]{1,48}")
+SOURCES = {"runtime": {"active", "unverified"}, "flag": {"disabled"},
+           "reverse": {"reverted"}, "acceptance": {"passed", "failed"}}
+
+
+def append_effect(db, proof, key, want, feature, scope, source, seq, code,
+                  activation="unverified", acceptance="unverified"):
+    cursor = db.execute("INSERT INTO release_notice_v1(lease_id,phase) VALUES(?,'feature')", (key,))
+    db.execute("""INSERT INTO release_effect_v1(revision,lease_id,want,version,generation,
+                  feature,scope,source,seq,code,activation,acceptance)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (cursor.lastrowid, key, want, proof.version, proof.generation, feature, scope,
+                source, seq, code, activation, acceptance))
+
+
+def project_effects(db, proof, key, want, code):
+    # Only transitions are published. In particular an unchanged unknown state
+    # must not generate a notice for every old subscription on every train.
+    scopes = {(f, s): (v, prior, activation) for f, s, v, prior, activation in db.execute(
+        """SELECT feature,scope,version,code,activation FROM release_effect_v1
+           WHERE revision IN (SELECT max(revision) FROM release_effect_v1
+             WHERE lease_id=? AND want=? GROUP BY feature,scope)""", (key, want))}
+    scopes.setdefault(DEFAULT_SCOPE, (None, None, None))
+    for (feature, scope), (version, prior, activation) in scopes.items():
+        if version != proof.version and (prior != code or activation != "unverified"):
+            append_effect(db, proof, key, want, feature, scope, "git", 0, code)
+
+
+def observe(db, probe, event):
+    """Trusted local ledger writer only. No callback, Git text or user payload is a receipt.
+
+    Sequence numbers are contiguous per (lease, feature, scope, proof), across
+    sources. Re-enabling requires a new positive runtime proof, not just flag-on.
+    """
+    key, want, feature, scope, seq, source, value = (
+        event.get(k) for k in ("lease", "want", "feature", "scope", "seq", "source", "value"))
+    if (not all(isinstance(x, str) and PUBLIC_NAME.fullmatch(x) for x in (feature, scope))
+            or (feature, scope) == DEFAULT_SCOPE or type(seq) is not int or not 0 < seq < 2**53
+            or value not in SOURCES.get(source, ())):
+        raise ValueError("invalid scoped receipt")
+    proof = probe()
+    if (not proof or type(event.get("version")) is not int or type(event.get("generation")) is not int
+            or (event["version"], event["generation"]) != (proof.version, proof.generation)):
+        raise ValueError("stale receipt")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        check_current(db, proof)
+        ride = db.execute(SUBSCRIBED + " AND id=? AND want_sha=?", (key, want)).fetchone()
+        if not ride or ride[2]:
+            raise ValueError("not a subscribed ordinary success")
+        coverage = db.execute("""SELECT code FROM release_effect_v1 WHERE lease_id=? AND want=?
+            AND feature=? AND scope=? ORDER BY revision DESC LIMIT 1""", (key, want, *DEFAULT_SCOPE)).fetchone()
+        if not coverage or coverage[0] != "contained":
+            raise ValueError("no current inclusion proof")
+        previous = db.execute("""SELECT seq,source,activation,acceptance FROM release_effect_v1
+            WHERE lease_id=? AND want=? AND feature=? AND scope=? AND version=?
+            ORDER BY seq DESC LIMIT 1""", (key, want, feature, scope, proof.version)).fetchone()
+        last, origin, active, accepted = previous or (0, None, "unverified", "unverified")
+        if seq == last and source == origin and value == (accepted if source == "acceptance" else active):
+            return
+        if seq != last + 1 or (source == "acceptance" and active != "active"):
+            raise ValueError("stale, conflicting or ungrounded receipt")
+        if source == "acceptance":
+            accepted = value
+        else:
+            active, accepted = value, "unverified"
+        append_effect(db, proof, key, want, feature, scope, source, seq, coverage[0], active, accepted)
+
+
+def check_current(db, prior):
+    if latest(db) != prior or db.execute(
+            "SELECT 1 FROM train WHERE resource=? AND status NOT IN ('committed','failed')",
+            (RESOURCE,)).fetchone():
+        raise ValueError("concurrent release")
+
+
 def refresh(db, repo, probe):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='release_coverage_v1'").fetchone():
         db.executescript(SCHEMA)
@@ -157,26 +238,30 @@ def refresh(db, repo, probe):
            WHERE l.resource=? AND l.status='failed'""", (RESOURCE,))}
     # Sparse history: only material transitions. A fresh proof also covers all
     # unchanged rows. For an unchanged version only new terminal rides need work.
+    pending = SUBSCRIBED
     if prior == proof:
         rides = [row for row in rides if row[0] not in history]
-        if not rides:
-            return
-    changes = [(key, proof.version, sha, code) for key, sha, code in
-               classify(repo, proof.sha, rides) if history.get(key) != (sha, code)]
+        pending += """ AND NOT EXISTS(SELECT 1 FROM release_effect_v1 e
+                         WHERE e.lease_id=lease.id AND e.want=lease.want_sha)"""
+    subscriptions = db.execute(pending + " ORDER BY seq").fetchall()
+    if prior == proof and not rides and not subscriptions:
+        return
+    classified = classify(repo, proof.sha, rides + subscriptions)
+    changes = [(key, proof.version, sha, code) for key, sha, code in classified[:len(rides)]
+               if history.get(key) != (sha, code)]
     if probe() != proof:
         raise ValueError("proof changed")
     # Never hold SQLite's writer lock across Git, PG or a process probe.
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if latest(db) != prior or db.execute(
-                "SELECT 1 FROM train WHERE resource=? AND status NOT IN ('committed','failed')",
-                (RESOURCE,)).fetchone():
-            raise ValueError("concurrent release")
+        check_current(db, prior)
         if prior != proof:
             db.execute("INSERT INTO release_proof_v1(version,generation,slot,train_id,sha,artifact)"
                        " VALUES(?,?,?,?,?,?)", tuple(asdict(proof).values()))
         db.executemany("INSERT INTO release_coverage_v1(lease_id,version,want,code)"
                        " VALUES(?,?,?,?)", changes)
+        for key, want, code in classified[len(rides):]:
+            project_effects(db, proof, key, want, code)
 
 
 def report(db, key, uid, probe):
@@ -206,10 +291,10 @@ def report(db, key, uid, probe):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("refresh", "coverage"))
+    parser.add_argument("action", choices=("refresh", "coverage", "observe"))
     parser.add_argument("--id")
     args = parser.parse_args()
-    write = args.action == "refresh"
+    write = args.action != "coverage"
     uri = Path(os.environ["OC_V5_LEASE_DB"]).as_uri() + ("?mode=rw" if write else "?mode=ro")
     db = sqlite3.connect(uri, uri=True, timeout=0.25)
     db.execute("PRAGMA foreign_keys=ON")
@@ -219,7 +304,9 @@ def main():
                           Path(os.environ["OC_V5_LEASE_SURVIVOR_STATE"]),
                           Path(os.environ["OC_V5_LEASE_SURVIVOR_COMMITTED"]))
 
-    if write:
+    if args.action == "observe":
+        observe(db, probe, json.load(sys.stdin))
+    elif write:
         refresh(db, Path(os.environ["OC_V5_LEASE_REPO_ROOT"]), probe)
     else:
         uid = os.environ.get("OC_USER_ID", "")

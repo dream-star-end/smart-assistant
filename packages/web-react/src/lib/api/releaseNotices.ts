@@ -13,6 +13,15 @@ export interface ReleaseNotice {
   ticket?: string | null;
   sha?: string | null;
   pr?: number | null;
+  version?: number | null;
+  generation?: number | null;
+  feature?: string | null;
+  scope?: string | null;
+  source?: "git" | "runtime" | "flag" | "reverse" | "acceptance" | null;
+  seq?: number | null;
+  code?: "contained" | "absent" | "unknown" | "policy_required" | null;
+  activation?: "active" | "disabled" | "reverted" | "unverified" | null;
+  acceptance?: "passed" | "failed" | "unverified" | null;
 }
 
 export async function readReleaseNotices(auth: AuthSession, scope: string, after: number, signal: AbortSignal) {

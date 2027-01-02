@@ -108,13 +108,28 @@ remote_relay_read_egress_secret() {
   printf '%s' "$val"
 }
 
+remote_relay_recovery_pending() {
+  local lock="${V5_DUAL_SLOT_RECOVERY_LOCK:-${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-}}" emergency="$V5_REMOTE_RELAY_STATE_FILE.recovery_required"
+  [[ -e "$lock" || -L "$lock" || -e "$emergency" || -L "$emergency" || ${_RR_LOCK_FAILED:-0} == 1 ]]
+}
+
 remote_relay_mark_recovery() { # <reason> [detail]
-  local reason="$1" detail="${2:-}"
-  if declare -F selfhost_mark_dual_slot_recovery_required >/dev/null 2>&1; then
-    selfhost_mark_dual_slot_recovery_required "$reason" "$detail"
-  else
-    remote_relay_log "  ✗ recovery_required (${reason}): ${detail}"
+  local reason="$1" detail="${2:-}" emergency="$V5_REMOTE_RELAY_STATE_FILE.recovery_required"
+  local lock="${V5_DUAL_SLOT_RECOVERY_LOCK:-${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-}}"
+  if declare -F selfhost_mark_dual_slot_recovery_required >/dev/null 2>&1 \
+     && selfhost_mark_dual_slot_recovery_required "$reason" "$detail" \
+     && [[ -z "$lock" || ( -s "$lock" && ! -L "$lock" ) ]]; then
+    return 0
   fi
+  # The shared lock may be unwritable. Never let that error change rc=79.
+  # Leave a second, create-only fence next to relay state for a fresh process.
+  _RR_LOCK_FAILED=1
+  remote_relay_log "  ✗ recovery_required 共享锁未证实 ($reason)，保留现场，尝试备用锁 $emergency"
+  if ! (set -C; printf '%s\n' "$reason" >"$emergency") \
+     || ! remote_relay_fsync_path "$emergency" || ! remote_relay_fsync_path "$(dirname -- "$emergency")"; then
+    remote_relay_log "  ✗ recovery_required 备用锁也未证实，必须人工隔离并核实路由"
+  fi
+  return 79
 }
 
 # B10: fsync a file or directory (uses fsync_path if available, else python3 os.fsync).
@@ -251,8 +266,8 @@ remote_relay_restore_state_atomic() { # <existed:0|1> <prev_content>
   local existed="$1" content="$2" dir tmp
   dir="$(dirname -- "$V5_REMOTE_RELAY_STATE_FILE")"
   if [[ "$existed" != "1" ]]; then
-    rm -f -- "$V5_REMOTE_RELAY_STATE_FILE"
-    [[ -d "$dir" ]] && remote_relay_fsync_path "$dir" 2>/dev/null || true
+    rm -f -- "$V5_REMOTE_RELAY_STATE_FILE" || return 1
+    if [[ -d "$dir" ]]; then remote_relay_fsync_path "$dir" || return 1; fi
     return 0
   fi
   mkdir -p -- "$dir" || return 1
@@ -275,16 +290,19 @@ remote_relay_read_state_slot() {
   printf '%s' "$s"
 }
 
+remote_relay_link_matches() { # <slot> <raw link target>
+  local sock
+  sock="$(remote_relay_slot_sock "$1")" || return 1
+  [[ ! -L "$sock" && ( "$2" == "$sock" || "$(dirname -- "$V5_REMOTE_RELAY_ACTIVE_SOCK")/$2" == "$sock" ) ]]
+}
+
 remote_relay_active_symlink_slot() {
-  [[ -L "$V5_REMOTE_RELAY_ACTIVE_SOCK" ]] || return 1
-  local target base
-  target="$(readlink -- "$V5_REMOTE_RELAY_ACTIVE_SOCK" 2>/dev/null || true)"
-  base="$(basename -- "$target")"
-  case "$base" in
-    remote-relay-A.sock) printf 'A' ;;
-    remote-relay-B.sock) printf 'B' ;;
-    *) return 1 ;;
-  esac
+  local target slot
+  target="$(readlink -- "$V5_REMOTE_RELAY_ACTIVE_SOCK")" || return 1
+  for slot in A B; do
+    if remote_relay_link_matches "$slot" "$target"; then printf '%s' "$slot"; return 0; fi
+  done
+  return 1
 }
 
 # Prints "<http_code>\n<body>" on stdout. Never exposes secret in process argv.
@@ -335,10 +353,11 @@ remote_relay_probe_health() { # <sock> [expected_slot]
     >/dev/null 2>&1; then
     return 76
   fi
-  if printf '%s\n' "$body" | jq -e --arg s "$expected_slot" \
-    '.ok == true and .role == "remote-relay" and .remoteRuntimeReady == true and .accepting == true and ((.runtimeState // "ready") == "ready") and ($s == "" or .slot == $s) and (.instanceId | type == "string" and length > 0)' \
-    >/dev/null 2>&1; then
-    inst_id="$(printf '%s\n' "$body" | jq -r '.instanceId')"
+  if inst_id="$(jq -ser --arg s "$expected_slot" '
+      select(length==1) | .[0] | select(.ok==true and .role=="remote-relay" and
+        .remoteRuntimeReady==true and .accepting==true and .draining!=true and
+        (.runtimeState // "ready")=="ready" and ($s=="" or .slot==$s)) |
+      .instanceId | select(type=="string" and length>0)' <<<"$body" 2>/dev/null)"; then
     [[ -n "$inst_id" ]] || return 1
     printf '%s' "$inst_id"
     return 0
@@ -409,20 +428,62 @@ remote_relay_atomic_switch_symlink() { # <A|B>
   mv -Tf -- "$tmp" "$V5_REMOTE_RELAY_ACTIVE_SOCK" || { rm -f -- "$tmp"; return 1; }
 }
 
-remote_relay_restore_symlink() { # <cur_slot> <prev_link>
-  local cur="$1" prev_link="$2"
-  if [[ -n "$cur" ]]; then
-    remote_relay_atomic_switch_symlink "$cur" || true
-  elif [[ -n "$prev_link" ]]; then
-    local rdir rtmp
-    rdir="$(dirname -- "$V5_REMOTE_RELAY_ACTIVE_SOCK")"
-    rtmp="${rdir}/.$(basename -- "$V5_REMOTE_RELAY_ACTIVE_SOCK").rb.$$.$RANDOM"
-    if ln -sfn -- "$prev_link" "$rtmp" 2>/dev/null; then
-      mv -Tf -- "$rtmp" "$V5_REMOTE_RELAY_ACTIVE_SOCK" 2>/dev/null || rm -f -- "$rtmp"
+remote_relay_restore_symlink() { # <prev_link> (restore the exact previous target)
+  local dir tmp
+  dir="$(dirname -- "$V5_REMOTE_RELAY_ACTIVE_SOCK")" || return 1
+  tmp="$dir/.relay.rb.$$.$RANDOM"
+  ln -s -- "$1" "$tmp" || return 1
+  mv -Tf -- "$tmp" "$V5_REMOTE_RELAY_ACTIVE_SOCK" || { rm -f -- "$tmp"; return 1; }
+  remote_relay_fsync_path "$dir"
+}
+
+# A basename or an active systemd unit alone cannot identify the serving process.
+# Pin the exact link and state across the active-route probe, including on restart.
+remote_relay_attest_route() { # <slot> [previous link] [previous state]
+  local slot="$1" link state inst live
+  link="$(readlink -- "$V5_REMOTE_RELAY_ACTIVE_SOCK")" || return 1
+  [[ "$link" == "${2-$link}" ]] && remote_relay_link_matches "$slot" "$link" || return 1
+  [[ -f "$V5_REMOTE_RELAY_STATE_FILE" && ! -L "$V5_REMOTE_RELAY_STATE_FILE" ]] || return 1
+  state="$(cat -- "$V5_REMOTE_RELAY_STATE_FILE")" || return 1
+  [[ "$state" == "${3-$state}" ]] || return 1
+  inst="$(jq -ser --arg s "$slot" 'select(length==1) | .[0] |
+    select(.version==1 and .migrated==true and .activeSlot==$s) |
+    .instanceId | select(type=="string" and length>0)' <<<"$state")" || return 1
+  remote_relay_slot_is_active "$slot" || return 1
+  live="$(remote_relay_probe_health "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$slot")" || return 1
+  [[ -n "$inst" && "$live" == "$inst" && ! -L "$V5_REMOTE_RELAY_STATE_FILE" &&
+     "$(readlink -- "$V5_REMOTE_RELAY_ACTIVE_SOCK")" == "$link" &&
+     "$(cat -- "$V5_REMOTE_RELAY_STATE_FILE")" == "$state" ]] || return 1
+  printf '%s' "$inst"
+}
+
+remote_relay_abort_switch() { # <old slot> <link> <state> <candidate unit>
+  local old="$1" link="$2" state="$3" unit="$4"
+  # No old owner (first migration), missing snapshot, failed rename or uncertain
+  # fsync: do not remove the only possible route or disable either unit.
+  if remote_relay_link_matches "$old" "$link" && [[ -n "$state" ]] \
+     && remote_relay_restore_symlink "$link" \
+     && remote_relay_restore_state_atomic 1 "$state" \
+     && remote_relay_attest_route "$old" "$link" "$state" >/dev/null; then
+    if systemctl disable "$unit" >/dev/null 2>&1; then
+      remote_relay_stop_unit_verified "$unit" remote_relay_candidate_stop_failed || return 79
+      return 1
     fi
-  else
-    rm -f -- "$V5_REMOTE_RELAY_ACTIVE_SOCK"
   fi
+  remote_relay_mark_recovery remote_relay_restore_unverified "old=${old:-none} candidate=$unit"
+  return 79
+}
+
+remote_relay_proven_empty() {
+  local s st sock
+  [[ ! -e "$V5_REMOTE_RELAY_ACTIVE_SOCK" && ! -L "$V5_REMOTE_RELAY_ACTIVE_SOCK" &&
+     ! -e "$V5_REMOTE_RELAY_STATE_FILE" && ! -L "$V5_REMOTE_RELAY_STATE_FILE" ]] || return 1
+  for s in A B; do
+    sock="$(remote_relay_slot_sock "$s")" || return 1
+    [[ ! -e "$sock" && ! -L "$sock" ]] || return 1
+    st="$(systemctl is-active "$(remote_relay_slot_unit "$s")" 2>/dev/null || true)"
+    [[ "$st" == inactive || "$st" == failed ]] || return 1
+  done
 }
 
 # Returns 0 (+ prints instanceId), 76 (intentionally disabled, immediate), or 1 (timeout/error).
@@ -520,79 +581,45 @@ remote_relay_effective_wait_deadline() {
 
 remote_relay_slot_flip() {
   local cur="" target new_svc old_svc st prev_link="" new_inst="" active_inst="" wait_rc=0
-  local prev_state_existed=0 prev_state_content="" is_compensating=0
-  if ! remote_relay_live_release_has_unit; then
-    remote_relay_stop_all_for_legacy_rollback
-    return $?
-  fi
+  local prev_state_content="" is_compensating=0
+  if remote_relay_recovery_pending; then return 79; fi
 
   if [[ "${HOTCFG_SAGA_ROLLING_BACK:-0}" == "1" || "${CUTOVER_COMPENSATING:-0}" == "1" ]]; then
     is_compensating=1
   fi
   if (( is_compensating == 1 )); then
-    if remote_relay_slot_is_active A && remote_relay_slot_is_active B; then
-      local comp_auth="" comp_state="" comp_inst=""
-      comp_auth="$(remote_relay_active_symlink_slot || true)"
-      if [[ -n "$comp_auth" ]]; then
-        comp_inst="$(remote_relay_probe_health "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$comp_auth" 2>/dev/null || true)"
-      fi
-      if [[ -e "$V5_REMOTE_RELAY_STATE_FILE" || -L "$V5_REMOTE_RELAY_STATE_FILE" ]]; then
-        comp_state="$(remote_relay_read_state_slot || printf 'CORRUPT')"
-      fi
-      if [[ -z "$comp_auth" || -z "$comp_inst" ]] || [[ -n "$comp_state" && "$comp_state" != "$comp_auth" ]]; then
-        remote_relay_log "  ✗ remote-relay 补偿态 A/B 同时 active 且无法唯一证真权威槽 (symlink=${comp_auth:-<none>} probe=${comp_inst:-<fail>} state=${comp_state:-<absent>})，保留两槽不动"
-        remote_relay_mark_recovery "remote_relay_both_slots_ambiguous" \
-          "symlink=${comp_auth:-<none>} state=${comp_state:-<absent>} probe=${comp_inst:-<fail>}"
-        return 79
-      fi
+    local from="${CUTOVER_RELAY_FLIPPED_FROM:-}" to="${CUTOVER_RELAY_FLIPPED_TO:-}" auth="" from_st
+    # The flags disappear across process restarts and are set only after commit.
+    if [[ -z "$from$to" ]] && remote_relay_proven_empty; then return 0; fi
+    if ! auth="$(remote_relay_active_symlink_slot)" || ! remote_relay_attest_route "$auth" >/dev/null; then
+      remote_relay_mark_recovery remote_relay_compensation_unverified "symlink=${auth:-unknown}"
+      return 79
     fi
-    if [[ -z "${CUTOVER_RELAY_FLIPPED_FROM:-}" ]]; then
-      remote_relay_log "  · remote-relay: 补偿态且本次正向未翻槽 (CUTOVER_RELAY_FLIPPED_FROM 为空) → 跳过反向翻槽，保留当前权威槽"
+    if [[ -z "$from$to" || "$auth" == "$from" ]]; then return 0; fi
+    if [[ "$to" != "$auth" ]] || { [[ "$from" != none ]] && ! remote_relay_valid_slot "$from"; }; then
+      remote_relay_mark_recovery remote_relay_compensation_conflict "from=$from to=$to symlink=$auth"
+      return 79
+    fi
+    if [[ "$from" == none ]]; then return 0; fi
+    from_st="$(systemctl is-active "$(remote_relay_slot_unit "$from")" 2>/dev/null || true)"
+    if [[ "$from_st" == deactivating ]] || { [[ "$from_st" == active ]] && remote_relay_slot_is_draining "$from"; }; then
+      remote_relay_log "  · remote-relay: 补偿态保留已证真新槽 $to，旧槽 $from 正在排空"
       return 0
     fi
-    local comp_from="${CUTOVER_RELAY_FLIPPED_FROM}" comp_to="${CUTOVER_RELAY_FLIPPED_TO:-}"
-    if remote_relay_valid_slot "$comp_to" && remote_relay_valid_slot "$comp_from"; then
-      local comp_auth2="" comp_state2="" comp_inst2="" comp_from_st=""
-      comp_auth2="$(remote_relay_active_symlink_slot || true)"
-      if [[ "$comp_auth2" == "$comp_to" ]]; then
-        comp_inst2="$(remote_relay_probe_health "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$comp_to" 2>/dev/null || true)"
-        if [[ -e "$V5_REMOTE_RELAY_STATE_FILE" || -L "$V5_REMOTE_RELAY_STATE_FILE" ]]; then
-          comp_state2="$(remote_relay_read_state_slot || printf 'CORRUPT')"
-        fi
-        if [[ -n "$comp_state2" && "$comp_state2" != "$comp_to" ]]; then
-          remote_relay_log "  ✗ remote-relay 补偿态 active.sock(${comp_to}) 与 state.json(${comp_state2}) 归属矛盾，保留现场"
-          remote_relay_mark_recovery "remote_relay_compensation_state_mismatch" \
-            "symlink=${comp_to} state=${comp_state2}"
-          return 79
-        fi
-        if [[ -n "$comp_inst2" ]]; then
-          comp_from_st="$(systemctl is-active "$(remote_relay_slot_unit "$comp_from")" 2>/dev/null || true)"
-          if [[ "$comp_from_st" == "deactivating" ]] \
-             || { [[ "$comp_from_st" == "active" ]] && remote_relay_slot_is_draining "$comp_from"; }; then
-            remote_relay_log "  · remote-relay: 补偿态已证真新槽 ${comp_to} 健康服务 (instanceId=${comp_inst2}) 且旧槽 ${comp_from} 正在排空 (state=${comp_from_st}) → 保留 ${comp_to}，不强停、不等排空、不反向翻回 ${comp_from}"
-            return 0
-          fi
-        fi
-      fi
-    fi
+  fi
+
+  if ! remote_relay_live_release_has_unit; then
+    remote_relay_stop_all_for_legacy_rollback
+    return $?
   fi
 
   # B3 + B9: If both A and B are active (either a prior slot still online self-draining a long
   # turn, or an interrupted previous flip), NEVER pick by timestamp!
   # Attest the authoritative slot via active.sock target + /healthz + persistent state.json.
   if remote_relay_slot_is_active A && remote_relay_slot_is_active B; then
-    local auth_slot="" state_slot="" auth_inst="" other_slot="" other_svc=""
-    auth_slot="$(remote_relay_active_symlink_slot || true)"
-    if [[ -n "$auth_slot" ]]; then
-      auth_inst="$(remote_relay_probe_health "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$auth_slot" 2>/dev/null || true)"
-    fi
-    if [[ -e "$V5_REMOTE_RELAY_STATE_FILE" || -L "$V5_REMOTE_RELAY_STATE_FILE" ]]; then
-      state_slot="$(remote_relay_read_state_slot || printf 'CORRUPT')"
-    fi
-    if [[ -z "$auth_slot" || -z "$auth_inst" ]] || [[ -n "$state_slot" && "$state_slot" != "$auth_slot" ]]; then
-      remote_relay_log "  ✗ remote-relay A/B 同时 active 且无法唯一证真权威槽 (symlink=${auth_slot:-<none>} probe=${auth_inst:-<fail>} state=${state_slot:-<absent>})，保留两槽不动"
-      remote_relay_mark_recovery "remote_relay_both_slots_ambiguous" \
-        "symlink=${auth_slot:-<none>} state=${state_slot:-<absent>} probe=${auth_inst:-<fail>}"
+    local auth_slot="" auth_inst="" other_slot="" other_svc=""
+    if ! auth_slot="$(remote_relay_active_symlink_slot)" || ! auth_inst="$(remote_relay_attest_route "$auth_slot")"; then
+      remote_relay_mark_recovery remote_relay_both_slots_ambiguous "symlink=${auth_slot:-unknown}"
       return 79
     fi
     other_slot="$(remote_relay_other_slot "$auth_slot")" || return 79
@@ -705,33 +732,25 @@ remote_relay_slot_flip() {
     return 1
   fi
 
-  [[ -L "$V5_REMOTE_RELAY_ACTIVE_SOCK" ]] && prev_link="$(readlink -- "$V5_REMOTE_RELAY_ACTIVE_SOCK" 2>/dev/null || true)"
-  if [[ -r "$V5_REMOTE_RELAY_STATE_FILE" && ! -L "$V5_REMOTE_RELAY_STATE_FILE" ]]; then
-    prev_state_existed=1
-    prev_state_content="$(cat -- "$V5_REMOTE_RELAY_STATE_FILE" 2>/dev/null || true)"
+  prev_link="$(readlink -- "$V5_REMOTE_RELAY_ACTIVE_SOCK" 2>/dev/null)" || prev_link=""
+  if [[ -f "$V5_REMOTE_RELAY_STATE_FILE" && -r "$V5_REMOTE_RELAY_STATE_FILE" && ! -L "$V5_REMOTE_RELAY_STATE_FILE" ]]; then
+    prev_state_content="$(cat -- "$V5_REMOTE_RELAY_STATE_FILE")" || prev_state_content=""
   fi
 
   if ! remote_relay_atomic_switch_symlink "$target"; then
-    systemctl disable "$new_svc" >/dev/null 2>&1 || true
-    remote_relay_stop_unit_verified "$new_svc" "remote_relay_candidate_stop_failed" || return 79
-    return 1
+    remote_relay_abort_switch "$cur" "$prev_link" "$prev_state_content" "$new_svc"
+    return $?
   fi
   if ! active_inst="$(remote_relay_probe_health "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$target" 2>/dev/null)" || [[ "$active_inst" != "$new_inst" ]]; then
     remote_relay_log "  ✗ remote-relay active symlink 切向 ${target} 后探活失败或 instanceId 不一致 (want=${new_inst} got=${active_inst:-<none>})，原子回滚"
-    remote_relay_restore_symlink "$cur" "$prev_link"
-    remote_relay_restore_state_atomic "$prev_state_existed" "$prev_state_content" || true
-    systemctl disable "$new_svc" >/dev/null 2>&1 || true
-    remote_relay_stop_unit_verified "$new_svc" "remote_relay_candidate_stop_failed" || return 79
-    return 1
+    remote_relay_abort_switch "$cur" "$prev_link" "$prev_state_content" "$new_svc"
+    return $?
   fi
   # B10: Persist authoritative migrated/activeSlot state atomically (fsync file + dir) after verified probe.
   if ! remote_relay_write_state_atomic "$target" "$active_inst"; then
     remote_relay_log "  ✗ 持久化 ${V5_REMOTE_RELAY_STATE_FILE} 失败，原子回滚 active symlink"
-    remote_relay_restore_symlink "$cur" "$prev_link"
-    remote_relay_restore_state_atomic "$prev_state_existed" "$prev_state_content" || true
-    systemctl disable "$new_svc" >/dev/null 2>&1 || true
-    remote_relay_stop_unit_verified "$new_svc" "remote_relay_candidate_stop_failed" || return 79
-    return 1
+    remote_relay_abort_switch "$cur" "$prev_link" "$prev_state_content" "$new_svc"
+    return $?
   fi
 
   if (( is_compensating == 0 )); then
@@ -805,6 +824,7 @@ selfhost_flip_egress_relay_and_master() {
   # From this point on, attest the activated (or restored) symlink, never
   # the early scheduling hint. A stale env override cannot choose the target.
   local CAND_REL=""
+  if remote_relay_recovery_pending; then return 79; fi
   if declare -F v5_selfhost_should_skip_egress_flip >/dev/null 2>&1 \
      && v5_selfhost_should_skip_egress_flip; then
     :
@@ -996,7 +1016,13 @@ selfhost_flip_egress_relay_and_master() {
   # Case 3: Steady-state blue-green (external remote-relay already active)
   if declare -F v5_selfhost_should_skip_remote_relay_flip >/dev/null 2>&1 \
      && v5_selfhost_should_skip_remote_relay_flip; then
-    :
+    if [[ "${CUTOVER_COMPENSATING:-0}" == 1 || "${HOTCFG_SAGA_ROLLING_BACK:-0}" == 1 ]]; then
+      local owner
+      if ! owner="$(remote_relay_active_symlink_slot)" || ! remote_relay_attest_route "$owner" >/dev/null; then
+        remote_relay_mark_recovery remote_relay_compensation_unverified "skip owner=${owner:-unknown}"
+        return 79
+      fi
+    fi
   elif [[ "${SELFHOST_SHARE_DRAIN_RELAY:-0}" == 1 && "${HOTCFG_SAGA_ROLLING_BACK:-0}" != 1 ]]; then
     remote_relay_log "relay reuse proof changed after admission; refusing to disturb either slot"
     return 79
