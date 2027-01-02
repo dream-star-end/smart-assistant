@@ -34,7 +34,9 @@ const errors = new Map([
 ]);
 
 // Never replay a write on a newer snapshot; the owner must review it first.
-function useOutcomeUpdate({ auth, item, busy, runMutation, onRefresh }: DetailProps) {
+export function useOutcomeUpdate({
+  auth, item, busy, runMutation, onRefresh,
+}: Pick<DetailProps, "auth" | "item" | "busy" | "runMutation" | "onRefresh">) {
   const lock = useRef(false);
   const activeAuth = useRef<typeof auth | null>(null);
   const [failure, setFailure] = useState("");

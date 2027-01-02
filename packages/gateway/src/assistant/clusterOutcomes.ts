@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { ClusterOutcome, ClusterOutcomeState, ClusterWorkEntry } from '@openclaude/protocol'
 import type Database from 'better-sqlite3'
+import {
+  type ExperiencePlan,
+  type ReviewRecord,
+  applyExperience,
+  clearReview,
+  recoveryEvidence,
+} from './clusterReviewPolicy.js'
 import { redactTraceText } from './clusterRunsStore.js'
 
 type Db = Database.Database
@@ -17,7 +24,7 @@ type Source = Pick<
 
 // Materialized by owner + explicit topic. Reports without a stable key must
 // never be merged by title similarity, task references, or model guesses.
-export interface OutcomeRecord {
+export interface OutcomeRecord extends ReviewRecord {
   id: string
   key: string
   version: number
@@ -100,7 +107,12 @@ export function saveOutcome(db: Db, uid: string, record: OutcomeRecord): void {
   )
 }
 
-export function observeClusterReport(db: Db, uid: string, entry: ClusterWorkEntry): void {
+export function observeClusterReport(
+  db: Db,
+  uid: string,
+  entry: ClusterWorkEntry,
+  plan?: ExperiencePlan,
+): void {
   if (entry.route === 'thread' || entry.kind === 'question' || entry.kind === 'reply') return
   const { id: seq, topic, nodeId, runId, at, kind } = entry
   const key = topic ? `topic:${topic}` : `report:${seq}`
@@ -129,14 +141,25 @@ export function observeClusterReport(db: Db, uid: string, entry: ClusterWorkEntr
   const prev = record.sources.find((source) => source.nodeId === nodeId)
   const merged = entry.route === 'merged'
   const source =
-    merged && prev ? prev : { ...brief(entry.text, kind), kind, seq, at, runId, nodeId }
+    merged && prev
+      ? prev
+      : {
+          ...brief(entry.text, kind),
+          kind,
+          seq,
+          at,
+          runId,
+          nodeId,
+        }
   record.sources = [
     ...record.sources.filter((s) => s.nodeId !== nodeId),
     { ...source, count: (prev?.count ?? 0) + 1, merged: (prev?.merged ?? 0) + Number(merged) },
   ]
   if (!merged || !row) {
     let label = labels[kind]
-    if (kind === 'resolved') {
+    if (plan?.repeated) {
+      label = '同一体验变化 · 已留档'
+    } else if (kind === 'resolved') {
       if (record.state !== 'closed' && (!record.ticket || record.ticket.status === 'done'))
         record.state = 'verify'
     } else if (
@@ -152,7 +175,8 @@ export function observeClusterReport(db: Db, uid: string, entry: ClusterWorkEntr
         record.ticket = undefined
       }
     }
-    remember(record, { at, label, nodeId, runId, text: source.title })
+    if (plan) label = applyExperience(record, plan, entry) ?? label
+    remember(record, { at, label, nodeId, runId, text: plan?.verified ?? source.title })
   }
   saveOutcome(db, uid, record)
 }
@@ -197,6 +221,7 @@ export function purgeOutcomes(db: Db, uid: string, nodeId: string): void {
       !item.history.some((step) => step.nodeId === nodeId)
     )
       continue
+    if (item.reviewNodeId === nodeId) clearReview(item)
     item.sources = item.sources.filter((s) => s.nodeId !== nodeId)
     item.history = item.history.filter((step) => step.nodeId !== nodeId)
     if (!item.sources.length) {
@@ -209,4 +234,39 @@ export function purgeOutcomes(db: Db, uid: string, nodeId: string): void {
       saveOutcome(db, uid, item)
     }
   }
+}
+
+// Reclassify existing open work once without replaying reports, rewriting
+// receipts or certifying anything on behalf of the user. Only verifiable,
+// unlinked recoveries from the duty owner can be filed automatically.
+export function adoptExperience(db: Db, uid: string) {
+  const verified = db.prepare<[string, number, string], { text: string }>(`
+    SELECT j.text FROM assistant_cluster_journal j
+    JOIN assistant_cluster_runs r ON r.user_id=j.user_id AND r.run_id=j.run_id AND r.node_id=j.node_id
+    WHERE j.user_id=? AND j.seq=? AND j.node_id=? AND j.kind='resolved' AND j.route!='thread'
+    AND r.status='completed' AND r.trigger_kind='interval'`)
+  let changed = false
+  for (const row of readOutcomes(db, uid)) {
+    if (row.experience || row.state === 'closed') continue
+    row.experience = true
+    if (row.state === 'open') row.state = 'following'
+    const old =
+      row.topic && !row.ticket && row.state === 'verify'
+        ? verified.get(uid, row.lastSeq, row.owner)
+        : undefined
+    const proof = old && recoveryEvidence(old.text)
+    if (proof) {
+      row.state = 'closed'
+      row.evidence = proof
+      remember(row, {
+        at: row.updatedAt,
+        nodeId: row.owner,
+        label: '已核对历史恢复证据 · 自动销项',
+        text: proof,
+      })
+    }
+    saveOutcome(db, uid, row)
+    changed = true
+  }
+  return changed
 }

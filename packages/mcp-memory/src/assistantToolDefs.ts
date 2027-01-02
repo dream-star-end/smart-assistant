@@ -23,7 +23,7 @@ const CLUSTER_MUTATE_FIELDS = {
   icon: { type: 'string', enum: ['hub', 'radar', 'brain', 'pen', 'code', 'shield', 'spark'] },
   targetAgentId: { type: 'string' },
   reportMode: { type: 'string', enum: ['direct','copy','handoff','escalate'],
-    description: 'direct=站内直报用户，copy=仅留工作台账供查阅，handoff=沿连线交给下游执行，escalate=异常直报、仅明确请求协作才唤醒已连接的个人助理。已有普通专业岗位间的任务连线独立生效。' },
+    description: 'direct=站内直报用户，copy=仅留工作台账供查阅，handoff=沿连线交给下游执行，escalate=异常直报、仅明确请求协作才唤醒已连接的个人助理。已有普通专业岗位间的任务连线独立生效。体验审核策略下，内部跟进不直报用户。' },
   modelTier: { type: 'string', enum: ['fast', 'balanced', 'heavy'] },
   model: {
     type: 'string',
@@ -240,12 +240,13 @@ export const ASSISTANT_MCP_TOOLS = [
   {
     name: 'assistant_cluster_get',
     description:
-      '只读查看常驻 Agent 集群的成果与闭环进度、优先待处理事件、责任岗、下一步、关联任务与证据，以及拓扑、节点、运行日志和待拍板项。可选 nodeId 聚焦单岗位及其参与的事件。',
+      '只读查看常驻集群成果、拓扑与待拍板项。体验审核策略下，例行摘要只列界面变化、影响使用的指标退步或未达标，技术事项由岗位跟进。',
     inputSchema: {
       type: 'object',
       properties: {
         nodeId: { type: 'string', description: '可选：聚焦查看单个节点的完整详情、记忆与日志。' },
-        outcomesOnly: { type: 'boolean', description: '晨报、晚报、查看产出时优先设为 true。只读最多 10 项事件摘要与首次/更新时间，不含日志、记忆或报告原文；全局统计为累计值，不是今日新增。' },
+        includeInternal: { type: 'boolean', description: '仅用户主动查询内部进度、复验或技术台账时设为 true，不用于例行简报。' },
+        outcomesOnly: { type: 'boolean', description: '晨报、晚报优先设为 true。最多 10 项摘要，不含日志、记忆或报告原文。累计统计不是个人待审数。' },
       },
     },
   },

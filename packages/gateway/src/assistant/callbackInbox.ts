@@ -134,6 +134,19 @@ const currentFeed = `user_id=@uid AND id NOT IN (
 const unreadFeed = `${currentFeed} AND read_at IS NULL AND state!='read'
   AND (@parent IS NULL OR origin_session_key=@parent)`
 
+// A personal cluster's direct receipts are a view of outstanding reviews, not a
+// second task list. Resolve the current jobs once per query, before LIMIT and
+// independently of read state. No changes to raw history, delivery or audit.
+const reviewJob = "json_extract(record,'$.reviewJobId')"
+const reviewNode = "json_extract(record,'$.reviewNodeId')"
+const activeReview = `${reviewJob} IS NOT NULL AND json_type(record,'$.review')='object'
+  AND json_extract(record,'$.state')!='closed'`
+const experienceReceipts = `AND (job_id NOT GLOB 'cluster-notify-*-direct_*' OR job_id IN (
+  SELECT ${reviewJob} FROM assistant_cluster_outcomes o
+  JOIN assistant_cluster_nodes n ON n.user_id=o.user_id AND n.id=${reviewNode}
+  WHERE o.user_id=@uid AND ${activeReview} AND COALESCE(n.pause_source,'')!='archive'
+))`
+
 type CallbackRow = Omit<CallbackItem, 'payload'> & { payloadJson: string }
 function decode({ payloadJson, ...row }: CallbackRow): CallbackItem {
   return { ...row, payload: JSON.parse(payloadJson) }
@@ -231,6 +244,8 @@ export class AssistantCallbackInbox {
       );
       CREATE INDEX IF NOT EXISTS assistant_cluster_receipts ON assistant_callback_inbox(user_id, id DESC)
         WHERE job_id GLOB 'cluster-notify-*';
+      CREATE INDEX IF NOT EXISTS assistant_cluster_review_receipts
+        ON assistant_cluster_outcomes(user_id,${reviewJob},${reviewNode}) WHERE ${activeReview};
       CREATE INDEX IF NOT EXISTS assistant_pending ON assistant_callback_inbox(user_id, state, id);
       CREATE INDEX IF NOT EXISTS assistant_office_topic_v1
         ON assistant_callback_inbox(user_id,origin_session_key,${officeTopic},created_at DESC,id DESC)
@@ -699,16 +714,20 @@ export class AssistantCallbackInbox {
     return Boolean(row)
   }
 
+  private clusterFeed(userId: string) {
+    return this.cluster.experienceOnly(userId) ? experienceReceipts : ''
+  }
+
   // Only expose delivery metadata, never callback bodies, recipients or external delivery claims.
   clusterReceipts(userId: string) {
-    return this.db.prepare<[string], {
+    return this.db.prepare<{ uid: string }, {
       id: number; jobId: string; state: 'pending' | 'delivered' | 'read'
       createdAt: number; readAt: number | null; deliveredAt: number | null; quiet: number; failed: number | null
     }>(`SELECT id, job_id AS jobId, state, created_at AS createdAt, read_at AS readAt,
              delivered_at AS deliveredAt, notify_policy='quiet_pill' AS quiet,
              CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.deliveryFailed')=1 END AS failed
-        FROM assistant_callback_inbox WHERE user_id=? AND job_id GLOB 'cluster-notify-*'
-        ORDER BY id DESC LIMIT 30`).all(userId).map(({jobId, quiet, failed, ...row}) => ({
+        FROM assistant_callback_inbox WHERE user_id=@uid AND job_id GLOB 'cluster-notify-*'
+        ${this.clusterFeed(userId)} ORDER BY id DESC LIMIT 30`).all({ uid: userId }).map(({jobId, quiet, failed, ...row}) => ({
       // Exhausted delivery also uses quiet_pill to stop retries, but was not intentional silence.
       ...(failed ? { deliveryFailed: true } : {}),
       ...(/-direct_(?:[a-f0-9]{2}){1,64}$/.test(jobId) ? {
@@ -807,19 +826,19 @@ export class AssistantCallbackInbox {
 
   countUnread(userId: string, parent?: string) {
     return this.db.prepare<{uid:string;parent:string|null}, { n: number }>(
-      `SELECT count(*) AS n FROM assistant_callback_inbox WHERE ${unreadFeed}`,
+      `SELECT count(*) AS n FROM assistant_callback_inbox WHERE ${unreadFeed} ${this.clusterFeed(userId)}`,
     ).get({ uid: userId, parent: parent ?? null })!.n
   }
 
   listUnreadCompleted(userId: string, limit = 50, parent?: string) {
     return this.db.prepare<{uid:string;parent:string|null;limit:number}, CallbackRow>(
-      `SELECT ${columns} FROM assistant_callback_inbox WHERE ${unreadFeed} ORDER BY id DESC LIMIT @limit`,
+      `SELECT ${columns} FROM assistant_callback_inbox WHERE ${unreadFeed} ${this.clusterFeed(userId)} ORDER BY id DESC LIMIT @limit`,
     ).all({ uid: userId, parent: parent ?? null, limit }).map(decode)
   }
 
   listRecentUpdates(userId: string, limit = 50) {
     return this.db.prepare<{uid:string;limit:number}, CallbackRow>(
-      `SELECT ${columns} FROM assistant_callback_inbox WHERE ${currentFeed} ORDER BY id DESC LIMIT @limit`,
+      `SELECT ${columns} FROM assistant_callback_inbox WHERE ${currentFeed} ${this.clusterFeed(userId)} ORDER BY id DESC LIMIT @limit`,
     ).all({ uid: userId, limit }).map(decode)
   }
 
