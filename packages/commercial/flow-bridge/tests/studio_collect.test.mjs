@@ -292,3 +292,89 @@ test('tolerates benign native original wording tweaks without allowing paid or u
   assert.deepEqual(await page.evaluate(() => actions), ['original'])
 })
 
+test('multi-ref i2i survives Angular masonry container remount/recycling via exact prior data-media-id bijection, and still fails closed if any prior ID is lost', async t => {
+  const page = await fixture(t)
+  const makeMultiRefJob = () => ({
+    ...job(t),
+    kind: 'image',
+    mode: 'i2i',
+    model: 'nano3',
+    before: 3,
+    seconds: undefined,
+  })
+  const mountGrid = (tiles, priorIds) => page.evaluate(({ tiles, priorIds }) => {
+    const doc = document.documentElement
+    doc.dataset.studioJob = doc.dataset.studioSent = 'current'
+    doc.__ocCollect = undefined
+    doc.__ocPriorMedia = { key: 'current', ids: priorIds }
+    for (const old of [...document.querySelectorAll('flow-grid-tile-container')]) old.remove()
+    const formats = document.querySelector('#formats')
+    formats.innerHTML =
+      '<a id="original" role="menuitem" download="out.png" href="data:text/plain,generated-s02">2K<br>Original size (2K)</a>'
+    const makeBtn = document.getElementById('make')
+    for (const t of tiles) {
+      const c = document.createElement('flow-grid-tile-container')
+      c.style.display = 'block'
+      if (t.prior) c.dataset.studioPrior = 'current'
+      c.innerHTML = `<flow-image-tile data-media-id="${t.mediaId}">img</flow-image-tile>${t.withMore ? '<button id="more">More options</button>' : '<button>More options</button>'}`
+      makeBtn.after(c)
+    }
+    const more = document.getElementById('more')
+    if (more) {
+      more.onclick = () => {
+        more.setAttribute('aria-controls', 'options')
+        more.setAttribute('aria-expanded', 'true')
+        document.getElementById('options').hidden = false
+      }
+    }
+  }, { tiles, priorIds })
+
+  const priorIds = [
+    '929f0344-b1d7-45e5-b24f-6a8fad232e43',
+    'd4b9cc05-b2df-44e3-86fc-7361af090774',
+    '2738e1fb-c7a4-46f7-a755-5782988fbd22',
+  ]
+
+  // Case 1: Production S02/S14 failure mode — 2 of 3 prior containers remounted (losing dataset.studioPrior)
+  // while the newly generated tile appears at index 0.
+  await mountGrid([
+    { mediaId: priorIds[0], prior: false },
+    { mediaId: priorIds[1], prior: true },
+    { mediaId: priorIds[2], prior: false },
+    { mediaId: '3482a2ba-7024-4d3f-9c18-e567b649cb10', prior: false, withMore: true },
+  ], priorIds)
+  const j1 = makeMultiRefJob()
+  const r1 = await run(page, j1)
+  assert.equal(r1.code, 'OK', JSON.stringify(r1))
+  assert.equal(r1.mediaId, '3482a2ba-7024-4d3f-9c18-e567b649cb10')
+  assert.equal(readFileSync(j1.dest, 'utf8'), 'generated-s02')
+
+  // Case 2: Recycled DOM container — Angular kept dataset.studioPrior on the container now holding the NEW mediaId
+  // and moved a prior mediaId into a container without dataset.studioPrior.
+  await page.goto(url)
+  await mountGrid([
+    { mediaId: priorIds[0], prior: false },
+    { mediaId: priorIds[1], prior: false },
+    { mediaId: priorIds[2], prior: false },
+    { mediaId: '77777777-1111-4222-8333-444444444444', prior: true, withMore: true },
+  ], priorIds)
+  const j2 = makeMultiRefJob()
+  const r2 = await run(page, j2)
+  assert.equal(r2.code, 'OK', JSON.stringify(r2))
+  assert.equal(r2.mediaId, '77777777-1111-4222-8333-444444444444')
+
+  // Case 3: Fail-closed negative guard — one prior mediaId disappeared (virtualization/deletion),
+  // replaced by an unknown tile -> MUST refuse with UNCERTAIN and zero clicks.
+  await page.goto(url)
+  await mountGrid([
+    { mediaId: priorIds[0], prior: false },
+    { mediaId: priorIds[1], prior: true },
+    { mediaId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', prior: false },
+    { mediaId: '3482a2ba-7024-4d3f-9c18-e567b649cb10', prior: false, withMore: true },
+  ], priorIds)
+  const r3 = await run(page, makeMultiRefJob())
+  assert.equal(r3.code, 'UNCERTAIN')
+  assert.equal(r3.stage, 'identity')
+  assert.deepEqual(await page.evaluate(() => actions), [])
+})
+

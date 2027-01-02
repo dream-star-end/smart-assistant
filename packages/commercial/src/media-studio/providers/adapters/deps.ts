@@ -31,7 +31,8 @@ export interface BuiltinAdapterDeps {
   flowHub?: Pick<
     FlowBridgeHub,
     'bridgeOnline' | 'isAllowed' | 'pricingSummary' | 'submit' | 'view' | 'fileFor'
-  >
+  > &
+    Partial<Pick<FlowBridgeHub, 'pooledAdmission'>>
   muse?: {
     hub: Pick<MuseBridgeHub, 'bridgeOnline' | 'isAllowed' | 'submit' | 'view' | 'fileFor'>
     prices: { image: bigint; video: bigint }
