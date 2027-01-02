@@ -185,11 +185,18 @@ fail-closed 兜底,新 provision 短暂拒绝 + 前端 retry,与今日 restart �
   bundle 文件。两通道不重叠。
 - 有意不迁:DEFAULT_JOBS cron prompt(商业版不 seed;P1 后已是热路径)。
 
+### 4.3 个人版平台技能手册（CCB baseline）
+
+- `/run/oc/claude-config/skills` 是容器启动时的只读挂载，不是指向新发布树的动态链接。不要为换手册重启繁忙容器。个人版切流提交成功后，`scripts/lib/selfhost_skill_manuals.py` 从已验真的 live 发布树复制整套平台手册，结构校验和内容摘要通过后，原子替换平台共享只读挂载下的 `skill-manuals/current`（相对链接目标为 64 位内容摘要）。同版复用，不改旧版目录。正式回滚重新发布回滚目标，不拿当前工作树填充。普通发布失败保留上次完整版本并告警；回滚目标不兼容时撤掉指针。
+- 仅标准平台挂载参与。新版常驻 MCP 每次 list/search/view 重新选版；一次查读中的别名、虚拟章节与分册沿用同一目录。缺少有效快照时仍读原挂载（包括原有 coding-suite 兼容逻辑）。用户、项目、市场和自定义目录不接管该路径；用户写入继续保护新旧保留名。此机制不改变插件代码的执行入口，也不是容器镜像、种子技能或用户技能的发布渠道。
+- 首次接入时，旧 MCP 需经既有安全交接加载新读取器。新版 `oc-memory` 包装器可先为旧版 CLI 在命令入口固定快照。验收时分别检查新目录的 `.complete` 与版本名一致、主手册和分册与发布源一致，并分别用真实 MCP 和 CLI 读回。CLI 成功不能代替 MCP；同一连接应能在下一次查读时观察发布与回滚，不能据 current 存在判通过。
+
 ## 5. 生效语义总表(改造后)
 
 | 类别 | 通道 | 语义 |
 |---|---|---|
-| oc-* 工具、平台 prompt、baseline skills | bundle current 原子翻转 | 真热 |
+| oc-* 工具、平台 prompt | bundle current 原子翻转 | 真热 |
+| 个人版平台技能手册 | 提交后单独切换 skill-manuals/current | 下次查读生效（见 §4.3） |
 | 市场、计费路由、模型目录(权威批次前=protocol 常量) | master 权威 | 真热 |
 | 源码树 | release + runtimeStale 滚动 | 温(重连秒级/idle≤30min) |
 | entrypoint/seed(persona/defaults)/种子技能 | bundle + boot_hash 滚动 | 温 |

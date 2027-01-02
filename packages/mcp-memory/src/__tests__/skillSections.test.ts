@@ -216,3 +216,30 @@ test('reference chapters stay searchable and readable only within their own scop
   assert.match((await trial.view('receipts')).content[0]!.text, /# revision/)
   assert.equal((await trial.view('old-receipts')).isError, true)
 })
+
+test('one skill_view pins the guide index and folded chapter even when the release moves mid-read', async () => {
+  const revisions = ['first', 'second'].map(label => {
+    const root = mkdtempSync(join(home, 'revision-'))
+    const parent = join(root, 'manual')
+    const chapter = join(parent, 'references', 'prior-topic', 'references')
+    mkdirSync(chapter, { recursive: true })
+    writeFileSync(join(parent, 'SKILL.md'),
+      `---\nname: manual\ndescription: ${label}\ntags: [alias:prior-topic]\n---\n${label}\n`)
+    writeFileSync(join(chapter, 'chapter.md'), label)
+    return root
+  })
+  let active = revisions[0]!
+  class ChangingStore extends SkillStore {
+    protected override publishedBaseline() { return active }
+    override async list(...args: Parameters<InstanceType<typeof SkillStore>['list']>) {
+      const rows = await super.list(...args)
+      active = revisions[1]!
+      return rows
+    }
+  }
+  const store = new ChangingStore('main', { baselineDir: revisions[0] })
+  const view = () => handleSkillViewRead(store, { name: 'prior-topic', subfile: 'references/chapter.md' },
+    { agentId: 'main', env: {}, allowSideEffects: false })
+  assert.equal((await view()).content[0]!.text, 'first')
+  assert.equal((await view()).content[0]!.text, 'second')
+})

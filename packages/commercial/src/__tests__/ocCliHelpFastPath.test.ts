@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { describe, test } from 'node:test'
@@ -115,6 +115,7 @@ test('oc-memory exposes only the mounted platform skill root to read commands, p
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const mount = join(root, 'baseline')
   const snapshots = join(root, 'snapshots')
+  const manuals = join(root, 'manuals')
   // Exercise the shipped shell up to its exec boundary. Replace absolute mounts,
   // never use a developer's real skills, project or node executable.
   const source = readFileSync(join(BIN_DIR, 'oc-memory.sh'), 'utf8')
@@ -123,6 +124,8 @@ test('oc-memory exposes only the mounted platform skill root to read commands, p
   const script = source.slice(0, cutoff)
     .replaceAll('/run/oc/claude-config/skills', mount)
     .replaceAll('/run/oc/platform/appkit-skills', snapshots)
+    .replaceAll('/run/oc/platform/skill-manuals', manuals)
+    .replaceAll("'0:0:", `'${process.getuid!()}:${process.getgid!()}:`)
     .concat('\nprintf "%s" "$OPENCLAUDE_BASELINE_SKILLS_DIR"\n')
   function run(args: string[], override?: string) {
     const result = spawnSync('sh', ['-c', script, fileURLToPath(import.meta.url), ...args], {
@@ -151,6 +154,42 @@ test('oc-memory exposes only the mounted platform skill root to read commands, p
   assert.equal(run(['skill-view', 'coding-suite'], '/custom'), '/custom')
   assert.equal(run(['skill-search', 'coding-suite']), mount)
   assert.equal(run(['skill-list']), mount)
+  // An old container keeps the same baseline. Only subsequent read commands
+  // see a completed publication; even skill-list must not combine revisions.
+  const current = join(manuals, 'current')
+  const next = 'b'.repeat(64)
+  const dir = join(manuals, next)
+  mkdirSync(dir, { recursive: true })
+  chmodSync(manuals, 0o755)
+  symlinkSync(next, current)
+  assert.equal(run(['skill-view', 'media-studio']), mount)
+  const seal = join(dir, '.complete')
+  writeFileSync(seal, revision + '\n')
+  chmodSync(seal, 0o444)
+  chmodSync(dir, 0o555)
+  assert.equal(run(['skill-list']), mount, 'mismatched snapshot marker')
+  chmodSync(seal, 0o644)
+  writeFileSync(seal, next + '\n')
+  assert.equal(run(['skill-list']), mount, 'unsealed marker')
+  chmodSync(seal, 0o444)
+  for (const args of [['skill-view', 'media-studio', '--subfile', 'references/cast.md'],
+    ['skill-view', 'coding-suite'], ['skill-list'], ['skill-search', 'studio']]) {
+    assert.equal(run(args), dir)
+    assert.equal(run(args, mount), dir)
+    assert.equal(run(args, '/custom'), '/custom')
+    assert.equal(run(args, ''), '')
+  }
+  assert.equal(run(['archival-search', 'studio']), '')
+  rmSync(current)
+  symlinkSync(dir, current)
+  assert.equal(run(['skill-list']), mount, 'absolute pointers must not override the mount')
+  rmSync(current)
+  symlinkSync(revision, current)
+  symlinkSync(dir, join(manuals, revision))
+  assert.equal(run(['skill-list']), mount, 'redirected snapshot')
+  rmSync(current)
+  assert.equal(run(['skill-view', 'coding-suite']), snapshot)
+  chmodSync(dir, 0o755)
   rmdirSync(mount)
   symlinkSync(snapshots, mount)
   assert.equal(run(['skill-list']), '', 'a redirected directory is not the platform mount')
