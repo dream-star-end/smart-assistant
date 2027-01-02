@@ -30,8 +30,10 @@ WAIT = re.compile(
 OP = re.compile(
     r'pool_op_v1 op_key=([a-f0-9]{32}) attempt_key=([a-f0-9]{32}) profile=([a-z][a-z0-9-]{0,39}) '
     r'action=(submit|queued|start|exit) elapsed_ms=[0-9]+(?: start_ms=[0-9]{1,15})?'
-    r'(?: outcome=(guest|not_started|cancelled|unknown) stage=[a-z_]+ reason=[a-z_]+ '
+    r'(?: outcome=(guest|not_started|cancelled|unknown) stage=[a-z_]+ reason=([a-z_]+) '
     r'rc=(?:-|[0-9]{1,3}) timed_out=([01]))?')
+RUN_REASONS = frozenset({'ingress_unavailable', 'eof', 'disconnected', 'timeout',
+                         'ssh_nonzero', 'ssh_signal', 'invalid_reply', 'transport'})
 
 
 def journal():
@@ -68,7 +70,7 @@ def summarize(rows):
                 submitted.setdefault(key, timestamp)
             elif op[4] == 'exit':
                 duplicates += int(key in terminal)
-                terminal.setdefault(key, (op[5], int(op[6])))
+                terminal.setdefault(key, (op[5], op[6], int(op[7])))
             continue
         w = WAIT.fullmatch(line)
         if w:
@@ -121,12 +123,23 @@ def summarize(rows):
     total = guest + sum(stages.values())
     opened = submitted.keys() - terminal.keys()
     closed = [terminal[k] for k in submitted.keys() & terminal.keys()]
+    unconfirmed = Counter()
+    for outcome, reason, expired in closed:
+        if outcome != 'unknown':
+            continue
+        # Old keyed exits: exact UNAVAILABLE line, or a timed-out transport.
+        if reason == 'unavailable':
+            reason = 'ingress_unavailable'
+        elif reason == 'transport' and expired:
+            reason = 'timeout'
+        unconfirmed[reason if reason in RUN_REASONS else 'other'] += 1
     attempts = dict(submitted=len(submitted), terminal=len(closed), without_terminal=len(opened),
                     oldest_open_us=min((submitted[k] for k in opened), default=0),
-                    timed_out=sum(t for _, t in closed), cancelled=sum(o == 'cancelled' for o, _ in closed),
-                    unconfirmed_run=sum(o == 'unknown' for o, _ in closed),
+                    timed_out=sum(t for _, _, t in closed), cancelled=sum(o == 'cancelled' for o, _, _ in closed),
+                    unconfirmed_run=sum(unconfirmed.values()),
                     terminal_only=len(terminal) - len(closed), duplicates=duplicates)
     return dict(window_hours=24, decisions=total, guest=guest, guest_rc=dict(codes), attempts=attempts,
+                unconfirmed_by_reason=dict(unconfirmed),
                 large_compiles=compiles,
                 queue=dict(waited=waited, acquired=acquired, under_pressure=pressure_waits,
                            max_wait_ms=max_wait, timeouts=timeouts),

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,6 +21,20 @@ LOCK = 'a' * 64
 REQ = dict(v=1, profile='client-core', nonce='b' * 32, snapshot=dict(
     tree='c' * 40, base='d' * 40, lock=LOCK, node='v22.0.0', npm='11.0.0', ts='5.9.3'))
 PRIMARY, ALT = '192.0.2.1', '192.0.2.2'
+
+
+class SshChecks(unittest.TestCase):
+    def test_ssh_nonzero_without_reply_is_not_a_guest_rc(self):
+        transport = broker.SshIngressTransport(broker.BrokerConfig())
+        # Local stand-in for ssh, no remote connection. A complete line still
+        # goes through the existing validator, independent of process status.
+        with patch.object(transport, '_ssh_argv', return_value=['/bin/sh', '-c', 'cat >/dev/null; exit 75']):
+            with self.assertRaises(subprocess.CalledProcessError) as err:
+                transport.call(b'private\n')
+            self.assertEqual(err.exception.returncode, 75)
+            self.assertNotIn('private', str(err.exception))
+        with patch.object(transport, '_ssh_argv', return_value=['/bin/sh', '-c', 'cat; exit 75']):
+            self.assertEqual(transport.call(broker.UNAVAILABLE), broker.UNAVAILABLE)
 
 
 class FakeIngress:
@@ -131,6 +146,37 @@ class RouterChecks(unittest.TestCase):
         self.pack.side_effect = lambda *a: (self.cfg.disabled_flag.touch() or (100, 'e'*64))
         self.assertIsNone(self.server.dispatch_request(REQ))
         self.assertEqual(self.b.commands, ['STATUS', 'STATUS'])
+
+    def test_run_diagnostics_are_keyed_bounded_and_never_replayed(self):
+        self.b.status.update(busy=True)
+        for answer, detail, legacy, timed_out in (
+            (broker.UNAVAILABLE, 'ingress_unavailable', 'unavailable', 0),
+            (b'', 'eof', 'transport', 0),
+            (ConnectionResetError('private'), 'disconnected', 'transport', 0),
+            (TimeoutError('private'), 'timeout', 'transport', 1),
+            (subprocess.TimeoutExpired('private', 5), 'timeout', 'transport', 1),
+            (subprocess.CalledProcessError(255, 'private'), 'ssh_nonzero', 'transport', 0),
+            (subprocess.CalledProcessError(-9, 'private'), 'ssh_signal', 'transport', 0),
+            (RuntimeError('private'), 'transport', 'transport', 0),
+            (b'private\n', 'invalid_reply', 'invalid_reply', 0),
+            (b'{"rc":0}\n', 'invalid_reply', 'invalid_reply', 0),
+        ):
+            with self.subTest(detail=detail):
+                self.a.answer = answer
+                self.a.commands.clear()
+                self.journal.seek(0)
+                self.journal.truncate()
+                server = broker.BrokerServer(self.cfg)
+                self.assertIsNone(server.dispatch_request(REQ))
+                self.assertEqual(self.a.commands, ['STATUS', 'RUN'])
+                self.assertNotIn('RUN', self.b.commands)
+                self.assertEqual(server.nodes[0].failures, 1)
+                log = self.journal.getvalue()
+                self.assertNotIn('private', log)
+                self.assertEqual(log.count('action=start '), 1)
+                self.assertEqual(log.count('action=exit '), 1)
+                self.assertIn(f'outcome=unknown stage=run reason={detail} rc=- timed_out={timed_out}', log)
+                self.assertIn(f'route=unavailable stage=run reason={legacy} elapsed_ms=', log)
 
     def test_unavailable_no_double_run_backoff_and_recovery(self):
         self.a.answer = broker.UNAVAILABLE
