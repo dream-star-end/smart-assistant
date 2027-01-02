@@ -12,6 +12,7 @@ function row(name: string, layer: SkillMetadata['layer'] = 'platform'): SkillMet
 const ctx = { agentId: 'main', env: {}, allowSideEffects: false }
 function store(...items: SkillMetadata[]) {
   return {
+    withPlatformRead: <T>(read: () => T) => read(),
     list: async () => items,
     view: async (name: string) => {
       const item = items.find(x => x.name === name)

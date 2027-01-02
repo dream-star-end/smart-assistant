@@ -29,6 +29,7 @@ import {
   VALID_AGENT_ID_RE,
 } from './types.js'
 import { SkillStoreReader } from './skillStoreReader.js'
+import { currentSkillManuals } from './skillManualSnapshot.js'
 
 type ManagedCommit = NonNullable<SkillSaveOptions['commitManaged']>
 type ManagedHistory = { staged: string; live: string; snapshot: string }
@@ -291,7 +292,7 @@ export class SkillStore extends SkillStoreReader {
       if (!scopeCheck.ok || !scopeCheck.agentIds) return { ok: false, error: scopeCheck.error }
       requestedAgentIds = scopeCheck.agentIds
     }
-    if (await this.rootHas(this.baselineRoot, meta.name)) {
+    if (await this.baselineHas(meta.name)) {
       return {
         ok: false,
         error: `name '${meta.name}' reserved for platform baseline skill — choose a different name`,
@@ -699,7 +700,7 @@ export class SkillStore extends SkillStoreReader {
     if (!v.ok) return { ok: false, error: v.error }
     this.assertNoCompatSkillConflict(name)
 
-    const baselineExists = await this.rootHas(this.baselineRoot, name)
+    const baselineExists = await this.baselineHas(name)
     const seedExists = await this.rootHas(this.agentSeedRoot, name)
 
     const dir = join(this.writeRoot, name)
@@ -883,6 +884,8 @@ export async function isPlatformReservedSkillNameWithEnv(
 ): Promise<boolean> {
   if (!validateSkillName(name).ok) return false
   if (baselineDir && existsSync(join(baselineDir, name, 'SKILL.md'))) return true
+  const snapshot = currentSkillManuals(baselineDir)
+  if (snapshot && existsSync(join(snapshot, name, 'SKILL.md'))) return true
   const agentsDir = paths.agentsDir
   if (!existsSync(agentsDir)) return false
   let entries: Dirent[]

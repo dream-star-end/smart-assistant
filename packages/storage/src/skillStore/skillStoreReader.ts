@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import {
   type Dir,
@@ -13,6 +14,7 @@ import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { IdentityAssetsError } from '../identityCompatAssets.js'
 import { paths } from '../paths.js'
 import { currentCodingSuite } from './codingSuiteSnapshot.js'
+import { currentSkillManuals, trustedManualFile } from './skillManualSnapshot.js'
 import { hashSkillTree } from '../projectSkillLedger.js'
 import {
   compareSemver,
@@ -41,6 +43,12 @@ import {
 } from './types.js'
 import { readIndexEntriesInOrder } from '../orderedIndexReads.js'
 
+const platformRead = new AsyncLocalStorage<{
+  store: SkillStoreReader
+  baseline: string | null
+  codingSuite: string | null
+}>()
+
 /** Shared read side for the public SkillStore. Writes stay in the concrete store. */
 export abstract class SkillStoreReader {
   protected readonly storagePaths: Pick<
@@ -50,6 +58,7 @@ export abstract class SkillStoreReader {
   private readonly agentId: string
   /** Absolute, realpath-resolved baseline root (platform ro), or null. */
   protected readonly baselineRoot: string | null
+  private readonly baselineDir: string | undefined
   /** Absolute, realpath-resolved per-agent seed root (platform ro), or null. */
   protected readonly agentSeedRoot: string | null
   /** Absolute (lexically resolved) shared root, or null. May not exist yet. */
@@ -84,6 +93,7 @@ export abstract class SkillStoreReader {
     this.agentId = agentId
 
     // --- baseline (ro, must exist when provided) ---
+    this.baselineDir = opts.baselineDir
     this.baselineRoot =
       opts.baselineDir != null ? resolveExistingDir(opts.baselineDir, 'baselineDir') : null
 
@@ -276,6 +286,36 @@ export abstract class SkillStoreReader {
     return roots.sort((a, b) => a.agentId.localeCompare(b.agentId))
   }
 
+  // A daemon can keep a single SkillStore for many turns. Never pin a
+  // publication in its constructor, nor overlay a new chapter onto an old tree.
+  protected publishedBaseline(): string | null {
+    return this.baselineDir === this.baselineRoot ? currentSkillManuals(this.baselineDir) : null
+  }
+
+  private platformRoots() {
+    const pinned = platformRead.getStore()
+    if (pinned?.store === this) return pinned
+    const baseline = this.publishedBaseline() ?? this.baselineRoot
+    return { store: this, baseline, codingSuite: currentCodingSuite(baseline) }
+  }
+
+  /** Keep alias lookup, the manual and all referenced sections on one publication. */
+  withPlatformRead<T>(read: () => T): T {
+    return platformRead.run(this.platformRoots(), read)
+  }
+
+  private baselineFor(name: string): string | null {
+    const { baseline, codingSuite } = this.platformRoots()
+    return name === 'coding-suite' ? codingSuite ?? baseline : baseline
+  }
+
+  // Writes use current ownership even inside an older read scope. Keep mount-
+  // only names protected across updates and rollback as well.
+  protected async baselineHas(name: string): Promise<boolean> {
+    const active = this.publishedBaseline()
+    return (await this.rootHas(active, name)) || this.rootHas(this.baselineRoot, name)
+  }
+
   async list(opts: SkillViewOptions = {}): Promise<SkillMetadata[]> {
     this.assertNoCompatSkillConflict()
     const includePlatform = opts.includePlatform !== false
@@ -289,12 +329,12 @@ export abstract class SkillStoreReader {
       }
     }
     if (includePlatform && this.baselineRoot) {
-      const snapshot = currentCodingSuite(this.baselineRoot)
-      if (snapshot) {
-        const fresh = await this.scanRoot(snapshot, 'platform', 'platform', false)
+      const { baseline, codingSuite } = this.platformRoots()
+      if (codingSuite) {
+        const fresh = await this.scanRoot(codingSuite, 'platform', 'platform', false)
         push(fresh.filter(skill => skill.name === 'coding-suite'))
       }
-      push(await this.scanRoot(this.baselineRoot, 'platform', 'platform', false))
+      if (baseline) push(await this.scanRoot(baseline, 'platform', 'platform', false))
     }
     if (includePlatform && this.agentSeedRoot) {
       push(await this.scanRoot(this.agentSeedRoot, 'platform', 'agent-seed', false))
@@ -500,7 +540,7 @@ export abstract class SkillStoreReader {
     if (!fileStat.isFile()) return null
     const realFile = await realpath(filePath)
     const realRoot = await realpath(rootDir)
-    if (!realFile.startsWith(realRoot + sep)) return null
+    if (!realFile.startsWith(realRoot + sep) || !trustedManualFile(rootDir, filePath, realFile, fileStat)) return null
     return await readFile(realFile, 'utf-8')
   }
 
@@ -514,7 +554,7 @@ export abstract class SkillStoreReader {
     if (!fileStat.isFile()) return null
     const realFile = await realpath(filePath)
     const realRoot = await realpath(rootDir)
-    if (!realFile.startsWith(realRoot + sep)) return null
+    if (!realFile.startsWith(realRoot + sep) || !trustedManualFile(rootDir, filePath, realFile, fileStat)) return null
     const size = fileStat.size
     const ext = extname(realFile).toLowerCase()
     if (SKILL_BINARY_EXTENSIONS.has(ext)) {
@@ -584,8 +624,7 @@ export abstract class SkillStoreReader {
     const v = validateSkillName(name)
     if (!v.ok) return null
     this.assertNoCompatSkillConflict(name)
-    const snapshot = includePlatform && name === 'coding-suite' ? currentCodingSuite(this.baselineRoot) : null
-    const baseline = snapshot ?? this.baselineRoot
+    const baseline = includePlatform ? this.baselineFor(name) : null
     if (includePlatform && (await this.rootHas(baseline, name))) {
       return this.viewFromRoot(
         name,
@@ -676,8 +715,7 @@ export abstract class SkillStoreReader {
       if (!lexicalPath.startsWith(base + sep)) return null
       return this.safeReadFileWithMeta(lexicalPath, rootDir, opts.maxBytes)
     }
-    const snapshot = includePlatform && name === 'coding-suite' ? currentCodingSuite(this.baselineRoot) : null
-    const baseline = snapshot ?? this.baselineRoot
+    const baseline = includePlatform ? this.baselineFor(name) : null
     if (includePlatform && (await this.rootHas(baseline, name))) {
       return readFromRoot(baseline as string)
     }

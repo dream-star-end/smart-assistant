@@ -501,6 +501,16 @@ export async function handleSkillViewRead(
   args: { name: string; subfile?: string } | undefined,
   ctx: SkillReadContext,
 ): Promise<SkillReadToolResult> {
+  // A folded guide can require a list + two views. Resolve its platform
+  // revision once here, not for the lifetime of the MCP connection.
+  return skills.withPlatformRead(() => viewPinnedSkill(skills, args, ctx))
+}
+
+async function viewPinnedSkill(
+  skills: SkillStore,
+  args: { name: string; subfile?: string } | undefined,
+  ctx: SkillReadContext,
+): Promise<SkillReadToolResult> {
   const env = ctx.env
   let name = typeof args?.name === 'string' ? args.name.trim() : ''
   if (!name) return readError('skill name required')

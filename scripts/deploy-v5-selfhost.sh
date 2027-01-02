@@ -947,6 +947,13 @@ web_assets_pool_gc() {
   wap_gc "$WEB_ASSETS_POOL" 14 "${dirs[@]}"
 }
 
+# Post-commit only: refresh the data visible to already-running containers.
+# Snapshot failure must never bounce a serving master or a busy Flow browser.
+selfhost_publish_skill_manuals() {
+  python3 -I -B "$SCRIPT_DIR/lib/selfhost_skill_manuals.py" "$1" "$OC_HOTCFG_PLATFORM_ROOT" "$MASTER_LIVE_LINK" "$2" "${CUTOVER_ROLLBACK:-0}" \
+    || log "  ⚠ 技能手册快照未刷新，请核对已提交版本与只读挂载"
+}
+
 cmd_deploy() {
   local sha dirty
   local SELFHOST_SPLIT_PREPARED=0
@@ -963,6 +970,9 @@ cmd_deploy() {
     local CUTOVER_BACKUP=""
     cc5_activation_finalize || { log "CC5 activation receipt unresolved after policy recovery; hold"; return 79; }
     if [[ "${RELEASE_POLICY_SAMPLER_RESTORE:-0}" != 1 ]] && declare -F v5_selfhost_post_committed_sync_referee >/dev/null 2>&1; then v5_selfhost_post_committed_sync_referee "${CUTOVER_REL:-}" "${LEASE_TARGET_SHA:-}" || log "  ⚠ 外置裁判刷新失败(仅告警,不回滚)"; fi
+    if [[ "${RELEASE_POLICY_SAMPLER_RESTORE:-0}" != 1 ]]; then
+      selfhost_publish_skill_manuals "${CUTOVER_REL:-}" "${LEASE_TARGET_SHA:-}"
+    fi
     log "✓ same-operation policy recovery verified; no serving pointer changed"
     return 0
   fi
@@ -1465,6 +1475,7 @@ cmd_cutover() {
   # Publish from the sealed live tree, never from a worktree or a user volume.
   python3 -I -B "$SCRIPT_DIR/lib/selfhost_appkit.py" "$rel" "$OC_HOTCFG_PLATFORM_ROOT" "$MASTER_LIVE_LINK" \
     || cutover_clog "  ⚠ AppKit 技能快照刷新失败，请核对只读挂载与生效版本"
+  selfhost_publish_skill_manuals "$rel" "$head"
   # Publish only the committed tuple, including rollback. Missing or incompatible
   # turn code keeps the existing single-writer container on its boot version.
   selfhost_turn_collect

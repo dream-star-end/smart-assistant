@@ -43,22 +43,40 @@ EOF
   exit 0
 fi
 
-# Tool launches can omit the gateway's baseline environment. Bind only the
-# canonical read-only platform mount; never infer a project or an agent here.
+# Resolve one committed read-only snapshot for the whole command, including
+# old CJS binaries. The release can move while list/alias/subfile reads run.
+# No configurable snapshot root; never change write targets or custom mounts.
+manual_snapshot() {
+  root=/run/oc/platform/skill-manuals
+  [ -L "$root/current" ] && [ "$(stat -c '%u:%g:%s' "$root/current")" = '0:0:64' ] || return 1
+  rev="$(readlink "$root/current" 2>/dev/null)" || return 1
+  case "$rev" in *[!0-9a-f]*|'') return 1 ;; esac
+  [ "${#rev}" -eq 64 ] || return 1
+  dir="$root/$rev"
+  [ -d "$dir" ] && [ "$(readlink -f "$dir")" = "$dir" ] &&
+    [ "$(stat -c '%u:%g:%a' "$root")" = '0:0:755' ] &&
+    [ "$(stat -c '%u:%g:%a' "$dir")" = '0:0:555' ] &&
+    [ -f "$dir/.complete" ] && [ ! -L "$dir/.complete" ] &&
+    [ "$(stat -c '%u:%g:%a:%s:%h' "$dir/.complete")" = '0:0:444:65:1' ] &&
+    IFS= read -r digest < "$dir/.complete" && [ "$digest" = "$rev" ] || return 1
+  printf '%s' "$dir"
+}
+
 case "${1:-}" in
   skill-list|skill-search|skill-view)
     mounted=/run/oc/claude-config/skills
-    if [ -z "${OPENCLAUDE_BASELINE_SKILLS_DIR+x}" ] && [ -d "$mounted" ] &&
+    if [ "${OPENCLAUDE_BASELINE_SKILLS_DIR-$mounted}" = "$mounted" ] && [ -d "$mounted" ] &&
        [ "$(readlink -f "$mounted" 2>/dev/null || :)" = "$mounted" ]; then
-      export OPENCLAUDE_BASELINE_SKILLS_DIR="$mounted"
+      resolved="$(manual_snapshot 2>/dev/null)" || resolved="$mounted"
+      export OPENCLAUDE_BASELINE_SKILLS_DIR="$resolved"
     fi ;;
 esac
 
-# Existing precompiled CLIs may outlive their baseline mount. Bind only one
+# Older selfhost deployments published AppKit alone. Bind only one
 # read of the reserved platform skill. All writes and other names stay intact.
 if [ "${1:-}" = skill-view ] && [ "${2:-}" = coding-suite ] &&
    { [ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = --subfile ]; }; } &&
-   [ "${OPENCLAUDE_BASELINE_SKILLS_DIR:-/run/oc/claude-config/skills}" = /run/oc/claude-config/skills ]; then
+   [ "${OPENCLAUDE_BASELINE_SKILLS_DIR-/run/oc/claude-config/skills}" = /run/oc/claude-config/skills ]; then
   base=/run/oc/platform/appkit-skills
   rev="$(readlink "$base/current" 2>/dev/null || :)"
   case "$rev" in
