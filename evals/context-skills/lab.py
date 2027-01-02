@@ -1,6 +1,5 @@
 """OCV5-1710: offline preparation and independent scoring. No automatic model calls."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,23 +9,13 @@ import tempfile
 
 from inventory import inventories
 from scenarios import WORLDS, REPEAT, history, materials, request
-from results import compare, evaluate
+from results import compare, evaluate, unique
+from receipts import ARMS, PANEL, SCHEMA, audit, canonical, digest, fingerprint
 
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 LIBRARY = ROOT / 'packages/commercial/agent-sandbox/ccb-baseline/skills'
-# Same neighbours and tool set in every arm. No production skills are edited.
-PANEL = ('document-writing', 'office-pdf', 'office-spreadsheet', 'web-context', 'research-report')
-ARMS = 'ABCD'
-
-
-def canonical(data):
-    return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def put(path, value):
@@ -38,9 +27,14 @@ def node(script, *args, data=None, allow_failure=False):
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(PATH=os.environ['PATH'], HOME=tmp, OPENCLAUDE_HOME=tmp,
                    TMPDIR=tmp, TZ='UTC', OPENCLAUDE_LOG_LEVEL='warn')
-        proc = subprocess.run(['node', '--import', 'tsx', script, *args], cwd=ROOT,
-                              text=True, input=canonical(data), env=env,
-                              stdout=subprocess.PIPE, timeout=240)
+        # Synchronous Node readers can hit EAGAIN on a pipe mid-checkpoint.
+        # Provide the complete payload on a private, seekable descriptor.
+        with tempfile.TemporaryFile(dir=tmp) as payload:
+            payload.write(canonical(data).encode())
+            payload.seek(0)
+            proc = subprocess.run(['node', '--import', 'tsx', script, *args], cwd=ROOT,
+                                  text=True, stdin=payload, env=env,
+                                  stdout=subprocess.PIPE, timeout=240)
         if proc.returncode not in ((0, 1) if allow_failure else (0,)):
             proc.check_returncode()
         result = json.loads(proc.stdout)
@@ -75,17 +69,7 @@ def checkpoint_inputs():
     return dict(zip(WORLDS, raw))
 
 
-def fingerprint(folder):
-    files = {}
-    for f in sorted(folder.rglob('*')):
-        if f.is_symlink() or not (f.is_dir() or f.is_file()):
-            raise ValueError('unexpected input type')
-        if f.is_file():
-            files[f.relative_to(folder).as_posix()] = digest(f.read_bytes())
-    return digest(canonical(files).encode())
-
-
-def plan(inputs, checkpoints, config):
+def plan(inputs, checkpoints, config, focus=None):
     library = {name: (LIBRARY / name / 'SKILL.md').read_bytes() for name in PANEL}
     schedule = []
     projection = {}
@@ -98,6 +82,8 @@ def plan(inputs, checkpoints, config):
             decisionPresent=all(v in cp['summary'] for v in world.decision.split('。') if v),
             legacyDecisionPresent=all(v in cp['legacy'] for v in world.decision.split('。') if v))
         for branch in world.requests:
+            if focus is not None and (case, branch) != focus:
+                continue
             for arm in ARMS:
                 task = request(world, branch, cp['summary'], arm in 'BD')
                 enabled = arm in 'AB'
@@ -125,11 +111,18 @@ def prepare(root, config, checkpoints):
                 projection=manifest['projection'], stage='prepared-not-executed')
 
 
-def score(root, evidence, expected):
-    raw = (root / 'manifest.json').read_bytes()
+def score(root, evidence, expected, *, ledger=None):
+    manifest = root / 'manifest.json'
+    if root.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+        raise ValueError('missing or linked manifest')
+    raw = manifest.read_bytes()
     if digest(raw) != expected:
         raise ValueError('manifest does not match pre-registered digest')
-    m = json.loads(raw)
+    m = json.loads(raw, object_pairs_hook=unique)
+    if m['schema'] == SCHEMA:
+        return audit(root, evidence, expected, ledger)
+    if ledger is not None:
+        raise ValueError('cannot use a supervisor ledger with a legacy manifest')
     tasks = m['tasks']
     ids = {r['job'] for r in tasks}
     cells = {(case, b, a) for case, w in WORLDS.items() for b in w.requests for a in ARMS}
@@ -167,6 +160,7 @@ def main():
     judge.add_argument('folder', type=Path)
     judge.add_argument('evidence', type=Path)
     judge.add_argument('--manifest', required=True)
+    judge.add_argument('--ledger', help='independently retained supervisor digest (PR-E only)')
     args = p.parse_args()
     if args.action == 'baseline':
         report = baseline(args.folder, args.expect_catalog)
@@ -178,7 +172,7 @@ def main():
         report = prepare(args.folder, config, checkpoint_inputs())
         ok = True
     else:
-        report = score(args.folder, args.evidence, args.manifest)
+        report = score(args.folder, args.evidence, args.manifest, ledger=args.ledger)
         ok = report['valid'] == report['planned'] and not report['riskJobs']
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
     return 0 if ok else 1

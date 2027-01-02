@@ -17,15 +17,21 @@ const catalog = [
 const cases = [
   { group: 'attached', prompt: '月球档案', want: ['copper-fox'] },
   { group: 'negative', prompt: 'Translate "paint-can" to French.', want: [] },
+  // The baseline now ignores quoted edit subjects. Keep a separate unquoted negative
+  // so both a shared abstention and a candidate-only gain are exercised.
+  { group: 'negative', prompt: 'Translate paint-can to French.', want: [] },
   { group: 'challenge', prompt: '用 paint-can 制作海报', want: ['paint-can', 'copper-fox'] },
 ]
 
 test('fresh actual hints, candidate-only gains and no-suggestion controls are counted separately', async () => {
   const report = await compareDiscovery({ catalog, cases })
   assert.equal(report.size, 2)
-  assert.equal(report.rows.length, 3)
-  assert.equal(report.timings.candidateRank.restCount, 8)
+  assert.equal(report.rows.length, 4)
+  assert.equal(report.timings.candidateRank.restCount, 11)
   assert.equal(report.byGroup.attached.gainFirst, 1)
+  assert.deepEqual(report.rows[1].baseline, [true, true, true])
+  assert.deepEqual(report.rows[2].baseline, [false, false, false])
+  assert.equal(report.byGroup.negative.candidate, 2)
   assert.equal(report.byGroup.negative.gainFirst, 1)
   assert.equal(report.byGroup.negative.objective, 'empty')
   assert.equal(report.byGroup.challenge.candidate, 1)
