@@ -1,3 +1,4 @@
+import type { PendingHandoff } from './clusterHandoffStore.js'
 import { classifyReport } from './clusterJournal.js'
 import { postDutyIssue, recordReport } from './clusterReporting.js'
 import { advanceSlot } from './clusterDuty.js'
@@ -13,7 +14,8 @@ import {
 import { AssistantError } from '../contracts/assistantErrors.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import {
-  TERMINAL_JOB_STATES, buildResidentPrompt, cascadeClusterOutgoingEdges, classifyJobOutcome,
+  TERMINAL_JOB_STATES, buildResidentPrompt, cascadeClusterHub, classifyJobOutcome,
+  drainClusterHandoffs, recordHandoff, stageClusterHandoffs,
   executeClusterCommand, formatSteerErrorHint, formatTerminalEventLabel, mapModelTierToComplexity,
   resolveApprovalTargetNodeId, type ClusterOutcomeInput, type ClusterPromptWakeOptions,
 } from './clusterCommand.js'
@@ -195,6 +197,7 @@ export class AssistantClusterRuntime {
         userId, jobId: node.activeJobId, fallbackRunId: node.activeRunId,
         status: 'error', summary: staleMsg, succeeded: false, nowMs,
       })
+      this.trace.releaseJob(node.activeJobId)
       this.ports.store.recordNodeTerminal(userId, node.id, {
         jobId: node.activeJobId,
         status: 'error',
@@ -226,11 +229,20 @@ export class AssistantClusterRuntime {
           this.ports.warn?.(err)
         }
       }
+      await this.drainHandoffs()
     } catch (err) {
       this.ports.warn?.(err)
     } finally {
       this.ticking = false
     }
+  }
+
+  private async drainHandoffs(userId?: string): Promise<void> {
+    if (this.stopped) return
+    await drainClusterHandoffs({
+      store: this.ports.store, warn: this.ports.warn, emitPush: this.ports.emitPush,
+      wakeNode: (uid, nid, opts, item) => this.executeWakeNode(uid, nid, opts, false, item),
+    }, this.now, () => this.stopped, userId)
   }
 
   private async processDueNode(userId: string, node: ClusterNode, nowMs: number): Promise<void> {
@@ -389,6 +401,7 @@ export class AssistantClusterRuntime {
     nodeId: string,
     input: ClusterWakeOptions | undefined,
     skipRiskCheck: boolean,
+    handoff?: PendingHandoff,
   ): Promise<ClusterWakeResult> {
     const lockKey = `${userId}:${nodeId}`
     if (this.wakingNodes.has(lockKey)) throw new AssistantError(409, 'CLUSTER_NODE_BUSY')
@@ -415,6 +428,15 @@ export class AssistantClusterRuntime {
         if (risk) return this.recordApprovalPending(userId, node, risk)
       }
 
+      // A pause, disconnect or ownership change during asynchronous risk evaluation
+      // invalidates the queued operation. Never dispatch against an obsolete route.
+      if (handoff) {
+        const current = this.ports.store.getNode(userId, nodeId)
+        if (this.stopped || !current || !this.ports.store.handoffs.pending(handoff)) {
+          throw new AssistantError(409, 'CLUSTER_HANDOFF_CANCELLED')
+        }
+        this.assertWakeable(userId, current)
+      }
       const explicitModel = node.model?.trim() || undefined
       const model = explicitModel ?? this.ports.resolveModelForTier?.(mapModelTierToComplexity(node.modelTier))
       const modelExplicit = Boolean(explicitModel)
@@ -427,36 +449,51 @@ export class AssistantClusterRuntime {
         targetAgentId: node.targetAgentId,
         ...(model ? { model } : {}),
         modelExplicit,
-        operationId: `cluster:${node.id}:${randomUUID()}`,
+        operationId: `cluster:${node.id}:${handoff?.operation ?? randomUUID()}`,
       })
 
       const nowMs = this.now()
       const hopDepth = input?.hopDepth ?? 0
       const triggerKind: ClusterRunTriggerKind = input?.triggerKind ?? (input?.fromNodeName ? 'edge' : 'manual')
-      const runId = this.trace.startRun({
-        userId, nodeId: node.id, jobId, sessionKey: sessionKey ?? null,
-        triggerKind, triggerReason: input?.trial ? `【试跑】${reason}` : reason, promptPreview: input?.prompt?.trim() || goal,
-        model: model ?? null, nowMs,
-      })
+      // If the receipt fails, roll back the run, wake counter, edge history and
+      // dequeue together. Re-dispatch with the same operation key, never a new job.
+      let runId: string
+      try {
+        runId = this.ports.store.journal.atomic(() => {
+          const runId = this.trace.startRun({
+            userId, nodeId: node.id, jobId, sessionKey: sessionKey ?? null,
+            triggerKind, triggerReason: input?.trial ? `【试跑】${reason}` : reason, promptPreview: input?.prompt?.trim() || goal,
+            model: model ?? null, nowMs,
+          })
+          if (input?.conversation) this.ports.store.journal.add(userId, {
+            nodeId:node.id, runId, kind:'question', text:input.prompt!.trim(), route:'thread', at:nowMs,
+          })
+          this.ports.store.recordNodeWake(userId, node.id, {
+            jobId, runId, model: model ?? null, reason,
+            bubble: input?.fromNodeName ? `接收「${input.fromNodeName}」交接…` : '巡检执行中…',
+            hopDepth, nowMs,
+          })
+          this.ports.store.appendLiveEvent(userId, {
+            kind: 'node_wake',
+            nodeId: node.id,
+            label: `唤醒 ${node.name}：${reason.slice(0, 48)}`,
+            tone: 'accent',
+            at: nowMs,
+          })
+          if (handoff) {
+            const edge = this.ports.store.getEdge(userId, handoff.edgeId)
+            if (edge && this.ports.store.handoffs.pending(handoff)) {
+              recordHandoff(this.ports.store, edge, node, { ...handoff, nowMs })
+              this.ports.store.handoffs.remove(handoff)
+            }
+          }
+          return runId
+        })
+      } catch (err) {
+        this.trace.releaseJob(jobId)
+        throw err
+      }
       this.jobMeta.set(jobId, { userId, nodeId: node.id, hopDepth, rootChainId: input?.rootChainId ?? jobId, runId, trial: Boolean(input?.trial) })
-
-      this.ports.store.journal.atomic(() => {
-        if (input?.conversation) this.ports.store.journal.add(userId, {
-          nodeId:node.id, runId, kind:'question', text:input.prompt!.trim(), route:'thread', at:nowMs,
-        })
-        this.ports.store.recordNodeWake(userId, node.id, {
-          jobId, runId, model: model ?? null, reason,
-          bubble: input?.fromNodeName ? `接收「${input.fromNodeName}」交接…` : '巡检执行中…',
-          hopDepth, nowMs,
-        })
-      })
-      this.ports.store.appendLiveEvent(userId, {
-        kind: 'node_wake',
-        nodeId: node.id,
-        label: `唤醒 ${node.name}：${reason.slice(0, 48)}`,
-        tone: 'accent',
-        at: nowMs,
-      })
       this.ports.emitPush?.(userId, jobId)
       return { ok: true, jobId, runId, snapshot: this.getSnapshot(userId) }
     } finally {
@@ -552,7 +589,13 @@ export class AssistantClusterRuntime {
     const fallbackRunId = meta?.runId ?? previous.activeRunId
     const journal = this.ports.store.journal
     const talk = journal.isConversation(userId,nodeId,fallbackRunId)
-    const { succeeded, silent, summary: raw } = classifyJobOutcome(outcome)
+    const result = classifyJobOutcome(outcome)
+    // Delegate completion is not proof of a successful check. Only reclassify
+    // the cluster run, never the worker's terminal state or a substantive report.
+    const failedCheck = result.silent && this.trace.allToolsFailed(userId, nodeId, jobId, fallbackRunId)
+    const { succeeded, silent, summary: raw } = failedCheck
+      ? { succeeded: false, silent: false, summary: '本轮工具调用全部失败，巡检结果未知。请查看岗位执行记录。' }
+      : result
     const classification = classifyReport(raw, mode, talk || !!trial || !succeeded)
     const summary = classification.text
     const finalStatus: Exclude<ClusterRunStatus, 'running'> = !succeeded ? 'error' : silent ? 'silent' : 'completed'
@@ -564,14 +607,22 @@ export class AssistantClusterRuntime {
       const node = this.ports.store.recordNodeTerminal(userId, nodeId, {
         jobId, model: finalModel, status: succeeded ? 'sleep' : 'error', silent, summary, nowMs,
       })
+      const firstFailure = failedCheck && !journal.alreadyReportedFailure(userId, previous, summary)
       const publish = node && !node.isHub && !trial && !node.activeJobId &&
-        (talk || (succeeded && !silent && node.status !== 'paused'))
+        (talk || (node.status !== 'paused' && (firstFailure || (succeeded && !silent))))
       const report = publish && node ? recordReport(this.ports,userId,node,{
-        kind: talk ? 'reply' : classification.kind, topic: classification.topic,
+        kind: talk ? 'reply' : failedCheck ? 'failure' : classification.kind, topic: classification.topic,
         text: talk && silent ? '本轮无新变化' : summary, at: nowMs, runId: runId ?? fallbackRunId ?? jobId,
       }) : undefined
+      if (succeeded && node && !talk && !trial && !report?.merged && !node.activeJobId && node.status !== 'paused') {
+        stageClusterHandoffs(this.ports.store, {
+          userId, nodeId, nodeName: node.name, silent, summary, hopDepth, rootChainId, nowMs,
+          runId: runId ?? fallbackRunId ?? jobId,
+        }, id => this.wakingNodes.has(`${userId}:${id}`))
+      }
       return {node,runId,report}
     })
+    this.trace.releaseJob(jobId)
     const nodeName = node?.name ?? nodeId
     this.ports.store.appendLiveEvent(userId, {
       kind: succeeded ? 'node_done' : 'node_error',
@@ -581,8 +632,9 @@ export class AssistantClusterRuntime {
       at: nowMs,
     })
     this.ports.emitPush?.(userId, report?.sent ?? jobId)
+    await this.drainHandoffs(userId)
     if (talk || report?.merged || trial || !node || node.status === 'paused' || node.activeJobId) return true
-    if (!succeeded && !node.isHub && node.scheduleMode === 'interval' && previous?.status !== 'paused' &&
+    if (!succeeded && !failedCheck && !node.isHub && node.scheduleMode === 'interval' && previous?.status !== 'paused' &&
         node.logs.filter(l => l.kind === 'done' || l.kind === 'error' || l.kind === 'silent')[1]?.kind !== 'error') {
       this.reportIssue(userId, node, '巡检失败，本轮结果未知。请查看岗位执行记录。')
     }
@@ -593,7 +645,7 @@ export class AssistantClusterRuntime {
     if (mode === 'escalate' && allowHub && !this.ports.store.listOutgoingEdges(userId,nodeId).some(e => e.toNodeId === CLUSTER_HUB_NODE_ID)) {
       this.ports.store.appendNodeLog(userId,nodeId,'system','未配置个人助理协作连线，未唤醒总控。',nowMs)
     }
-    await cascadeClusterOutgoingEdges(
+    await cascadeClusterHub(
       {
         store: this.ports.store,
         wakeNode: (uid, nid, opts) => this.wakeNode(uid, nid, opts),
