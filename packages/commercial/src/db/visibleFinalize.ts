@@ -23,6 +23,7 @@ export const VISIBLE_HEAD_TEXT_MAX_BYTES = 512 * 1024;
 export type VisibleHead = {
   role: "assistant";
   text: string;
+  finalSegmentText?: string;
   ts: number;
   messageId: string;
   clientMessageId?: string;
@@ -82,9 +83,14 @@ export function visibleHeadFromSettlement(
   clientMessageId?: string | null,
 ): VisibleHead {
   const clipped = clipVisibleText(settlement.text ?? "");
+  const finalSegmentText =
+    typeof settlement.finalSegmentText === "string" && settlement.finalSegmentText.length > 0
+      ? clipVisibleText(settlement.finalSegmentText).text
+      : undefined;
   return {
     role: "assistant",
     text: clipped.text,
+    ...(finalSegmentText ? { finalSegmentText } : {}),
     ts: settlement.ts,
     messageId: settlement.billingAnchorId,
     ...(clientMessageId ? { clientMessageId } : {}),

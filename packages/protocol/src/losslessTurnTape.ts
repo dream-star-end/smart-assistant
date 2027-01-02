@@ -123,6 +123,8 @@ export interface LosslessTurnTapeSettlement {
   requestId?: string
   engineBillings: DurableCodexBilling[]
   text: string
+  /** Last non-empty assistant segment (clipped to visible budget), when segmented. */
+  finalSegmentText?: string
   ts: number
   /** Visible head is clipped; canonical multipart bytes still contain the full text. */
   truncated?: boolean

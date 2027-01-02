@@ -12,8 +12,12 @@ import {
   sanitizeValueForPgJsonb,
   settlementAuthorityHash,
   settlementPayloadEqual,
+  visibleHeadFromSettlement,
   VISIBLE_HEAD_TEXT_MAX_BYTES,
 } from "../db/visibleFinalize.js";
+import { unifiedTimelineTapeFallbackMessages } from "../db/sessions/pgTimelineAuxReader.js";
+import { handleLosslessTurnTapeRequest } from "../http/internalLosslessTurnTape.js";
+import type { ServerResponse } from "node:http";
 
 describe("clipVisibleText", () => {
   test("single UTF-8 buffer cut keeps character boundary", () => {
@@ -278,3 +282,173 @@ describe("tape display degrade helpers", () => {
     assert.equal(lone, "ok\uFFFDend");
   });
 });
+
+describe("visibleHead.finalSegmentText Phase-A passthrough", () => {
+  const baseReq = {
+    protocolVersion: 2 as const,
+    action: "visible" as const,
+    sessionId: "sess-phasea-1",
+    agentId: "main",
+    turnIndex: 20,
+    status: "completed" as const,
+    turnKey: "a".repeat(64),
+    tapeId: "b".repeat(64),
+    tapeSha256: "c".repeat(64),
+    totalBytes: 1024,
+    partCount: 1,
+    createdAt: 1_783_944_200_000,
+  };
+
+  test("visibleHeadFromSettlement and unifiedTimelineTapeFallbackMessages propagate finalSegmentText without altering billing hash", () => {
+    const baseSettlement = {
+      billingAnchorId: "srv-sess-phasea-1-main-t20-s2",
+      requestId: "req-1",
+      engineBillings: [],
+      text: "第一段思考结果\n\n最终答复段落",
+      ts: 1_783_944_200_500,
+    };
+    const withFinal = {
+      ...baseSettlement,
+      finalSegmentText: "最终答复段落",
+    };
+
+    const headWithFinal = visibleHeadFromSettlement(
+      { ...baseReq, settlement: withFinal },
+      withFinal,
+      "cm-20",
+    );
+    assert.equal(headWithFinal.text, "第一段思考结果\n\n最终答复段落");
+    assert.equal(headWithFinal.finalSegmentText, "最终答复段落");
+
+    // Billing authority hash must remain completely independent of finalSegmentText.
+    const hashWithout = settlementAuthorityHash({
+      billingAnchorId: baseSettlement.billingAnchorId,
+      requestId: baseSettlement.requestId,
+      engineBillings: baseSettlement.engineBillings,
+    });
+    const hashWith = settlementAuthorityHash({
+      billingAnchorId: withFinal.billingAnchorId,
+      requestId: withFinal.requestId,
+      engineBillings: withFinal.engineBillings,
+    });
+    assert.equal(hashWith, hashWithout);
+
+    const [fallbackWithFinal] = unifiedTimelineTapeFallbackMessages("sess-phasea-1", {
+      tapeId: baseReq.tapeId,
+      orderSeq: 42,
+      reason: "records_unpublished",
+      header: {
+        tapeId: baseReq.tapeId,
+        tapeSha256: baseReq.tapeSha256,
+        billingAnchorId: baseSettlement.billingAnchorId,
+        status: "completed",
+        turnKey: baseReq.turnKey,
+        clientMessageId: "cm-20",
+        continuationOfTurnKey: null,
+        materializationStatus: "pending",
+        finalizedAt: null,
+        visibleHead: headWithFinal,
+      },
+      anchor: { id: baseSettlement.billingAnchorId, role: "assistant", text: "", ts: baseSettlement.ts, _orderSeq: 42 },
+    });
+    assert.equal(fallbackWithFinal?.text, "第一段思考结果\n\n最终答复段落");
+    assert.equal(fallbackWithFinal?._visibleHeadFinalSegmentText, "最终答复段落");
+    assert.equal(fallbackWithFinal?._recordsPending, true);
+
+    // Legacy settlement without finalSegmentText stays backward-compatible.
+    const headLegacy = visibleHeadFromSettlement(
+      { ...baseReq, settlement: baseSettlement },
+      baseSettlement,
+      "cm-20",
+    );
+    assert.equal("finalSegmentText" in headLegacy, false);
+
+    const [fallbackLegacy] = unifiedTimelineTapeFallbackMessages("sess-phasea-1", {
+      tapeId: baseReq.tapeId,
+      orderSeq: 43,
+      reason: "records_unpublished",
+      header: {
+        tapeId: baseReq.tapeId,
+        tapeSha256: baseReq.tapeSha256,
+        billingAnchorId: baseSettlement.billingAnchorId,
+        status: "completed",
+        turnKey: baseReq.turnKey,
+        clientMessageId: "cm-20",
+        continuationOfTurnKey: null,
+        materializationStatus: "pending",
+        finalizedAt: null,
+        visibleHead: headLegacy,
+      },
+      anchor: { id: baseSettlement.billingAnchorId, role: "assistant", text: "", ts: baseSettlement.ts, _orderSeq: 43 },
+    });
+    assert.equal(fallbackLegacy?.text, "第一段思考结果\n\n最终答复段落");
+    assert.equal("_visibleHeadFinalSegmentText" in (fallbackLegacy ?? {}), false);
+  });
+
+  test("LosslessTapeVisibleSchema & LosslessTapeFinalizeSchema accept optional finalSegmentText", async () => {
+    const seenVisible: Array<Record<string, unknown>> = [];
+    const seenFinalize: Array<Record<string, unknown>> = [];
+    const run = async (raw: Record<string, unknown>) => {
+      let status = 0;
+      let body = "";
+      const res = {
+        headersSent: false,
+        writeHead(code: number) { status = code; },
+        end(chunk?: string) { body = chunk ?? ""; },
+      } as unknown as ServerResponse;
+      await handleLosslessTurnTapeRequest({
+        raw,
+        userId: "c:3",
+        numericUserId: 3n,
+        requestId: "req-test",
+        res,
+        storage: {
+          commitVisibleLosslessTurnTape: async (_uid, req) => {
+            seenVisible.push(req as unknown as Record<string, unknown>);
+            return { applied: "finalized", recordCount: 0, engineBillings: [], newlyVisible: true };
+          },
+          stageLosslessTurnTapePart: async () => ({ applied: "stored" }),
+          finalizeLosslessTurnTape: async (_uid, req) => {
+            seenFinalize.push(req as unknown as Record<string, unknown>);
+            return { applied: "finalized", recordCount: 0, engineBillings: [], settlementHandoff: true };
+          },
+        },
+        userLog: { info() {}, warn() {}, error() {}, debug() {} } as any,
+        metric() {},
+      });
+      return { status, body: JSON.parse(body) };
+    };
+
+    const withSeg = {
+      ...baseReq,
+      settlement: {
+        billingAnchorId: "srv-sess-phasea-1-main-t20-s2",
+        engineBillings: [],
+        text: "段1\n\n段2",
+        finalSegmentText: "段2",
+        ts: 1_783_944_200_500,
+      },
+    };
+    const r1 = await run(withSeg);
+    assert.equal(r1.status, 200);
+    assert.equal((seenVisible[0]?.settlement as any)?.finalSegmentText, "段2");
+
+    const r2 = await run({ ...withSeg, action: "finalize" });
+    assert.equal(r2.status, 200);
+    assert.equal((seenFinalize[0]?.settlement as any)?.finalSegmentText, "段2");
+
+    // Legacy envelope omitting finalSegmentText still passes strict schema.
+    const r3 = await run({
+      ...baseReq,
+      settlement: {
+        billingAnchorId: "srv-sess-phasea-1-main-t20-s2",
+        engineBillings: [],
+        text: "仅整段",
+        ts: 1_783_944_200_500,
+      },
+    });
+    assert.equal(r3.status, 200);
+    assert.equal("finalSegmentText" in ((seenVisible[1]?.settlement as Record<string, unknown>) ?? {}), false);
+  });
+});
+

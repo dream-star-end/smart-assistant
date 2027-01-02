@@ -464,7 +464,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
       state: "visible",
       timeout: 3000,
     });
-    if ((await replayRoot.getByText("BROWSER_PHASE_A_INTERLEAVE_FALLBACK", { exact: true }).count()) !== 0) {
+    if ((await replayRoot.getByText("BROWSER_PHASE_A_INTERLEAVE_A1BROWSER_PHASE_A_INTERLEAVE_A2", { exact: true }).count()) !== 0) {
       throw new Error("Phase-A interleaved reset 渲染了 fallback 整块正文");
     }
   });

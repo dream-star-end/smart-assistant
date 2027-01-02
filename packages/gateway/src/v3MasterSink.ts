@@ -159,14 +159,32 @@ export function serializeLosslessTurnPayload(value: unknown): Buffer {
   return Buffer.from(json, 'utf8')
 }
 
-function clipVisibleSettlementText(text: string): { text: string; truncated: boolean } {
+/** Conservative ceiling for visible/finalize JSON bodies so adding optional
+ * `finalSegmentText` never trips master's 272 KiB wire cap. */
+const LOSSLESS_TURN_TAPE_VISIBLE_ENVELOPE_MAX_BYTES = 248 * 1024
+
+function clipVisibleSettlementText(
+  text: string,
+  maxBytes: number = LOSSLESS_TURN_TAPE_VISIBLE_TEXT_BYTES,
+): { text: string; truncated: boolean } {
   const bytes = Buffer.from(text, 'utf8')
-  if (bytes.length <= LOSSLESS_TURN_TAPE_VISIBLE_TEXT_BYTES) {
+  if (bytes.length <= maxBytes) {
     return { text, truncated: false }
   }
-  let end = LOSSLESS_TURN_TAPE_VISIBLE_TEXT_BYTES
+  let end = Math.max(0, maxBytes)
   while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1
   return { text: bytes.subarray(0, end).toString('utf8'), truncated: true }
+}
+
+function pickLastNonEmptyAssistantSegment(
+  segments: V3MasterSinkWirePayload['assistantSegments'],
+): string | undefined {
+  if (!Array.isArray(segments) || segments.length === 0) return undefined
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const text = segments[i]?.text
+    if (typeof text === 'string' && text.trim().length > 0) return text
+  }
+  return undefined
 }
 
 export function deriveLosslessTurnKey(payload: V3MasterSinkWirePayload): string {
@@ -237,7 +255,7 @@ export function buildLosslessTurnTapeRequests(
     ),
   })
   const visibleText = clipVisibleSettlementText(payload.text)
-  const settlement = {
+  const baseSettlement = {
     billingAnchorId,
     ...(payload.engineBilling?.requestId ? { requestId: payload.engineBilling.requestId } : {}),
     engineBillings,
@@ -245,6 +263,39 @@ export function buildLosslessTurnTapeRequests(
     ts: createdAt,
     ...(visibleText.truncated ? { truncated: true } : {}),
     ...(typeof payload.errorCode === 'string' ? { errorCode: payload.errorCode } : {}),
+  }
+  const lastSegmentRaw = pickLastNonEmptyAssistantSegment(payload.assistantSegments)
+  let finalSegmentText: string | undefined
+  if (lastSegmentRaw !== undefined) {
+    const clippedFinal = clipVisibleSettlementText(lastSegmentRaw).text
+    if (clippedFinal.length > 0) {
+      // Keep visible/finalize JSON envelopes safely under master's 272 KiB wire cap
+      // even when both `text` and `finalSegmentText` are large or escape-heavy.
+      const baseEnvelopeBytes = Buffer.byteLength(
+        JSON.stringify({ ...base, action: 'finalize', settlement: baseSettlement }),
+        'utf8',
+      )
+      const remainingWireBytes = LOSSLESS_TURN_TAPE_VISIBLE_ENVELOPE_MAX_BYTES - baseEnvelopeBytes - 32
+      if (remainingWireBytes > 0) {
+        let candidate = clippedFinal
+        let encodedBytes = Buffer.byteLength(JSON.stringify(candidate), 'utf8')
+        if (encodedBytes > remainingWireBytes) {
+          let targetBytes = Math.min(Buffer.byteLength(candidate, 'utf8'), remainingWireBytes)
+          while (targetBytes > 0 && encodedBytes > remainingWireBytes) {
+            targetBytes = Math.max(0, Math.floor((targetBytes * remainingWireBytes) / encodedBytes) - 16)
+            candidate = clipVisibleSettlementText(lastSegmentRaw, targetBytes).text
+            encodedBytes = Buffer.byteLength(JSON.stringify(candidate), 'utf8')
+          }
+        }
+        if (candidate.length > 0 && encodedBytes <= remainingWireBytes) {
+          finalSegmentText = candidate
+        }
+      }
+    }
+  }
+  const settlement = {
+    ...baseSettlement,
+    ...(finalSegmentText !== undefined ? { finalSegmentText } : {}),
   }
   return {
     visible: { ...base, action: 'visible', settlement },

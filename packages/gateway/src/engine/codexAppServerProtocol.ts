@@ -4,6 +4,7 @@
  * Moved verbatim out of codexAppServerRunner.ts — FINDINGS §8 (cc2), OCV5-474. codexAppServerRunner.ts
  * imports these back and re-exports its former exports, so its import surface is unchanged.
  */
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type { ToolTerminationReason, TurnTokenUsageSnapshot } from '@openclaude/protocol'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
 import { createLogger } from '../logger.js'
@@ -433,10 +434,320 @@ export function _isContextCompactionItem(item: unknown): item is Record<string, 
   return _normaliseCodexItemType((item as Record<string, unknown>).type) === 'contextCompaction'
 }
 
-/** Full item JSON. The old 2,000-character preview budget silently discarded
- * paid tool/MCP output; Turn Tape now handles transport/storage size instead. */
+const _inlineMediaLimits = createLimitRegistry()
+const regInlineMediaLimit = (
+  id: string,
+  value: number,
+  unit: string,
+  rationale: string,
+  tier: LimitTier = 'L2_budget',
+  onHit: LimitOnHit = 'truncate_with_ref',
+): number => {
+  _inlineMediaLimits.register({
+    id,
+    domain: 'gateway.codex_protocol',
+    tier,
+    unit,
+    rationale,
+    onHit,
+    owner: 'gateway-codex',
+    value,
+  })
+  return _inlineMediaLimits.resolve(id)
+}
+
+/** Threshold (chars) above which inline base64 media payloads are replaced with
+ *  compact metadata placeholders when emitting Codex tool/runtime-event payloads. */
+export const CODEX_INLINE_BASE64_STRIP_THRESHOLD = regInlineMediaLimit(
+  'gateway.codex_protocol.inline_base64_strip_threshold_chars',
+  4096,
+  'chars',
+  'Minimum inline base64 payload length before stripping binary media blobs from Codex UI/tape records',
+)
+
+const MAX_INLINE_JSON_PARSE_DEPTH = regInlineMediaLimit(
+  'gateway.codex_protocol.max_inline_json_parse_depth',
+  4,
+  'count',
+  'Maximum nested JSON string parse depth when stripping embedded base64 media in Codex MCP results',
+  'L1_protocol',
+)
+const MAX_INLINE_WALK_DEPTH = regInlineMediaLimit(
+  'gateway.codex_protocol.max_inline_walk_depth',
+  32,
+  'count',
+  'Maximum recursive object traversal depth when stripping embedded base64 media in Codex tool/runtime payloads',
+  'L1_protocol',
+)
+
+const MEDIA_BLOCK_TYPES = new Set([
+  'image',
+  'input_image',
+  'output_image',
+  'imageView',
+  'image_view',
+  'audio',
+  'input_audio',
+  'output_audio',
+  'video',
+  'base64',
+  'blob',
+  'resource',
+])
+
+const IMAGE_GEN_ITEM_TYPES = new Set(['imageGeneration', 'image_generation_call'])
+
+const MEDIA_DATA_KEYS = new Set(['data', 'blob', 'b64_json', 'image_base64'])
+
+const DATA_URI_RE =
+  /data:((?:image|audio|video)\/[a-zA-Z0-9.+_-]+|application\/octet-stream)(?:;[^;,\s"']+)*;base64,([A-Za-z0-9+/=_-]+)/g
+
+const BASE64_PAYLOAD_RE = /^[A-Za-z0-9+/_\r\n-]+={0,2}[\r\n]*$/
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function looksLikeJsonContainer(str: string): boolean {
+  let start = 0
+  let end = str.length - 1
+  while (start <= end && str.charCodeAt(start) <= 32) start++
+  while (end >= start && str.charCodeAt(end) <= 32) end--
+  if (start >= end) return false
+  const first = str[start]
+  const last = str[end]
+  return (first === '{' && last === '}') || (first === '[' && last === ']')
+}
+
+function hasInlineBase64Hint(str: string): boolean {
+  return (
+    str.includes(';base64,') ||
+    str.includes('"data"') ||
+    str.includes('\\"data\\"') ||
+    str.includes('"blob"') ||
+    str.includes('\\"blob\\"') ||
+    str.includes('"b64_json"') ||
+    str.includes('\\"b64_json\\"') ||
+    str.includes('"image_base64"') ||
+    str.includes('\\"image_base64\\"') ||
+    str.includes('"imageGeneration"') ||
+    str.includes('"image_generation_call"')
+  )
+}
+
+function isLargeBase64Payload(str: string, threshold: number): boolean {
+  if (str.length <= threshold) return false
+  return BASE64_PAYLOAD_RE.test(str)
+}
+
+function inferMimeFromBase64Prefix(b64: string): string | undefined {
+  if (b64.startsWith('iVBORw0KGgo')) return 'image/png'
+  if (b64.startsWith('/9j/')) return 'image/jpeg'
+  if (b64.startsWith('UklGR')) return 'image/webp'
+  if (b64.startsWith('R0lGOD')) return 'image/gif'
+  return undefined
+}
+
+function extractObjectMime(obj: Record<string, unknown>): string | undefined {
+  for (const key of ['mimeType', 'mime_type', 'media_type', 'mediaType']) {
+    const raw = obj[key]
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim()
+      if (trimmed.length > 0) return trimmed
+    }
+  }
+  return undefined
+}
+
+function isBinaryMediaMime(mime: string | undefined): boolean {
+  if (!mime) return false
+  const lower = mime.toLowerCase()
+  return (
+    lower.startsWith('image/') ||
+    lower.startsWith('audio/') ||
+    lower.startsWith('video/') ||
+    lower === 'application/octet-stream'
+  )
+}
+
+function omittedBase64Placeholder(mimeOrLabel: string, length: number): string {
+  return `[omitted ${mimeOrLabel} base64, ${length} chars]`
+}
+
+function replaceLargeDataUris(
+  str: string,
+  threshold: number,
+): { value: string; changed: boolean } {
+  if (str.length <= threshold || !str.includes(';base64,')) {
+    return { value: str, changed: false }
+  }
+  let changed = false
+  DATA_URI_RE.lastIndex = 0
+  const replaced = str.replace(DATA_URI_RE, (full, mime: string, b64: string) => {
+    if (b64.length <= threshold) return full
+    changed = true
+    return omittedBase64Placeholder(mime, b64.length)
+  })
+  return changed ? { value: replaced, changed: true } : { value: str, changed: false }
+}
+
+function stripStringMedia(
+  str: string,
+  threshold: number,
+  jsonDepth: number,
+  seen: WeakSet<object>,
+): { value: string; changed: boolean } {
+  if (str.length <= threshold) return { value: str, changed: false }
+  if (
+    jsonDepth < MAX_INLINE_JSON_PARSE_DEPTH &&
+    looksLikeJsonContainer(str) &&
+    hasInlineBase64Hint(str)
+  ) {
+    try {
+      const parsed: unknown = JSON.parse(str)
+      if (parsed && typeof parsed === 'object') {
+        const stripped = walkInlineBase64(parsed, threshold, 0, jsonDepth + 1, seen)
+        if (stripped.changed) {
+          return { value: JSON.stringify(stripped.value), changed: true }
+        }
+        return { value: str, changed: false }
+      }
+    } catch {
+      // Not valid JSON; fall through to raw data-URI replacement.
+    }
+  }
+  return replaceLargeDataUris(str, threshold)
+}
+
+function walkInlineBase64(
+  value: unknown,
+  threshold: number,
+  walkDepth: number,
+  jsonDepth: number,
+  seen: WeakSet<object>,
+): { value: unknown; changed: boolean } {
+  if (typeof value === 'string') {
+    return stripStringMedia(value, threshold, jsonDepth, seen)
+  }
+  if (!value || typeof value !== 'object' || walkDepth >= MAX_INLINE_WALK_DEPTH) {
+    return { value, changed: false }
+  }
+  if (seen.has(value)) return { value, changed: false }
+
+  if (Array.isArray(value)) {
+    seen.add(value)
+    let out: unknown[] | null = null
+    for (let i = 0; i < value.length; i++) {
+      const res = walkInlineBase64(value[i], threshold, walkDepth + 1, jsonDepth, seen)
+      if (res.changed) {
+        if (!out) out = value.slice(0, i)
+        out.push(res.value)
+      } else if (out) {
+        out.push(value[i])
+      }
+    }
+    seen.delete(value)
+    return out ? { value: out, changed: true } : { value, changed: false }
+  }
+
+  if (!isPlainRecord(value)) return { value, changed: false }
+
+  seen.add(value)
+  const typeStr = typeof value.type === 'string' ? value.type : undefined
+  const mime = extractObjectMime(value)
+  const isMediaBlock = (typeStr !== undefined && MEDIA_BLOCK_TYPES.has(typeStr)) || isBinaryMediaMime(mime)
+  const isImageGen = typeStr !== undefined && IMAGE_GEN_ITEM_TYPES.has(typeStr)
+
+  let out: Record<string, unknown> | null = null
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!
+    const entry = value[key]
+    let nextVal = entry
+    let entryChanged = false
+
+    if (typeof entry === 'string' && entry.length > threshold) {
+      if (isMediaBlock && MEDIA_DATA_KEYS.has(key)) {
+        if (entry.includes(';base64,')) {
+          const uriRes = replaceLargeDataUris(entry, threshold)
+          nextVal = uriRes.value
+          entryChanged = uriRes.changed
+        } else if (isLargeBase64Payload(entry, threshold)) {
+          const fallbackLabel =
+            typeStr && typeStr !== 'base64' && typeStr !== 'blob' && typeStr !== 'resource'
+              ? typeStr === 'imageView' || typeStr === 'image_view' || typeStr === 'input_image' || typeStr === 'output_image'
+                ? 'image'
+                : typeStr === 'input_audio' || typeStr === 'output_audio'
+                  ? 'audio'
+                  : typeStr
+              : 'binary'
+          const label = mime ?? inferMimeFromBase64Prefix(entry) ?? fallbackLabel
+          nextVal = omittedBase64Placeholder(label, entry.length)
+          entryChanged = true
+        }
+      } else if (isImageGen && key === 'result') {
+        if (entry.includes(';base64,')) {
+          const uriRes = replaceLargeDataUris(entry, threshold)
+          nextVal = uriRes.value
+          entryChanged = uriRes.changed
+        } else if (isLargeBase64Payload(entry, threshold)) {
+          const label = mime ?? inferMimeFromBase64Prefix(entry) ?? 'image'
+          nextVal = omittedBase64Placeholder(label, entry.length)
+          entryChanged = true
+        }
+      } else {
+        const strRes = stripStringMedia(entry, threshold, jsonDepth, seen)
+        nextVal = strRes.value
+        entryChanged = strRes.changed
+      }
+    } else if (entry && typeof entry === 'object') {
+      const childRes = walkInlineBase64(entry, threshold, walkDepth + 1, jsonDepth, seen)
+      nextVal = childRes.value
+      entryChanged = childRes.changed
+    }
+
+    if (entryChanged) {
+      if (!out) {
+        out = {}
+        for (let j = 0; j < i; j++) {
+          const prevKey = keys[j]!
+          out[prevKey] = value[prevKey]
+        }
+      }
+      out[key] = nextVal
+    } else if (out) {
+      out[key] = entry
+    }
+  }
+  seen.delete(value)
+  return out ? { value: out, changed: true } : { value, changed: false }
+}
+
+/**
+ * Pure, non-mutating stripper for oversized inline base64 media payloads in
+ * Codex tool/runtime-event structures (objects, arrays, and nested JSON strings
+ * such as `video_view` MCP responses). Returns the original reference unchanged
+ * when nothing exceeds `threshold`, preserving all non-binary metadata fields
+ * and valid JSON structure.
+ */
+export function _stripInlineBase64Media<T>(
+  value: T,
+  threshold: number = CODEX_INLINE_BASE64_STRIP_THRESHOLD,
+): T {
+  const safeThreshold =
+    Number.isFinite(threshold) && threshold >= 0
+      ? Math.floor(threshold)
+      : CODEX_INLINE_BASE64_STRIP_THRESHOLD
+  return walkInlineBase64(value, safeThreshold, 0, 0, new WeakSet()).value as T
+}
+
+/** Full item JSON with oversized inline base64 media stripped so multi-frame
+ * MCP/vision results (e.g. video_view PNG frames) cannot bloat live frames or
+ * Turn Tape while keeping every non-binary metadata field parseable. */
 export function _stringifyItemBounded(item: unknown, _legacyBudget?: number): string {
-  return JSON.stringify(item) ?? 'null'
+  return JSON.stringify(_stripInlineBase64Media(item)) ?? 'null'
 }
 
 /** Issue A v1.0.108 — Anthropic-shape 配额快照(0..100% + ISO8601 reset)。

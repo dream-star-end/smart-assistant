@@ -92,6 +92,12 @@ function routeOwnedSubagentBlock(
   return true;
 }
 
+function validFrameTs(frame: OutboundMessageWire): number | undefined {
+  return typeof frame.ts === "number" && Number.isFinite(frame.ts) && frame.ts > 0
+    ? frame.ts
+    : undefined;
+}
+
 function handleCronTextBlock(
   sess: ChatSession,
   b: RichBlock,
@@ -116,8 +122,10 @@ function handleCronTextBlock(
   ) {
     return;
   }
+  const frameTs = validFrameTs(ctx.frame);
   const extra: Partial<ChatMessage> = {
-    completedAt: Date.now(),
+    ...(frameTs !== undefined ? { ts: frameTs } : {}),
+    completedAt: frameTs ?? Date.now(),
     ...(b.messageId ? { id: b.messageId } : {}),
     ...(ctx.isCronPush ? { cronPush: true, cronLabel: ctx.frame.cronJob?.label } : {}),
   };
@@ -153,6 +161,7 @@ function handleTextBlock(
     ) {
       return;
     }
+    const frameTs = validFrameTs(ctx.frame);
     sess._streamingAssistant = findOrCreateStreamingRow(
       sess.messages,
       "assistant",
@@ -160,6 +169,7 @@ function handleTextBlock(
       (idOverride) => {
         const extra: Partial<ChatMessage> = {};
         Object.assign(extra, idOverride);
+        if (frameTs !== undefined) extra.ts = frameTs;
         if (ctx.frameTurnOwnerId) extra._turnOwnerId = ctx.frameTurnOwnerId;
         return addMessage(sess, "assistant", "", extra);
       },
@@ -220,6 +230,7 @@ function handleThinkingBlock(
     ) {
       return;
     }
+    const frameTs = validFrameTs(ctx.frame);
     sess._streamingThinking = findOrCreateStreamingRow(
       sess.messages,
       "thinking",
@@ -227,6 +238,7 @@ function handleThinkingBlock(
       (idOverride) =>
         addMessage(sess, "thinking", "", {
           ...idOverride,
+          ...(frameTs !== undefined ? { ts: frameTs } : {}),
           ...(ctx.frameTurnOwnerId ? { _turnOwnerId: ctx.frameTurnOwnerId } : {}),
         }),
     );

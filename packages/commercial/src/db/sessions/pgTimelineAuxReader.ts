@@ -608,6 +608,9 @@ function buildTapeFallbackBaseMessage(
     ...(typeof head?.errorCode === "string" ? { _errorCode: head.errorCode } : {}),
     ...(reason === "records_unpublished" ? { _recordsPending: true } : {}),
     ...(head?.partial === true ? { _visibleHeadPartial: true } : {}),
+    ...(typeof head?.finalSegmentText === "string" && head.finalSegmentText.length > 0
+      ? { _visibleHeadFinalSegmentText: head.finalSegmentText }
+      : {}),
   };
 }
 

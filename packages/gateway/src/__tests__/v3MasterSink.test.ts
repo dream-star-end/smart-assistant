@@ -341,6 +341,45 @@ describe("attemptSend — multipart upload", () => {
     assert.deepEqual(decoded.payload.agentGroups, payload.agentGroups);
   });
 
+  test("multi-segment assistantSegments populates settlement.finalSegmentText from last non-empty segment", () => {
+    const payload: V3MasterSinkPayload = {
+      ...PAYLOAD,
+      text: "第一段分析\n\n最终结论正文",
+      assistantSegments: [
+        { index: 0, text: "第一段分析", ts: 1000 },
+        { index: 1, text: "最终结论正文", ts: 2000 },
+        { index: 2, text: "   \n  ", ts: 3000 },
+      ],
+      createdAt: 1_783_944_100_000,
+    };
+    const tape = buildLosslessTurnTapeRequests(payload);
+    assert.equal(tape.visible.settlement.text, "第一段分析\n\n最终结论正文");
+    assert.equal(tape.visible.settlement.finalSegmentText, "最终结论正文");
+    assert.equal(tape.finalize.settlement?.finalSegmentText, "最终结论正文");
+
+    // Payload without assistantSegments omits finalSegmentText for backward compatibility.
+    const noSegTape = buildLosslessTurnTapeRequests({ ...PAYLOAD, createdAt: 1_783_944_100_000 });
+    assert.equal("finalSegmentText" in noSegTape.visible.settlement, false);
+
+    // Oversized escape-heavy text + finalSegmentText stays below master's 272 KiB wire cap.
+    const hugeLine = 'line "quoted"\n'.repeat(15_000);
+    const hugeTape = buildLosslessTurnTapeRequests({
+      ...PAYLOAD,
+      text: hugeLine + hugeLine,
+      assistantSegments: [
+        { index: 0, text: hugeLine, ts: 1000 },
+        { index: 1, text: hugeLine, ts: 2000 },
+      ],
+      createdAt: 1_783_944_100_000,
+    });
+    assert.ok(Buffer.byteLength(JSON.stringify(hugeTape.visible), "utf8") <= 256 * 1024);
+    assert.ok(Buffer.byteLength(JSON.stringify(hugeTape.finalize), "utf8") <= 256 * 1024);
+    assert.ok(
+      typeof hugeTape.visible.settlement.finalSegmentText === "string"
+        && hugeTape.visible.settlement.finalSegmentText.length > 0,
+    );
+  });
+
   test("late agent-group continuation defers visible until after parts+finalize", async () => {
     const late: V3MasterSinkPayload = {
       sessionId: "sess12345",

@@ -160,6 +160,17 @@ const shellToggleClass =
 
 export { sumAssistantCostCredits };
 
+/** Phase-A fallback is still waiting for exact tape records to materialize, so
+ *  local process steps may be incomplete and must not be reported as final totals. */
+export function hasPendingTurnRecords(following: readonly ChatMessage[] | undefined): boolean {
+  if (!following || following.length === 0) return false;
+  return following.some(
+    (message) =>
+      message.role === "assistant" &&
+      (message._recordsPending === true || message._displayDegradeReason === "records_unpublished"),
+  );
+}
+
 /** Live header reads the settled total. After refresh, the answer label wins
  * over a copy sitting inside the section, so the same figure is not added twice. */
 export function processRoundCredits(input: {
@@ -381,9 +392,12 @@ export function ProcessDisclosure<T>({
   const title = active ? "处理过程" : "工作过程";
   const tookMs = turnEndedAt !== null && turnStartedAt !== null ? turnEndedAt - turnStartedAt : -1;
   const meta = active ? elapsed : tookMs > 0 && tookMs <= 24 * 3600_000 ? formatElapsed(tookMs) : "";
-  const receipt = !active && outcome === "done" ? assistantReceiptLabel(messages) : null;
-  const said = active || receipt ? "" : workSummary(messages);
-  const summary = receipt ?? (said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label);
+  const recordsPending = !active && hasPendingTurnRecords(bounds?.following);
+  const receipt = !active && outcome === "done" && !recordsPending ? assistantReceiptLabel(messages) : null;
+  const said = active || receipt || recordsPending ? "" : workSummary(messages);
+  const summary = recordsPending
+    ? `${STATUS[outcome].label} · 正在同步完整过程`
+    : (receipt ?? (said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label));
   // 历史轮挂载时不播入场动画,只有进行中新冒出来的步骤才轻轻浮入。
   const lastSection = sections.at(-1);
   const lastItem = lastSection?.items.at(-1);

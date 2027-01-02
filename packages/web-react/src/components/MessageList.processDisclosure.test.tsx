@@ -4717,3 +4717,59 @@ describe("OCV5-1185 P0-4B: TurnAggregate 终态收敛（早段工具后崩溃绝
     expect(screen.getByTestId("process-title")).toHaveTextContent(/没完成/);
   });
 });
+
+describe("Phase-A records_unpublished 同步态轻量提示", () => {
+  test("本轮已结束但仍处于 _recordsPending/records_unpublished 时，摘要显示正在同步完整过程并保留用时与积分，Phase-B 到达后恢复完整步骤统计", () => {
+    const t0 = 1_700_000_000_000;
+    const baseMessages = [
+      row("u-phase-a", "user", "帮我排查线上慢查询", { status: "replied", ts: t0 }),
+      row("bash-partial", "tool", "终端", {
+        _clientMessageId: "u-phase-a",
+        toolName: "Bash",
+        inputJson: { command: "echo partial" },
+        _completed: true,
+        output: "ok",
+        ts: t0 + 10_000,
+      }),
+    ];
+    const phaseAAnswer = row("srv-t20-s3", "assistant", "最终结论：已修复。", {
+      _clientMessageId: "u-phase-a",
+      _source: "server",
+      _displayDegraded: true,
+      _displayDegradeReason: "records_unpublished",
+      _recordsPending: true,
+      ts: t0 + 125_000,
+      usage: { costCredits: "492" },
+    });
+
+    const view = renderList([...baseMessages, phaseAAnswer]);
+    expect(screen.getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
+    expect(screen.getByTestId("process-meta")).toHaveTextContent("已工作 2 分 05 秒");
+    expect(screen.getByTestId("process-title")).toHaveTextContent("完成 · 正在同步完整过程");
+    expect(screen.getByTestId("process-title")).not.toHaveTextContent("运行了 1 条命令");
+    expect(screen.getByTestId("process-round-credits")).toHaveTextContent("本轮 492 积分");
+    expect(screen.getByText("最终结论：已修复。")).toBeInTheDocument();
+
+    // Phase-B 精确记录到达后（无 _recordsPending / records_unpublished），恢复完整步骤统计
+    const phaseBAnswer = row("srv-t20-s3", "assistant", "最终结论：已修复。", {
+      _clientMessageId: "u-phase-a",
+      _source: "server",
+      _timelineRecord: true,
+      ts: t0 + 125_000,
+      usage: { costCredits: "492" },
+    });
+    view.rerender(
+      <MessageList
+        processDisclosure
+        messages={[...baseMessages, phaseBAnswer]}
+        sending={false}
+        sessionId="session-a"
+        cb={{}}
+        onRespondPermission={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("process-title")).toHaveTextContent("完成 · 运行了 1 条命令");
+    expect(screen.getByTestId("process-title")).not.toHaveTextContent("正在同步完整过程");
+    expect(screen.getByTestId("process-round-credits")).toHaveTextContent("本轮 492 积分");
+  });
+});

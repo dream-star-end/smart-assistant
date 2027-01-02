@@ -508,7 +508,7 @@ export function isLiveProcessPendingExactTape(
     }
   }
   const owner = turnOwnerId(message);
-  if (message.role === "tool" && toolRowHasResult(message)) {
+  if (message.role === "tool") {
     const liveId = toolIdentity(message);
     const exactSameTool = liveId
       ? authorityRows.some((row) =>
@@ -518,7 +518,11 @@ export function isLiveProcessPendingExactTape(
           (typeof owner !== "string" || turnOwnerId(row) === owner),
         )
       : false;
-    if (!exactSameTool) {
+    // Once this exact tool identity has a non-deferred displayable tape row,
+    // supersede the live copy immediately even if a sibling tool in the same
+    // turn is still `_payloadDeferred: true`.
+    if (exactSameTool) return false;
+    if (toolRowHasResult(message)) {
       if (typeof owner === "string") {
         if (unpublishedOwners.has(owner)) return true;
         if (hasUnownedUnpublishedAssistant && !exactProcessOwners.has(owner)) return true;
@@ -601,25 +605,133 @@ function readableLocalAssistantSegmentText(localMsg: ChatMessage): string | unde
   return undefined;
 }
 
+function normalizeFallbackCoverageText(text: string): string {
+  return text.replace(/\s+/g, "");
+}
+
+function trimDisplayedPrefixSeparator(remainder: string): string {
+  const withoutLeadingBlankLines = remainder.replace(/^(?:[ \t]*\r?\n)+/, "");
+  return withoutLeadingBlankLines.length < remainder.length
+    ? withoutLeadingBlankLines
+    : remainder.trimStart();
+}
+
+/** Whether the owner's local live assistant fragments already cover the
+ *  Phase-A fallback blob (so hiding the blob cannot lose an unseen final
+ *  segment). Whitespace differences between segment joins are ignored. */
+function isFallbackCoveredByLiveAssistants(
+  rawServerText: string,
+  finalSegmentText: string | undefined,
+  liveFragments: readonly ChatMessage[],
+): boolean {
+  const normServer = normalizeFallbackCoverageText(rawServerText);
+  if (normServer.length === 0) return true;
+  const normLiveParts = liveFragments
+    .map((fragment) => normalizeFallbackCoverageText(fragment.text ?? ""))
+    .filter((part) => part.length > 0);
+  if (normLiveParts.length === 0) return false;
+  const normLiveJoined = normLiveParts.join("");
+  if (normLiveJoined.includes(normServer)) return true;
+  const hasUnseenSuffix =
+    normServer.startsWith(normLiveJoined) && normServer.length > normLiveJoined.length;
+  const normFinalSeg =
+    typeof finalSegmentText === "string" ? normalizeFallbackCoverageText(finalSegmentText) : "";
+  if (normFinalSeg.length > 0) {
+    return normLiveJoined.endsWith(normFinalSeg) && !hasUnseenSuffix;
+  }
+  return normServer.endsWith(normLiveJoined) && !hasUnseenSuffix;
+}
+
+/** Safely strip the prefix already rendered by local live assistant fragments
+ *  so an old server (without `_visibleHeadFinalSegmentText`) only renders the
+ *  unseen tail on the Phase-A fallback row. */
+function stripDisplayedLivePrefix(
+  rawServerText: string,
+  liveFragments: readonly ChatMessage[],
+  target: ChatMessage,
+): string | undefined {
+  let pos = 0;
+  let matchedAny = false;
+  let matchedAll = true;
+  for (const fragment of liveFragments) {
+    const fragText = typeof fragment.text === "string" ? fragment.text : "";
+    let fragPos = 0;
+    while (fragPos < fragText.length) {
+      while (fragPos < fragText.length && /\s/.test(fragText[fragPos]!)) fragPos += 1;
+      if (fragPos >= fragText.length) break;
+      while (pos < rawServerText.length && /\s/.test(rawServerText[pos]!)) pos += 1;
+      if (pos >= rawServerText.length || rawServerText[pos] !== fragText[fragPos]) {
+        matchedAll = false;
+        break;
+      }
+      matchedAny = true;
+      pos += 1;
+      fragPos += 1;
+    }
+    if (!matchedAll) break;
+  }
+  if (matchedAll && matchedAny) {
+    const tail = trimDisplayedPrefixSeparator(rawServerText.slice(pos));
+    if (tail.trim().length > 0) return tail;
+  }
+  const targetTrimmed = (target.text ?? "").trim();
+  if (targetTrimmed.length >= 4) {
+    const idx = rawServerText.indexOf(targetTrimmed);
+    if (idx >= 0) {
+      const tail = trimDisplayedPrefixSeparator(rawServerText.slice(idx + targetTrimmed.length));
+      if (tail.trim().length > 0) return tail;
+    }
+  }
+  return undefined;
+}
+
+function resolveVisibleUnpublishedFallbackText(
+  rawServerText: string,
+  row: ChatMessage,
+  liveFragments: readonly ChatMessage[],
+  target: ChatMessage,
+): string {
+  const finalSeg =
+    typeof row._visibleHeadFinalSegmentText === "string" ? row._visibleHeadFinalSegmentText : "";
+  if (
+    finalSeg.trim().length > 0 &&
+    normalizeFallbackCoverageText(finalSeg) !== normalizeFallbackCoverageText(target.text ?? "")
+  ) {
+    return finalSeg;
+  }
+  return stripDisplayedLivePrefix(rawServerText, liveFragments, target) ?? rawServerText;
+}
+
 /** Phase-A unpublished fallback is one concatenated visible_head blob. Keep it
  *  visible when there are no live assistant fragments (reload / other device).
- *  When interleaved live text is still pending exact tape, hide the blob so it
- *  cannot pile up at the end of the turn, but keep the unpublished row in the
- *  transcript so owner-reset pending-exact still sees Phase-A authority.
- *  Fold usage onto the last live fragment so MetaRow/cost survive the window.
- *  INC-20260831-TURNEND-ORDER-COLLAPSE */
+ *  When interleaved live text is still pending exact tape:
+ *   - if the fallback shares its id with a local final segment, keep that
+ *     segment text visible (`_unpublishedFallbackLiveText`, INC-20260903);
+ *   - if local live fragments already cover the fallback text, hide the blob so
+ *     it cannot pile up at the end of the turn and fold usage onto the last
+ *     live fragment (INC-20260831);
+ *   - if the server fallback contains unseen tail text (local missed the final
+ *     segment after reconnect/truncation), keep the fallback visible (preferring
+ *     `_visibleHeadFinalSegmentText`, then stripped unseen suffix, then full
+ *     text) and keep `usage` on the fallback row instead of folding it onto an
+ *     incomplete earlier fragment. */
 export function omitUnpublishedFallbackWhenLiveAssistantsExist(
   rows: ChatMessage[],
 ): ChatMessage[] {
-  const lastLiveByOwner = new Map<string, ChatMessage>();
-  let lastUnownedLive: ChatMessage | undefined;
+  const liveByOwner = new Map<string, ChatMessage[]>();
+  const unownedLive: ChatMessage[] = [];
   for (const row of rows) {
     if (!isLiveAssistantFragment(row)) continue;
     const owner = turnOwnerId(row);
-    if (typeof owner === "string") lastLiveByOwner.set(owner, row);
-    else lastUnownedLive = row;
+    if (typeof owner === "string") {
+      const list = liveByOwner.get(owner);
+      if (list) list.push(row);
+      else liveByOwner.set(owner, [row]);
+    } else {
+      unownedLive.push(row);
+    }
   }
-  if (lastLiveByOwner.size === 0 && !lastUnownedLive) return rows;
+  if (liveByOwner.size === 0 && unownedLive.length === 0) return rows;
 
   const replace = new Map<ChatMessage, ChatMessage>();
   for (const row of rows) {
@@ -627,8 +739,9 @@ export function omitUnpublishedFallbackWhenLiveAssistantsExist(
       continue;
     }
     const owner = turnOwnerId(row);
-    const target = typeof owner === "string" ? lastLiveByOwner.get(owner) : lastUnownedLive;
-    if (!target) continue;
+    const liveFragments = typeof owner === "string" ? liveByOwner.get(owner) : unownedLive;
+    const target = liveFragments && liveFragments.length > 0 ? liveFragments[liveFragments.length - 1] : undefined;
+    if (!target || !liveFragments) continue;
     // INC-20260903-TURNEND-LAST-SEGMENT-FLASH: this fallback replaced (by id)
     // the live row of the final segment. The earlier fragments stay live rows;
     // this slot must keep showing the final segment text, not go blank.
@@ -639,13 +752,41 @@ export function omitUnpublishedFallbackWhenLiveAssistantsExist(
       }
       continue;
     }
-    replace.set(row, {
-      ...row,
-      text: "",
-      _hideUnpublishedFallback: true,
-    });
-    if (!target.usage && row.usage && !replace.has(target)) {
-      replace.set(target, { ...target, usage: row.usage });
+    const rawServerText =
+      typeof row._unpublishedFallbackServerText === "string"
+        ? row._unpublishedFallbackServerText
+        : (typeof row.text === "string" ? row.text : "");
+    if (isFallbackCoveredByLiveAssistants(rawServerText, row._visibleHeadFinalSegmentText, liveFragments)) {
+      if (row.text !== "" || row._hideUnpublishedFallback !== true) {
+        replace.set(row, {
+          ...row,
+          text: "",
+          _hideUnpublishedFallback: true,
+        });
+      }
+      if (!target.usage && row.usage && !replace.has(target)) {
+        replace.set(target, { ...target, usage: row.usage });
+      }
+      continue;
+    }
+    const displayText = resolveVisibleUnpublishedFallbackText(
+      rawServerText,
+      row,
+      liveFragments,
+      target,
+    );
+    const nextServerText = rawServerText.length > 0 ? rawServerText : undefined;
+    if (
+      row.text !== displayText ||
+      row._hideUnpublishedFallback !== false ||
+      row._unpublishedFallbackServerText !== nextServerText
+    ) {
+      replace.set(row, {
+        ...row,
+        text: displayText,
+        _hideUnpublishedFallback: false,
+        ...(nextServerText !== undefined ? { _unpublishedFallbackServerText: nextServerText } : {}),
+      });
     }
   }
   if (replace.size === 0) return rows;
