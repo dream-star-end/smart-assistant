@@ -436,8 +436,8 @@ export function parseFlowSubmission(raw: unknown): FlowSubmission {
   if (kind === 'video') {
     if (model === 'veo-lite') {
       durationSec = d.duration_sec ?? 6
-      if (durationSec < 4 || durationSec > 8) {
-        throw new FlowError(400, 'FLOW_INVALID_REQUEST', 'veo-lite duration_sec must be 4..8')
+      if (![4, 6, 8].includes(durationSec)) {
+        throw new FlowError(400, 'FLOW_INVALID_REQUEST', 'veo-lite duration_sec must be 4, 6 or 8')
       }
     } else {
       durationSec = d.duration_sec ?? 5

@@ -61,6 +61,29 @@ class Health(unittest.TestCase):
         self.assertNotIn(key, json.dumps(report))
         self.assertNotIn('private', json.dumps(report))
 
+    def test_unconfirmed_reasons_keep_legacy_and_keyed_counts_bounded(self):
+        def records(i, reason, timed_out=0):
+            prefix = f'pool_op_v1 op_key={"a"*32} attempt_key={i:032x} profile=root-ts action='
+            return [prefix + 'submit elapsed_ms=0',
+                    prefix + 'exit elapsed_ms=8 outcome=unknown stage=run '
+                    f'reason={reason} rc=- timed_out={timed_out}']
+
+        rows = records(1, 'unavailable') + records(2, 'ingress_unavailable')
+        rows += records(3, 'transport', 1) + records(4, 'timeout', 1)
+        for i, reason in enumerate(('eof', 'disconnected', 'ssh_signal', 'ssh_nonzero',
+                                    'invalid_reply', 'transport', 'private'), 5):
+            rows += records(i, reason)
+        report = stats(*rows, rows[1], records(12, 'timeout', 1)[1], FAIL, GUEST + '75')
+        self.assertEqual(report['unconfirmed_by_reason'], dict(
+            ingress_unavailable=2, timeout=2, disconnected=1, eof=1, ssh_nonzero=1,
+            ssh_signal=1, invalid_reply=1, transport=1, other=1))
+        self.assertEqual(report['attempts']['unconfirmed_run'], 11)
+        self.assertEqual(report['attempts']['timed_out'], 2)
+        self.assertEqual(report['attempts']['duplicates'], 1)
+        self.assertEqual(report['attempts']['terminal_only'], 1)
+        self.assertEqual(report['decisions'], 2)
+        self.assertNotIn('private', json.dumps(report))
+
     def test_queue_records_are_not_dispatches_or_recovery(self):
         wait = 'pool_wait_v1 profile=client-core pressure=1 wait_ms=5024 acquired=1'
         report = stats(FAIL, wait, BUSY.replace('reason=busy', 'reason=queue_timeout'),

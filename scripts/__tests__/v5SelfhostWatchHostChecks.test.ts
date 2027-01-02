@@ -72,6 +72,7 @@ function backupStatus(lastOkAt: string | null) {
     path.join(dir, 'pg-backup-status.json'),
     JSON.stringify({
       schemaVersion: 1,
+      coreOffsite: { result: 'ok', at: iso(NOW), lastOkAt: iso(NOW) },
       core: lastOkAt ? { result: 'ok', lastOkAt } : { result: 'dump_failed' },
     }),
   )

@@ -1088,7 +1088,7 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   const regressions = [
     ["1/3", "v5LeaseFailureScoping"], ["1/3", "checkArchitecture"],
     ["2/3", "v5LeasePrPreregister"],
-    ["3/3", "check-monotonic-baselines"], ["3/3", "check-incremental-hygiene"],
+    ["3/3", "v5WorktreeGc"], ["3/3", "check-monotonic-baselines"], ["3/3", "check-incremental-hygiene"],
   ].map(([part, name]) => [part, `scripts/__tests__/${name}.test.ts`]);
   const restored = [
     [a, "biomeChangedGate check-cross-family-audit check-feature-flags-ttl kernelReleaseClosure protocolBrowserEntry codexHttpTimingExport containerArchiveDrill incidentLineage deployV5PhaseStateMachine"],

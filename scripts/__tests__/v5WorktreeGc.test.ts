@@ -26,16 +26,20 @@ const NOW = 1_800_000_000
 const OLD_EPOCH = NOW - 25 * 86400
 const RECENT_EPOCH = NOW - 3 * 86400
 
+// Never inherit a caller's Git directory, index, credentials or live GC overrides.
+const sandboxEnv = {
+  PATH: process.env.PATH,
+  TMPDIR: tmpdir(),
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  OC_GC_DISABLE_GH: '1',
+}
+
 function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}) {
   const r = spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
-      ...env,
-    },
+    env: { ...sandboxEnv, ...env },
   })
   assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`)
   return r.stdout.trim()
@@ -46,7 +50,9 @@ function runGc(args: string[], env: NodeJS.ProcessEnv = {}) {
     cwd: root,
     encoding: 'utf8',
     env: {
-      ...process.env,
+      ...sandboxEnv,
+      // Repeated dry-runs must not refresh the backdated index mtime via git status.
+      GIT_OPTIONAL_LOCKS: '0',
       OC_V5_GC_NOW_EPOCH: String(NOW),
       ...env,
     },
@@ -380,7 +386,7 @@ test('--gc-stale defaults to dry-run, enforces every safety guard, and --apply d
 
 test('gc-merged-worktrees.sh defaults --target-branch to origin/feat/v5-aurora-rewrite with feat/v5-aurora-rewrite fallback', () => {
   const gcMergedScript = path.join(root, 'scripts/gc-merged-worktrees.sh')
-  const helpRes = spawnSync('bash', [gcMergedScript, '--help'], { cwd: root, encoding: 'utf8' })
+  const helpRes = spawnSync('bash', [gcMergedScript, '--help'], { cwd: root, encoding: 'utf8', env: sandboxEnv })
   assert.equal(helpRes.status, 0, helpRes.stderr)
   assert.match(helpRes.stdout, /origin\/feat\/v5-aurora-rewrite, fallback feat\/v5-aurora-rewrite/)
 
@@ -409,7 +415,7 @@ test('gc-merged-worktrees.sh defaults --target-branch to origin/feat/v5-aurora-r
     const dryRemote = spawnSync(
       'bash',
       [gcMergedScript, '--dry-run', '--repo', sb.mainRepo, '--min-age-hours', '24'],
-      { cwd: root, encoding: 'utf8' },
+      { cwd: root, encoding: 'utf8', env: sandboxEnv },
     )
     assert.equal(dryRemote.status, 0, dryRemote.stderr)
     assert.match(dryRemote.stdout, /target=origin\/feat\/v5-aurora-rewrite/)
@@ -423,7 +429,7 @@ test('gc-merged-worktrees.sh defaults --target-branch to origin/feat/v5-aurora-r
     const dryLocal = spawnSync(
       'bash',
       [gcMergedScript, '--dry-run', '--repo', sb.mainRepo, '--min-age-hours', '24'],
-      { cwd: root, encoding: 'utf8' },
+      { cwd: root, encoding: 'utf8', env: sandboxEnv },
     )
     assert.equal(dryLocal.status, 0, dryLocal.stderr)
     assert.match(dryLocal.stdout, /target=feat\/v5-aurora-rewrite/)
@@ -570,7 +576,7 @@ test('gc-merged-worktrees.sh reclaims squash-merged ocv5-*/wt-* worktrees with g
       {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, OC_GC_MERGED_OIDS_FILE: mergedOidsFile },
+        env: { ...sandboxEnv, OC_GC_MERGED_OIDS_FILE: mergedOidsFile },
       },
     )
     assert.equal(applyRes.status, 0, `${applyRes.stdout}\n${applyRes.stderr}`)
@@ -677,7 +683,7 @@ test('gc-merged-worktrees.sh ignores regular .egress-hash/.remote-relay-hash sta
     const lowDiskRes = spawnSync('bash', [gcMergedScript, '--dry-run', '--repo', sb.mainRepo], {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, OC_GC_ROOT_DISK_USE_PCT: '70', OC_GC_DISABLE_GH: '1' },
+      env: { ...sandboxEnv, OC_GC_ROOT_DISK_USE_PCT: '70' },
     })
     assert.equal(lowDiskRes.status, 0, `${lowDiskRes.stdout}\n${lowDiskRes.stderr}`)
     assert.match(lowDiskRes.stdout, /minAgeHours=24 rootDiskPct=70/)
@@ -691,7 +697,7 @@ test('gc-merged-worktrees.sh ignores regular .egress-hash/.remote-relay-hash sta
       {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, OC_GC_ROOT_DISK_USE_PCT: '93', OC_GC_DISABLE_GH: '1' },
+        env: { ...sandboxEnv, OC_GC_ROOT_DISK_USE_PCT: '93' },
       },
     )
     assert.equal(explicitOverrideRes.status, 0, explicitOverrideRes.stderr)
@@ -702,7 +708,7 @@ test('gc-merged-worktrees.sh ignores regular .egress-hash/.remote-relay-hash sta
     const highDiskApply = spawnSync('bash', [gcMergedScript, '--apply', '--repo', sb.mainRepo], {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, OC_GC_ROOT_DISK_USE_PCT: '85', OC_GC_DISABLE_GH: '1' },
+      env: { ...sandboxEnv, OC_GC_ROOT_DISK_USE_PCT: '85' },
     })
     assert.equal(highDiskApply.status, 0, `${highDiskApply.stdout}\n${highDiskApply.stderr}`)
     assert.match(highDiskApply.stdout, /minAgeHours=6 rootDiskPct=85/)
@@ -731,7 +737,7 @@ test('merged GC uses HEAD events, protects ignored data, open files, inbound lin
     const r = spawnSync('bash', [gc, '--repo', sb.mainRepo, '--min-age-hours', '6', ...args], {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, OC_GC_DISABLE_GH: '1' },
+      env: sandboxEnv,
     })
     assert.equal(r.status, 0, r.stderr + r.stdout)
     return r.stdout
@@ -786,6 +792,6 @@ test('merged GC uses HEAD events, protects ignored data, open files, inbound lin
 
 test('personal disk pressure, ticket, process, cache and release guards', () => {
   const tests = path.join(root, 'scripts/__tests__/test_merged_worktree_gc.py')
-  const res = spawnSync('python3', ['-IB', tests], { encoding: 'utf8', cwd: root })
+  const res = spawnSync('python3', ['-IB', tests], { encoding: 'utf8', cwd: root, env: sandboxEnv })
   assert.equal(res.status, 0, res.stderr + res.stdout)
 })

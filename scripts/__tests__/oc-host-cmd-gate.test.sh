@@ -2360,6 +2360,66 @@ assert_contains "14g: chained command invokes pool typecheck" \
 assert_eq "14g: chained command does not rerun typecheck locally" "" "$(cat "$LOCAL_LOG_14")"
 assert_contains "14g: chained command runs tail segment" "extra-chain" "$out14_chain"
 
+# 14h. One reason on the original queue record, not a second attempt.
+check_skip_14() {
+  local expected="$1" cmd="$2"
+  shift 2
+  : > "$POOL_LOG_14"; : > "$T14/journal"; : > "$LOCAL_LOG_14"
+  run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "$cmd" "$@" >/dev/null
+  if awk -v reason="$expected" '
+    # The host wrapper also calls our logger, under its own unkeyed tag.
+    $2 != "oc-host-cmd-gate" { next }
+    { for (i=1;i<=NF;i++) { split($i,k,"="); f[k[1]]=k[2] }
+      if (f["action"]=="submit") { key=f["op_key"]; submits++ }
+      if (length(key)!=32 || key !~ /^[0-9a-f]+$/ || key!=f["op_key"]) bad=1
+      if ("pool_skip_reason" in f) {
+        if (f["action"]!="queue" || f["pool_skip_reason"]!=reason) bad=1
+        skips++
+      }
+      if (f["action"]=="pool_attempt" || f["action"]=="pool_send") bad=1
+      if (f["action"]=="start") starts++
+      if (f["terminal"]=="1") exits++
+      delete f }
+    END { exit (bad || submits!=1 || skips!=1 || starts!=1 || exits!=1) }
+  ' "$T14/journal" && [[ ! -s "$POOL_LOG_14" ]] &&
+    ! grep -Fq -e "$T14" -e private_arg_14 "$T14/journal"; then
+    pass "14h: keyed, redacted local skip $expected"
+  else
+    fail "14h: keyed, redacted local skip $expected"
+  fi
+}
+check_skip_14 not_heavy 'OC_HOST_CLASS=medium true'
+check_skip_14 disabled "cd $WT14 && npm run typecheck" OC_HOST_POOL_PRE_OFFLOAD=0
+check_skip_14 disabled "cd $WT14 && npm run typecheck" OC_V5_WORKTREE_AUTO_POOL=0
+check_skip_14 detached "cd $WT14 && npm run typecheck" OC_HOST_DETACH=1
+check_skip_14 missing_socket "cd $WT14 && npm run typecheck" OC_HOST_POOL_SOCK="$T14/absent"
+check_skip_14 untrusted_worktree "cd $WT14_LINK && npm run typecheck"
+check_skip_14 not_offloadable_cmd "cd $WT14 && npx tsc -b packages/private_arg_14"
+check_skip_14 not_offloadable_cmd "$(make_host_wrapper_cmd "set -e; cd $WT14 && npm run typecheck")"
+touch "$WT14/packages/web-react/tsconfig.tsbuildinfo"
+check_skip_14 warm "cd $WT14 && npm run typecheck --workspace packages/web-react"
+rm "$WT14/packages/web-react/tsconfig.tsbuildinfo"
+mv "$WT14/scripts/lib/v5_pool_broker.py" "$T14/adapter"
+check_skip_14 missing_adapter "cd $WT14 && npm run typecheck"
+assert_contains "14h: missing adapter keeps local replay guard" "REENTRY_GUARD:1" "$(cat "$LOCAL_LOG_14")"
+mv "$T14/adapter" "$WT14/scripts/lib/v5_pool_broker.py"
+
+: > "$T14/journal"
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" \
+  "OC_HOST_CLASS=heavy SSH_ORIGINAL_COMMAND='echo private_arg_14' $T14/gate" >/dev/null
+parent14=$(sed -n 's/^.*action=submit .*op_key=\([a-f0-9]\{32\}\) .*/\1/p' "$T14/journal")
+assert_eq "14h: one parent op key" 32 "${#parent14}"
+assert_eq "14h: nested bypass bound to parent, no second submit" 1 \
+  "$(grep -c "pool_skip_reason=reentry .*op_key=$parent14 " "$T14/journal" || :)"
+assert_not_contains "14h: no nested argument logged" private_arg_14 "$(cat "$T14/journal")"
+: > "$T14/journal"
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" true OC_HOST_GATE_ACTIVE=1 \
+  OC_HOST_GATE_PARENT_OP_KEY="private_arg_14 action=submit"
+assert_eq "14h: no invalid parent echo or synthetic submit" "" "$(cat "$T14/journal")"
+: > "$T14/journal"
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd $WT14 && npm run typecheck" >/dev/null
+assert_not_contains "14h: pool hit has no skip reason" pool_skip_reason "$(cat "$T14/journal")"
+
 : > "$POOL_LOG_14"
 cls14="$(env -u OC_HOST_CLASS -u OC_HOST_GATE_ACTIVE \
   OC_HOST_POOL_SOCK="$SOCK_14" \

@@ -541,6 +541,9 @@ class GuardTest(unittest.TestCase):
         bare = host_ws / '.git-bare' / 'smart-assistant.git'
         bare.parent.mkdir(parents=True)
         run_git(self.root, 'clone', '-q', '--bare', str(origin), str(bare))
+        # Bare repos default core.logAllRefUpdates=false; Git 2.56+ skips logs/HEAD
+        # for detached worktrees of a bare repo unless reflogs are explicitly enabled.
+        run_git(bare, 'config', 'core.logAllRefUpdates', 'always')
 
         # Advance origin & canon with a new commit so bare's refs intentionally lag behind canon!
         (canon / 'CHANGELOG.md').write_text('v2\n')

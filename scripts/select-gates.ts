@@ -322,6 +322,7 @@ export const GATE_RULES: GateRule[] = [
       f.startsWith("scripts/harness-gate/") ||
       f.startsWith("scripts/arch-measure/") ||
       f.startsWith("scripts/fixtures/g8-replay/") ||
+      f === "scripts/gc-merged-worktrees.sh" ||
       f === "scripts/check-biome-changed.sh" ||
       f === "scripts/check-cross-family-audit.ts" ||
       f === "scripts/check-vlm-aesthetic-judge.ts" ||

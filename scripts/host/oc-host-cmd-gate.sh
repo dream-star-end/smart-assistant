@@ -59,30 +59,6 @@ EOF
   esac
 fi
 
-# ─── Re-entrancy guard (prevent deadlock on nested invocations) ───────────────
-if (( _CLI_CLASSIFY_ONLY == 0 )) && [[ "${OC_HOST_GATE_ACTIVE:-0}" == "1" ]]; then
-  _REENTER_CMD="${SSH_ORIGINAL_COMMAND:-}"
-  unset SSH_ORIGINAL_COMMAND
-  if [[ -z "$_REENTER_CMD" ]]; then
-    exec "${SHELL:-/bin/bash}" -l
-  fi
-  exec /bin/bash -c "$_REENTER_CMD"
-fi
-
-# ─── Case A: Interactive shell (no SSH_ORIGINAL_COMMAND) ──────────────────────
-if [[ $_CLI_CLASSIFY_ONLY -eq 0 && -z "${SSH_ORIGINAL_COMMAND:-}" ]]; then
-  unset SSH_ORIGINAL_COMMAND
-  export OC_HOST_GATE_ACTIVE=1
-  exec "${SHELL:-/bin/bash}" -l
-fi
-
-_RAW_CMD="${SSH_ORIGINAL_COMMAND:-}"
-# Clear SSH_ORIGINAL_COMMAND before spawning any child process so nested invocations
-# cannot inherit and replay the outer SSH command (OCV5-971).
-unset SSH_ORIGINAL_COMMAND
-_GATE_PID=$$
-_GATE_PARENT_PID=$PPID
-
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 _OP_KEY=""
 _log_syslog() {
@@ -102,6 +78,35 @@ _log_syslog() {
     logger -t oc-host-cmd-gate -- "$*$correlation reservation_v1=$origin" </dev/null >/dev/null 2>&1 || true
   fi
 }
+
+# ─── Re-entrancy guard (prevent deadlock on nested invocations) ───────────────
+if (( _CLI_CLASSIFY_ONLY == 0 )) && [[ "${OC_HOST_GATE_ACTIVE:-0}" == "1" ]]; then
+  _REENTER_CMD="${SSH_ORIGINAL_COMMAND:-}"
+  unset SSH_ORIGINAL_COMMAND
+  if [[ -z "$_REENTER_CMD" ]]; then
+    exec "${SHELL:-/bin/bash}" -l
+  fi
+  # A nested exec is not another submission. Only link a keyed parent;
+  # never log the nested command or mint a synthetic submit/terminal pair.
+  if [[ "${OC_HOST_GATE_PARENT_OP_KEY:-}" =~ ^[a-f0-9]{32}$ ]]; then
+    _log_syslog "action=pool_skip pool_skip_reason=reentry op_key=$OC_HOST_GATE_PARENT_OP_KEY"
+  fi
+  exec /bin/bash -c "$_REENTER_CMD"
+fi
+
+# ─── Case A: Interactive shell (no SSH_ORIGINAL_COMMAND) ──────────────────────
+if [[ $_CLI_CLASSIFY_ONLY -eq 0 && -z "${SSH_ORIGINAL_COMMAND:-}" ]]; then
+  unset SSH_ORIGINAL_COMMAND
+  export OC_HOST_GATE_ACTIVE=1
+  exec "${SHELL:-/bin/bash}" -l
+fi
+
+_RAW_CMD="${SSH_ORIGINAL_COMMAND:-}"
+# Clear SSH_ORIGINAL_COMMAND before spawning any child process so nested invocations
+# cannot inherit and replay the outer SSH command (OCV5-971).
+unset SSH_ORIGINAL_COMMAND
+_GATE_PID=$$
+_GATE_PARENT_PID=$PPID
 
 _sanitize_label() {
   local s="$1"
@@ -2045,15 +2050,24 @@ _rewrite_pool_command() {
 
 # Before heavy slots or FIFO. Only a confirmed pre-RUN refusal permits replay.
 _try_pre_slot_pool_offload() {
-  [[ "$_POOL" == heavy && "${OC_HOST_POOL_PRE_OFFLOAD:-1}" == "1" &&
-     "$OC_HOST_DETACH" == "0" ]] || return 0
+  # Fixed labels only, consumed once by the existing keyed queue record.
+  # Preserve first-failed-guard order; never reparse or log a path/argument.
+  _pool_skip_reason=not_heavy
+  [[ "$_POOL" == heavy ]] || return 0
+  _pool_skip_reason=disabled
+  [[ "${OC_HOST_POOL_PRE_OFFLOAD:-1}" == "1" ]] || return 0
+  _pool_skip_reason=detached
+  [[ "$OC_HOST_DETACH" == "0" ]] || return 0
+  _pool_skip_reason=not_offloadable_cmd
   (( !_IO_INVENTORY && !_MULTI_B64_SMUGGLE )) || return 0
   if [[ "${OC_V5_WORKTREE_AUTO_POOL:-}" == "0" ||
         "$_INNER_CMD" == *OC_V5_WORKTREE_AUTO_POOL=0* ||
         "$_RAW_CMD" == *OC_V5_WORKTREE_AUTO_POOL=0* ]]; then
+    _pool_skip_reason=disabled
     return 0
   fi
 
+  _pool_skip_reason=missing_socket
   local pool_sock="${OC_HOST_POOL_SOCK:-/run/oc-v5-pool/guest.sock}"
   if [[ "$SLOTS_DIR" != /run/oc-host-cmd/slots && -z "${OC_HOST_POOL_SOCK:-}" ]]; then
     return 0
@@ -2061,9 +2075,11 @@ _try_pre_slot_pool_offload() {
   [[ -S "$pool_sock" ]] || return 0
 
   local direct="^cd ['\"]?(/[A-Za-z0-9_./-]+)['\"]? && ([A-Za-z0-9_./:= -]+)( && (.+))?$"
+  _pool_skip_reason=not_offloadable_cmd
   [[ "$_INNER_CMD" =~ $direct ]] || return 0
   local dir="${BASH_REMATCH[1]}" cmd="${BASH_REMATCH[2]}" tail_cmd="${BASH_REMATCH[4]:-}"
   cmd="${cmd%"${cmd##*[![:space:]]}"}"
+  _pool_skip_reason=untrusted_worktree
   [[ "$dir" != *"/.."* && "$dir" != */./* && "$dir" != *//* && "$dir" != */ ]] || return 0
 
   if [[ -n "${OC_HOST_POOL_WORKTREES_DIR:-}" ]]; then
@@ -2090,6 +2106,7 @@ _try_pre_slot_pool_offload() {
   local web_b_re="^${tsc_bin} (-b|--build) ${web_proj}( --verbose)?$"
   local root_b_re="^${tsc_bin} (-b|--build)( --verbose)?$"
 
+  _pool_skip_reason=warm
   case "$cmd" in
     'npm run typecheck --workspace packages/web-react'|\
     'npm run typecheck --workspace=packages/web-react'|\
@@ -2124,6 +2141,7 @@ _try_pre_slot_pool_offload() {
         _tsc_needs_cold_lock "$dir" || return 0
         profile="root-ts"
       else
+        _pool_skip_reason=not_offloadable_cmd
         return 0
       fi
       ;;
@@ -2134,11 +2152,13 @@ _try_pre_slot_pool_offload() {
   # remote-only client, then guess from rc=75 whether the job ran.
   if [[ ! -f "$adapter" || "$(realpath -e -- "$adapter" 2>/dev/null)" != "$adapter" ]] ||
       ! grep -q '^def gate_precheck(' "$adapter"; then
+    _pool_skip_reason=missing_adapter
     export OC_V5_WORKTREE_AUTO_POOL_ACTIVE=1
     _route=fallback
     _log_syslog "action=pool_offload_fallback reason=no_adapter profile=$profile job_id=$_JOB_ID"
     return 0
   fi
+  _pool_skip_reason=""
   local pool_py="${OC_HOST_POOL_PYTHON:-python3}"
   local rc=0 fd line state=unknown reported=-1 first_start=0
   _phase=pool _route=pool
@@ -2804,7 +2824,7 @@ _dump_active_holders() {
 
 # Emit once even for immediate admission and ordinary slot contention,
 # outside the selector and before (not charged to) the unchanged budget.
-_log_syslog "action=queue class=$_POOL job_id=$_JOB_ID route=$_route"
+_log_syslog "action=queue class=$_POOL job_id=$_JOB_ID route=$_route${_pool_skip_reason:+ pool_skip_reason=$_pool_skip_reason}"
 _start_ms="$(_now_ms)"
 _deadline_ms=$(( _start_ms + WAIT_TIMEOUT_SEC * 1000 ))
 _absolute_ms=$(( _deadline_ms + RELEASE_GRACE_SEC * 1000 ))
@@ -3684,6 +3704,7 @@ fi
 # observes normal umask while slot metadata remains 0700/0600.
 umask "$_ORIG_UMASK"
 export OC_HOST_GATE_ACTIVE=1
+export OC_HOST_GATE_PARENT_OP_KEY="$_OP_KEY"
 
 # Duplicate original SSH stdin onto FD 3 WITHOUT redirecting outer FD 2 (stderr!).
 # (NOTE: `exec 3<&0 2>/dev/null` would permanently redirect the shell's FD 2 to /dev/null!)

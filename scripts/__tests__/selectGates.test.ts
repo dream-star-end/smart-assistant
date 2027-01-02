@@ -490,6 +490,16 @@ describe("check:v5:fast 不得削弱 CI", () => {
     }
   });
 
+  test("merged worktree GC selects ops from each entry, not a similarly named script", () => {
+    for (const file of [
+      "scripts/gc-merged-worktrees.sh",
+      "scripts/lib/merged_worktree_gc.py",
+      "scripts/__tests__/test_merged_worktree_gc.py",
+      "scripts/__tests__/v5WorktreeGc.test.ts",
+    ]) assert.ok(ids([file]).includes("test:v5:ops"), file);
+    assert.ok(!ids(["scripts/gc-merged-worktrees.sh.bak"]).includes("test:v5:ops"));
+  });
+
   test("restored ops suites follow their implementations and fixtures, not entire packages", () => {
     for (const source of [
       "scripts/arch-measure/lib.mjs", "scripts/fixtures/g8-replay/case.json",

@@ -26,6 +26,8 @@ let dir: string
 
 const iso = (epoch: number) => new Date(epoch * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
+const fresh = { result: 'ok', at: iso(NOW), lastOkAt: iso(NOW) }
+
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'ocv5-823-watch-backup-probe-'))
   mkdirSync(path.join(dir, 'run'))
@@ -92,6 +94,7 @@ describe('OCV5-823 watch PG backup health probe', () => {
     writeStatus({
       schemaVersion: 1,
       core: { result: 'ok', lastOkAt: iso(NOW - 3600) },
+      coreOffsite: fresh,
       full: { result: 'unconfigured', at: iso(NOW - 3600) },
     })
     runProbe()
@@ -100,10 +103,11 @@ describe('OCV5-823 watch PG backup health probe', () => {
   })
 
   test('full skipped_over_cap with fresh lastOkAt alerts warning; stale + skipped_over_cap escalates to critical and recovers on ok', () => {
-    // Fresh full lastOkAt (5d ago < 10d cap), but latest attempt skipped_over_cap -> warning
+    // Fresh full lastOkAt (5d ago < 8d cap), but latest attempt skipped_over_cap -> warning
     writeStatus({
       schemaVersion: 1,
       core: { result: 'ok', lastOkAt: iso(NOW - 3600) },
+      coreOffsite: fresh,
       full: {
         result: 'skipped_over_cap',
         at: iso(NOW - 3600),
@@ -120,6 +124,7 @@ describe('OCV5-823 watch PG backup health probe', () => {
     writeStatus({
       schemaVersion: 1,
       core: { result: 'ok', lastOkAt: iso(NOW - 3600) },
+      coreOffsite: fresh,
       full: {
         result: 'skipped_over_cap',
         at: iso(NOW - 3600),
@@ -136,6 +141,7 @@ describe('OCV5-823 watch PG backup health probe', () => {
     writeStatus({
       schemaVersion: 1,
       core: { result: 'ok', lastOkAt: iso(NOW - 1800) },
+      coreOffsite: fresh,
       full: {
         result: 'ok',
         at: iso(NOW + 60),
@@ -153,6 +159,7 @@ describe('OCV5-823 watch PG backup health probe', () => {
     writeStatus({
       schemaVersion: 1,
       core: { result: 'ok', lastOkAt: iso(NOW - 1800) },
+      coreOffsite: fresh,
       full: { result: 'skipped_deploy_busy', at: iso(NOW), lastOkAt: iso(NOW - 7 * 86400) },
     })
     runProbe()
@@ -164,6 +171,7 @@ describe('OCV5-823 watch PG backup health probe', () => {
     writeStatus({
       schemaVersion: 1,
       core: { result: 'ok', lastOkAt: iso(NOW - 1800) },
+      coreOffsite: fresh,
       full: {
         result: 'aborted_over_cap',
         at: iso(NOW - 600),
@@ -174,12 +182,13 @@ describe('OCV5-823 watch PG backup health probe', () => {
     assert.equal(alerts().length, 1)
     assert.match(alerts()[0], /^pg_backup_full_over_cap\|warning\|.*aborted_over_cap/)
 
-    // Reset state and test pure stale full backup (> 10 days default)
+    // Reset state and test pure stale full backup (> 8 days default)
     rmSync(path.join(dir, 'run/watch-host-pg_backup_full'))
     rmSync(path.join(dir, 'alerts'))
     writeStatus({
       schemaVersion: 1,
       core: { result: 'ok', lastOkAt: iso(NOW - 1800) },
+      coreOffsite: fresh,
       full: {
         result: 'ok',
         at: iso(NOW - 12 * 86400),
@@ -191,6 +200,115 @@ describe('OCV5-823 watch PG backup health probe', () => {
     assert.match(alerts()[0], /^pg_backup_full_stale\|warning\|.*12 天前/)
   })
 
+  test('paused uploads: historical ok crosses 36h by one second, deduplicates and recovers', () => {
+    const stamp = iso(NOW - 36 * 3600)
+    writeStatus({ core: fresh, coreOffsite: { result: 'ok', at: stamp, lastOkAt: stamp } })
+    runProbe()
+    assert.deepEqual(alerts(), [])
+    // A stopped timer leaves exactly the same status JSON on disk.
+    runProbe({ WATCH_NOW_OVERRIDE: String(NOW + 1) })
+    runProbe({ WATCH_NOW_OVERRIDE: String(NOW + 60) })
+    assert.equal(alerts().length, 1)
+    assert.match(alerts()[0], /^pg_backup_offsite_stale\|warning\|.*coreOffsite.*超时.*36 小时/)
+    assert.doesNotMatch(alerts()[0], /状态正常/)
+    assert.match(
+      readFileSync(path.join(dir, 'run/watch-host-pg_backup_offsite'), 'utf8'),
+      /^level=stale$/m,
+    )
+
+    writeStatus({ core: fresh, coreOffsite: fresh })
+    runProbe({ WATCH_NOW_OVERRIDE: String(NOW + 61) })
+    runProbe({ WATCH_NOW_OVERRIDE: String(NOW + 62) })
+    assert.equal(alerts().length, 2)
+    assert.match(alerts()[1], /^pg_backup_offsite_recovered\|info\|.*状态正常/)
+    assert.match(readFileSync(path.join(dir, 'run/watch-host-pg_backup_offsite'), 'utf8'), /^level=ok$/m)
+  })
+
+  for (const [reason, coreOffsite, message] of [
+    ['missing tier', undefined, /缺失/],
+    ['missing lastOkAt', { result: 'ok', at: iso(NOW) }, /从未成功/],
+    ['invalid date', { result: 'ok', lastOkAt: 'bad-date' }, /无效/],
+    ['relative date', { result: 'ok', lastOkAt: 'now' }, /无效/],
+    ['future date', { result: 'ok', lastOkAt: iso(NOW + 1) }, /未来/],
+    ['old usage warning', { result: 'ok_usage_warn', lastOkAt: iso(NOW - 37 * 3600) }, /超时/],
+  ] as const) {
+    test(`coreOffsite: ${reason} is not a fresh backup`, () => {
+      writeStatus({ core: fresh, full: fresh, coreOffsite })
+      runProbe()
+      assert.equal(alerts().length, 1)
+      assert.match(alerts()[0], /^pg_backup_offsite_stale\|warning\|.*coreOffsite/)
+      assert.match(alerts()[0], message)
+      assert.doesNotMatch(alerts()[0], /状态正常|R2/)
+    })
+  }
+
+  test('failed upload, stale failure and muted capacity remain distinguishable', () => {
+    const lastOkAt = iso(NOW - 36 * 3600)
+    writeStatus({ core: fresh, coreOffsite: { result: 'failed', lastOkAt } })
+    runProbe()
+    assert.match(alerts()[0], /^pg_backup_offsite_failed\|warning\|.*上传失败/)
+    runProbe({ WATCH_NOW_OVERRIDE: String(NOW + 1) })
+    assert.match(alerts()[1], /^pg_backup_offsite_failed\|warning\|.*上传失败.*超时/)
+    writeStatus({ core: fresh, coreOffsite: { result: 'skipped_over_cap', lastOkAt } })
+    runProbe({ WATCH_PG_BACKUP_ALERT_OVER_CAP: '0', WATCH_NOW_OVERRIDE: String(NOW + 2) })
+    assert.match(alerts()[2], /^pg_backup_offsite_stale\|warning\|.*超时/)
+  })
+
+  test('mismatched success timestamps cannot clear an alert on either remote tier', () => {
+    const mismatched = { ...fresh, at: iso(NOW - 1) }
+    writeStatus({ core: fresh, full: mismatched, coreOffsite: mismatched })
+    runProbe()
+    assert.match(alerts()[0], /^pg_backup_full_failed\|warning\|/)
+    assert.match(alerts()[1], /^pg_backup_offsite_failed\|warning\|/)
+  })
+
+  test('offsite age override is independent of local core', () => {
+    writeStatus({ core: fresh, coreOffsite: { result: 'ok', lastOkAt: iso(NOW - 3601) } })
+    runProbe({ WATCH_PG_OFFSITE_BACKUP_MAX_AGE_SEC: '3600' })
+    assert.match(alerts()[0], /^pg_backup_offsite_stale\|warning\|.*1 小时/)
+  })
+
+  test('stopped weekly timer: prewarn at 7d, not stale at 192h, stale at 192h + 1s, then recover', () => {
+    const stamp = iso(NOW - 7 * 86400)
+    const daily = { result: 'ok', lastOkAt: iso(NOW - 60) }
+    writeStatus({
+      core: daily,
+      coreOffsite: daily,
+      full: { result: 'ok', at: stamp, lastOkAt: stamp },
+    })
+    const tick = (delta: number) =>
+      runProbe({ WATCH_NOW_OVERRIDE: String(NOW + delta), WATCH_NOTIFY_COOLDOWN_SEC: '172800' })
+    tick(-1)
+    assert.deepEqual(alerts(), [])
+    tick(0)
+    assert.match(alerts()[0], /^pg_backup_full_expiring\|warning\|.*即将超时.*192 小时/)
+    tick(86400)
+    assert.equal(alerts().length, 1)
+    tick(86401)
+    assert.match(alerts()[1], /^pg_backup_full_stale\|warning\|.*8 天前.*192 小时/)
+    writeStatus({ core: fresh, coreOffsite: fresh, full: fresh })
+    tick(86402)
+    assert.match(alerts()[2], /^pg_backup_full_recovered\|info\|/)
+  })
+
+  test('full: unconfigured cannot hide an expired previous success', () => {
+    writeStatus({
+      core: fresh,
+      coreOffsite: fresh,
+      full: { result: 'unconfigured', lastOkAt: iso(NOW - 8 * 86400 - 1) },
+    })
+    runProbe()
+    assert.match(alerts()[0], /^pg_backup_full_stale\|warning\|.*unconfigured/)
+  })
+
+  test('full: a previously monitored tier disappearing cannot leave an ok state', () => {
+    writeStatus({ core: fresh, coreOffsite: fresh, full: fresh })
+    runProbe()
+    writeStatus({ core: fresh, coreOffsite: fresh })
+    runProbe()
+    assert.match(alerts()[0], /^pg_backup_full_stale\|warning\|.*缺失/)
+  })
+
   test('coreOffsite skipped_over_cap alerts warning and recovers on ok', () => {
     writeStatus({
       schemaVersion: 1,
@@ -200,6 +318,7 @@ describe('OCV5-823 watch PG backup health probe', () => {
     runProbe()
     let a = alerts()
     assert.equal(a.length, 1, a.join('\n'))
+    assert.doesNotMatch(a[0], /R2/)
     assert.match(a[0], /^pg_backup_offsite_over_cap\|warning\|.*skipped_over_cap/)
 
     writeStatus({
@@ -238,6 +357,7 @@ describe('OCV5-823 watch PG backup health probe', () => {
     writeStatus({
       schemaVersion: 1,
       core: { result: 'ok', lastOkAt: iso(NOW - 1800) },
+      coreOffsite: fresh,
       full: { result: 'skipped_over_cap', lastOkAt: iso(NOW - 15 * 86400) },
     })
     runProbe({ WATCH_PG_BACKUP_ALERT_OVER_CAP: '0', WATCH_NOW_OVERRIDE: String(NOW + 60) })

@@ -1,6 +1,6 @@
 ---
 name: flow-media
-description: 平台 Google Flow 生图、生视频与积分估价，查实际分段费率。 Generate Google Flow images (Nano Banana 3 / Nano Banana Pro / Imagen 4) and videos (Gemini Omni 1.2 Flash 3-15s, Veo 3.1 Lite 4-8s) through the platform `oc-flow` CLI — text-to-image, image editing, text-to-video, first/end-frame image-to-video, and multi-reference video. Use when the user asks for Google Flow, Nano Banana, Omni 1.2 Flash, Veo Lite, first+end-frame video, or controllable-duration Flow clips.
+description: 平台 Google Flow 生图、生视频与积分估价，查实际分段费率。 Generate Google Flow images (Nano Banana 3 / Nano Banana Pro / Imagen 4) and videos (Gemini Omni 1.2 Flash 3-15s, Veo 3.1 Lite 4/6/8s) through the platform `oc-flow` CLI — text-to-image, image editing, text-to-video, first/end-frame image-to-video, and multi-reference video. Use when the user asks for Google Flow, Nano Banana, Omni 1.2 Flash, Veo Lite, first+end-frame video, or controllable-duration Flow clips.
 priority: 5
 tags: [reference-for:media-studio]
 ---
@@ -19,7 +19,7 @@ Always call the platform CLI `oc-flow`. Container identity, credits billing, que
 - **生图（Nano Banana 3 / Pro / Nano 2 / Imagen 4）**：固定 **10 积分/张**（上游消耗 0 Flow credit）。
 - **生视频**：按上游 quoted_credits × 10 结算，若缺失则按准入估算结算，**仅成功扣费，失败/取消不扣费**：
   - **Omni 1.2 Flash（`omni-1.2-flash`，默认）**：前 10 秒每秒 3 Flow 点，超出部分每秒 6 Flow 点。默认倍率下，5 秒预估 150 积分，10 秒 300，11 秒 360，15 秒 600。
-  - **Veo 3.1 Lite（`veo-lite`）**：按条计费，标准上限 10 Flow credits = **100 积分/条**（若上游报价为 5 Flow credits 则为 50 积分/条；4–8 秒，默认 6 秒）。
+  - **Veo 3.1 Lite（`veo-lite`）**：按条计费，标准上限 10 Flow credits = **100 积分/条**（若上游报价为 5 Flow credits 则为 50 积分/条；仅 4/6/8 秒，默认 6 秒）。
 - 单条视频默认安全上限 60 Flow credits（600 积分）。提交前先评估积分成本，不要批量连发。
 
 ## When to use
@@ -35,7 +35,7 @@ Always call the platform CLI `oc-flow`. Container identity, credits billing, que
 | First-frame image-to-video (`i2v`) | `oc-flow video "<motion>" --image start.png --duration 5` |
 | First + last frame interpolation (`i2v`) | `oc-flow video "<transition>" --image start.png --end-frame end.png --duration 5` |
 | Character / style / object reference video (`r2v`) | `oc-flow video "<new scene>" --ref hero.png --ref style.png --duration 5` |
-| Veo 3.1 Lite clip (4–8 s, <= 100 credits) | `oc-flow video "<shot>" --model veo-lite --duration 6 --aspect 16:9` |
+| Veo 3.1 Lite clip (4/6/8 s, <= 100 credits) | `oc-flow video "<shot>" --model veo-lite --duration 6 --aspect 16:9` |
 | Download an earlier job by ID (e.g. after `FLOW_TIMEOUT`) | `oc-flow fetch fj_<uuid>` |
 
 ## Models & limits
@@ -44,7 +44,7 @@ Always call the platform CLI `oc-flow`. Container identity, credits billing, que
 |---|---|---|---|---|---|
 | `image` | `nano3` (default), `nano-pro`, `nano2`, `imagen4` | N/A | `16:9` (default), `9:16`, `1:1`, `4:3`, `3:4` | 7 (`--image` / `--ref`) | 10 积分/张 |
 | `video` | `omni-1.2-flash` (default) | 3–15 s (default 5 s) | `16:9` (default), `9:16` | 7 (`--image`, `--end-frame`, `--ref`) | 前 10 秒 30 积分/秒，其后每多 1 秒加 60 积分 |
-| `video` | `veo-lite` | 4–8 s (default 6 s) | `16:9` (default), `9:16` | 3 (`--image`, `--end-frame`, `--ref`) | <= 100 积分/条 |
+| `video` | `veo-lite` | 4/6/8 s only (default 6 s) | `16:9` (default), `9:16` | 3 (`--image`, `--end-frame`, `--ref`) | <= 100 积分/条 |
 
 Source image constraints:
 - Formats: PNG, JPEG, or WebP, each **<= 10 MiB**.

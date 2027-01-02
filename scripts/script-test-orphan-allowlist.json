@@ -41,6 +41,5 @@
   "v5SelfhostPreparedCutover.test.py": "存量：自用版部署与宿主运维专项，未纳入统一测试入口",
   "v5SelfhostPrewarm.node-test.mjs": "存量：自用版部署与宿主运维专项，未纳入统一测试入口",
   "v5TaskHost.node-test.mjs": "存量：开发工具与 CI 调度专项，未纳入统一测试入口",
-  "v5WorkerPreCiGovernor.test.ts": "存量：开发工具与 CI 调度专项，未纳入统一测试入口",
-  "v5WorktreeGc.test.ts": "存量：开发工具与 CI 调度专项，未纳入统一测试入口"
+  "v5WorkerPreCiGovernor.test.ts": "存量：开发工具与 CI 调度专项，未纳入统一测试入口"
 }

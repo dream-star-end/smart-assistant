@@ -449,6 +449,9 @@ class SshIngressTransport:
             t.join(timeout=2)
             if expired.is_set() and not reply:
                 raise TimeoutError('ingress deadline')
+            if not reply and proc.returncode:
+                # Never substitute SSH's status for a guest rc, or include argv.
+                raise subprocess.CalledProcessError(proc.returncode, 'ssh')
             return reply
         except Exception:
             try:
@@ -472,6 +475,7 @@ class _DispatchLog:
         self.op_key = op_key or secrets.token_hex(16)
         self.attempt_key = attempt_key or secrets.token_hex(16)
         self.run_start_ms = 0
+        self.run_reason = None
         self.timed_out = False
 
     @property
@@ -506,7 +510,10 @@ class _DispatchLog:
         rc = result['rc'] if result is not None else '-'
         stage, reason = ('run.completed' if result is not None else self.code).split('.')
         self.timed_out |= reason in ('queue_timeout', 'pack_busy', 'cold_busy', 'timeout')
-        self.mark('exit', f' outcome={self.outcome(result)} stage={stage} reason={reason}'
+        # Refine only the keyed unknown. Do not change the legacy decision,
+        # the receipt, or infer why the remote ingress returned UNAVAILABLE.
+        op_reason = self.run_reason if self.run_reason and result is None else reason
+        self.mark('exit', f' outcome={self.outcome(result)} stage={stage} reason={op_reason}'
                   f' rc={rc} timed_out={int(self.timed_out)}')
         route = 'guest' if result is not None else 'unavailable'
         self.write(f'pool_dispatch_v1 profile={self.profile} route={route} '
@@ -1011,6 +1018,10 @@ class BrokerServer:
                 )
                 if raw:
                     event.code = 'run.unavailable' if raw == UNAVAILABLE else 'run.invalid_reply'
+                    if raw == UNAVAILABLE:
+                        event.run_reason = 'ingress_unavailable'
+                else:
+                    event.run_reason = 'eof'
                 # No replay on any other remote, even on ambiguous transport
                 # failure. A validated non-zero (including 75) is terminal.
                 result = validate_response(raw, req)
@@ -1022,6 +1033,13 @@ class BrokerServer:
                 return result
         except Exception as exc:
             event.timed_out = isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))
+            if event.run_start_ms and event.code == 'run.transport':
+                if event.timed_out:
+                    event.run_reason = 'timeout'
+                elif isinstance(exc, subprocess.CalledProcessError):
+                    event.run_reason = 'ssh_signal' if exc.returncode < 0 else 'ssh_nonzero'
+                elif isinstance(exc, ConnectionError):
+                    event.run_reason = 'disconnected'
             if node is not None and (event.code.startswith('run.') or event.code == 'deps.sync'):
                 node.backoff()
             return None

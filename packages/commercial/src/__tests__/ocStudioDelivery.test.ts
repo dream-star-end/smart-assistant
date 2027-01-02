@@ -192,9 +192,12 @@ test('delivery: active task reuse binds to the exact task; wait --run-id verifie
 test('delivery: video leaves omitted duration to the actual model and rejects invalid explicit values before writes', async t => {
   const { state, invoke } = await harness(t)
   const video = (id: string, ...args: string[]) => invoke('video', 'clip', '--project', 'p', '--model', id, ...args)
-  const invalid = await video('veo-lite', '--duration', '5')
-  assert.equal(invalid.code, 1)
-  assert.deepEqual(state.writes, [])
+  for (const duration of ['5', '7']) {
+    const invalid = await video('veo-lite', '--duration', duration)
+    assert.equal(invalid.code, 1)
+    assert.equal(invalid.json.code, 'STUDIO_INVALID_INPUT')
+    assert.deepEqual(state.writes, [])
+  }
   const automatic = await invoke('video', 'clip', '--project', 'p')
   assert.equal(automatic.code, 0)
   const autoConfig = state.configs.at(-1)!
@@ -207,9 +210,24 @@ test('delivery: video leaves omitted duration to the actual model and rejects in
     for (const duration of id === 'veo-lite' ? [undefined, 4, 6, 8] : [undefined, 5]) {
       const r = await video(id, ...(duration ? ['--duration', String(duration)] : []))
       assert.equal(r.code, 0, JSON.stringify(r.json))
-      const cfg = { ...WORKFLOW_NODE_SPECS.gen_video.defaultConfig, ...state.configs.at(-1)! }
+      const patch = state.configs.at(-1)!
+      assert.equal(patch.model, id)
+      // Explicit Veo + omitted duration must override the template, not bake in 5 or 6.
+      assert.equal(patch.durationSec, duration ?? null)
+      const cfg = { ...WORKFLOW_NODE_SPECS.gen_video.defaultConfig, ...patch }
       assert.equal(clipDuration(cfg.durationSec, model), duration ?? (id === 'veo-lite' ? 6 : 5))
     }
+  }
+})
+
+test('studio manuals distinguish omitted duration from explicit Veo choices', async () => {
+  const base = new URL('../../agent-sandbox/ccb-baseline/skills/media-studio/', import.meta.url)
+  for (const file of ['SKILL.md', 'references/models-video.md']) {
+    const text = (await readFile(new URL(file, base), 'utf8')).replaceAll('`', '')
+    assert.doesNotMatch(text, /veo-lite[^。；\n]*必改默认|CLI 默认值必改|oc-studio video[^。；\n]*默认(?:值为)? (?:--duration )?5\b/, file)
+    assert.match(text, /省略 --duration[^。；\n]*最终模型/, file)
+    assert.match(text, /veo-lite[^。；\n]*默认 6 秒[^。；\n]*4\/6\/8 秒/, file)
+    assert.match(text, /omni-1\.2-flash[^。；\n]*默认 5 秒/, file)
   }
 })
 

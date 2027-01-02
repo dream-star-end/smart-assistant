@@ -588,6 +588,86 @@ test('consumer and import obligations survive simultaneous path and contract cha
   assert.ok(analyze(gone, ['something.ts'], { previous: old, dependents: ['legacy-widget.ts'] }).removed.includes('J14'))
 })
 
+test('studio provider refresh reads constraints; only real imports bring delivery back', () => {
+  const hook = 'packages/web-react/src/hooks/useStudioProviders.ts'
+  const check = 'packages/web-react/src/hooks/useStudioProviders.test.tsx'
+  for (const file of [hook, check]) {
+    const p = plan(file)
+    assert.deepEqual(p.unknown, [], file)
+    assert.deepEqual(p.flows.map(f => [f.id, f.basis]), [['J05', 'direct']])
+    assert.ok(p.flows[0].tests.includes(check))
+    assert.deepEqual(p.reads, ['studio.constraints'])
+    assert.deepEqual(p.writes, [])
+  }
+  const linked = analyze(map, [hook], { dependents: ['packages/web-react/src/components/studio/StudioApp.tsx'] })
+  assert.ok(linked.flows.some(f => f.id === 'J06' && f.basis === 'import'))
+  assert.deepEqual(linked.writes, [])
+  assert.deepEqual(plan(hook.replace('.ts', 'Extra.ts')).flows, [])
+})
+
+test('direct Flow consumes the shared duration rule without publishing Studio drafts or delivery', () => {
+  const checks = [
+    'packages/commercial/src/__tests__/ocCliSurfaceCoverage.test.ts',
+    'packages/commercial/src/flow/__tests__/flowHub.test.ts',
+  ]
+  for (const file of [
+    'packages/commercial/agent-sandbox/platform-runtime/bin/oc-flow.py',
+    'packages/commercial/agent-sandbox/ccb-baseline/skills/flow-media/SKILL.md',
+    ...checks,
+  ]) {
+    const p = plan(file)
+    assert.deepEqual(p.flows.map(f => f.id), ['J05'], file)
+    assert.deepEqual(p.reads, ['studio.constraints'])
+    assert.deepEqual(p.writes, [])
+    for (const check of checks) assert.ok(p.flows[0].tests.includes(check))
+  }
+  // The slot/queue owner is not the publisher of the duration rule.
+  assert.ok(!plan('packages/commercial/src/flow/hub.ts').flows.some(f => f.id === 'J05'))
+})
+
+test('commercial shard entry and regression select governance even without the workflow', () => {
+  const gate = '.github/scripts/commercial-unit-gate.sh'
+  const check = 'scripts/__tests__/commercialUnitShardGate.test.ts'
+  for (const file of [gate, check]) {
+    const p = plan(file)
+    assert.deepEqual(p.unknown, [], file)
+    assert.deepEqual(p.flows.map(f => f.id), ['J16'])
+    assert.ok(p.flows[0].tests.includes(check))
+    assert.deepEqual(p.writes, file === gate ? ['impact.index'] : [])
+  }
+  assert.deepEqual(plan(gate + '.bak').flows, [])
+})
+
+test('desktop gateway stub selects the process test but is neither a check nor a writer', () => {
+  const stub = 'apps/desktop/test/fixtures/stub-gateway.mjs'
+  const check = 'apps/desktop/test/host-gateway-process.test.mjs'
+  for (const file of [stub, check]) {
+    const p = plan(file)
+    assert.deepEqual(p.unknown, [], file)
+    assert.deepEqual(p.flows.map(f => f.id), ['J27'])
+    assert.ok(p.flows[0].tests.includes(check))
+    assert.ok(!p.flows[0].tests.includes(stub))
+    assert.deepEqual(p.reads, ['desktop.loopback'])
+    assert.deepEqual(p.writes, [])
+  }
+  assert.deepEqual(plan(stub.replace('stub-', 'other-')).flows, [])
+})
+
+test('merged worktree GC has an isolated retention contract, never a desktop or release write', () => {
+  const checks = ['scripts/__tests__/v5WorktreeGc.test.ts', 'scripts/__tests__/test_merged_worktree_gc.py']
+  for (const file of ['scripts/gc-merged-worktrees.sh', 'scripts/lib/merged_worktree_gc.py', ...checks]) {
+    const p = plan(file)
+    assert.deepEqual(p.unknown, [], file)
+    assert.deepEqual(p.required.map(x => x.key), ['J37:isolated-worktrees'])
+    assert.deepEqual(p.flows[0].tests, checks)
+    assert.deepEqual(p.writes, checks.includes(file) ? [] : ['worktree.retention'])
+    assert.equal(project(p, null).overall, 'unverified')
+  }
+  for (const file of ['scripts/lib/merged_worktree_gc_old.py', 'scripts/gc-merged-worktrees.sh.bak']) {
+    assert.deepEqual(plan(file).unknown, [file])
+  }
+})
+
 test('a catalog client retains its launch checks but cannot fan out as the catalog publisher', () => {
   for (const file of [
     'packages/web-react/src/hooks/useComposerSend.ts',
