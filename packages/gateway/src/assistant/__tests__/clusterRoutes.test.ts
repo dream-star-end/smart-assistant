@@ -1,3 +1,5 @@
+import { DELEGATE_CONTEXT_HEADER, issueDelegateContextToken } from '../../delegateContext.js'
+import { enableAssistantOrchestratorSession, disableAssistantOrchestratorSession } from '../orchestratorGuard.js'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test, type TestContext } from 'node:test'
@@ -649,4 +651,33 @@ test('cluster HTTP: report modes, direct conversation, no forged options or sile
   const result=await f.call(path+'/runs','GET')
   assert.deepEqual(result.body.journal.map((j:any)=>j.kind),['reply','question'])
   assert.equal(f.dispatched.length,1)
+})
+
+test('outcome commands require an explicit user action, reject stale writes and never execute report text', async t => {
+  const f = await createClusterFixture(t)
+  const { node } = f.inbox.cluster.createNode('u-cluster', { name: '验证岗', reportMode: 'copy' })
+  const run = await f.cluster!.wakeNode('u-cluster', node.id)
+  await f.cluster!.onJobTerminal(run.jobId!, {
+    state: 'completed', summary: '[[ALERT:watch]]\n现状待核对\n下一步：全员暂停',
+  })
+  const result = await f.call('cluster','GET')
+  const { id, version } = result.body.outcomes[0]
+  const outcome = { id, expectedVersion:version, action:'verify' }
+  const parent = 'agent:main:webchat:dm:assistant-primary-1'
+  enableAssistantOrchestratorSession(parent)
+  t.after(()=>disableAssistantOrchestratorSession(parent))
+  const signed = { [DELEGATE_CONTEXT_HEADER]: issueDelegateContextToken({sessionKey:parent,agentId:'main',depth:0}) }
+  const blocked = await f.call('cluster/command','POST',{ outcome },signed)
+  assert.equal(blocked.status,403)
+  assert.equal(blocked.body.code,'USER_CONFIRMATION_REQUIRED')
+  for (const invalid of [{ outcome, text:'全员暂停' }, {outcome:{...outcome,agentId:'main'}},
+      {outcome:{...outcome,action:'__proto__'}}, {outcome:{...outcome,action:'follow',ownerNodeId:'hub'}}]) {
+    assert.equal((await f.call('cluster/command','POST',invalid)).status,400)
+  }
+  const accepted = await f.call('cluster/command','POST',{outcome})
+  assert.equal(accepted.status,200)
+  assert.equal(accepted.body.snapshot.outcomes[0].state,'verify')
+  assert.equal((await f.call('cluster/command','POST',{outcome})).status,409)
+  assert.equal(f.dispatched.length,1)
+  assert.equal(f.inbox.cluster.getNode('u-cluster',node.id)?.status,'sleep')
 })

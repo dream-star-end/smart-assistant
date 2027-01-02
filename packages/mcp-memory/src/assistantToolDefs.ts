@@ -240,11 +240,12 @@ export const ASSISTANT_MCP_TOOLS = [
   {
     name: 'assistant_cluster_get',
     description:
-      '查看常驻 Agent 集群当前拓扑、节点状态/职责/记忆/最近摘要与运行日志、连线与待拍板项。可选 nodeId 仅聚焦单节点完整日志。',
+      '只读查看常驻 Agent 集群的成果与闭环进度、优先待处理事件、责任岗、下一步、关联任务与证据，以及拓扑、节点、运行日志和待拍板项。可选 nodeId 聚焦单岗位及其参与的事件。',
     inputSchema: {
       type: 'object',
       properties: {
         nodeId: { type: 'string', description: '可选：聚焦查看单个节点的完整详情、记忆与日志。' },
+        outcomesOnly: { type: 'boolean', description: '晨报、晚报、查看产出时优先设为 true。只读最多 10 项事件摘要与首次/更新时间，不含日志、记忆或报告原文；全局统计为累计值，不是今日新增。' },
       },
     },
   },

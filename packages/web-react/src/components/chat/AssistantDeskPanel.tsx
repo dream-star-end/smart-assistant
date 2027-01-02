@@ -87,6 +87,10 @@ function Desk(props: DeskProps) {
         tab={tab}
         onTabChange={changeTab}
         hasUnread={hasUnread}
+        // The inflight feed is owner-scoped and paged. Indicate presence, never an inferred total.
+        hasUnreadCluster={props.items.some(
+          (item) => item.unread === true && /^cluster-notify-[a-zA-Z0-9_-]+-direct_(?:[a-f0-9]{2})+$/.test(item.jobId ?? ''),
+        )}
         hasUnreadArtifacts={props.items.some(
           (item) =>
             Boolean(item.artifacts?.length) && isUnreadTerminal(item, props.unreadCompletedCount),

@@ -71,6 +71,7 @@ export type AssistantDrawerHeaderProps = {
   onOpenCluster?: () => void
   onClose: () => void
   hasUnreadArtifacts: boolean
+  hasUnreadCluster?: boolean
   autonomy?: AssistantPreferences['autonomy']
 }
 
@@ -89,9 +90,10 @@ function useExpired(expiresAt?: number) {
 }
 
 export function AssistantDrawerHeader({
-  tab, onTabChange, hasUnread, hasUnreadArtifacts, markAllRead, hasAuth, prefsOpen,
+  tab, onTabChange, hasUnread, hasUnreadArtifacts, hasUnreadCluster, markAllRead, hasAuth, prefsOpen,
   onTogglePrefs, onOpenCluster, onClose, autonomy,
 }: AssistantDrawerHeaderProps) {
+  const clusterLabel = hasUnreadCluster ? '打开常驻集群，有未读岗位直报' : '打开常驻集群'
   const expired = useExpired(autonomy?.expiresAt)
   const label = !autonomy ? '助理设置' : autonomy.version === 0 ? '自主权限'
     : expired ? '授权已到期' : autonomy.paused ? '托管已暂停' : modes[autonomy.mode]
@@ -106,14 +108,15 @@ export function AssistantDrawerHeader({
             type="button"
             data-product-control
             data-testid="assistant-cluster-open"
-            aria-label="打开常驻集群"
-            title="打开常驻集群"
+            aria-label={clusterLabel}
+            title={clusterLabel}
             onClick={onOpenCluster}
             className="oc-btn-tactile group inline-flex min-h-11 shrink-0 items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <span className="inline-flex items-center gap-1 rounded-full bg-hover px-2.5 py-1.5 text-meta font-medium text-muted transition-colors group-hover:bg-accent-soft group-hover:text-accent">
+            <span className="relative inline-flex items-center gap-1 rounded-full bg-hover px-2.5 py-1.5 text-meta font-medium text-muted transition-colors group-hover:bg-accent-soft group-hover:text-accent">
               <Network aria-hidden size={14} />
               <span>集群</span>
+              {hasUnreadCluster && <StatusPill status="unread" decorative className="absolute right-0 top-0" />}
             </span>
           </button>
         )}

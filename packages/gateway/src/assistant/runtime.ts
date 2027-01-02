@@ -36,6 +36,7 @@ import { type ArtifactDirs, extractAssistantArtifacts } from './artifacts.js'
 import { PERSONAL_MODELS, ROUTINE_MODEL } from './routerLoader.js'
 import { installAssistantContext } from './contextBrief.js'
 import { AssistantOffice } from './office.js'
+import { createClusterBoardLookup, type ClusterBoardLookup } from './clusterBoard.js'
 import { AssistantClusterRuntime } from './clusterRuntime.js'
 import { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantCallbackDelivery, resolveEffectiveNotifyPolicy } from './callbackDelivery.js'
@@ -835,6 +836,7 @@ async function ensureClusterParentKey(
 function createAssistantClusterBundle(opts: {
   gw: Gateway
   inbox: AssistantCallbackInbox
+  lookupTickets?: ClusterBoardLookup
   delivery: Pick<AssistantCallbackDelivery, 'nudge'>
   delegate: AssistantDelegateWithFallbackFn
   createSession: AssistantRoutesIo['create']
@@ -849,6 +851,7 @@ function createAssistantClusterBundle(opts: {
   const runtime = new AssistantClusterRuntime({
     store: opts.inbox.cluster,
     inbox: opts.inbox,
+    lookupTickets: opts.lookupTickets,
     resolveModelForTier: opts.resolveModelForTier,
     lookupJob: jobId => lookupClusterDelegateJob(opts.gw, jobId),
     checkWakeRisk: input => checkClusterWakeRisk(opts, ensureParentKey, input),
@@ -1028,6 +1031,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   const clusterBundle = createAssistantClusterBundle({
     gw,
     inbox,
+    lookupTickets: coordination ? createClusterBoardLookup(coordination.uid) : undefined,
     delivery,
     delegate,
     createSession,

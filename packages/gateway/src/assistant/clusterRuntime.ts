@@ -1,3 +1,4 @@
+import type { ClusterBoardLookup } from './clusterBoard.js'
 import type { PendingHandoff } from './clusterHandoffStore.js'
 import { classifyReport } from './clusterJournal.js'
 import { postDutyIssue, recordReport } from './clusterReporting.js'
@@ -72,6 +73,7 @@ export interface ClusterWakeResult {
 }
 
 export interface AssistantClusterPorts {
+  readonly lookupTickets?: ClusterBoardLookup
   readonly store: AssistantClusterStore
   readonly inbox: AssistantCallbackInbox
   readonly resolveModelForTier?: (tier: AssistantComplexityTier) => string | undefined
@@ -230,6 +232,9 @@ export class AssistantClusterRuntime {
         }
       }
       await this.drainHandoffs()
+      if (!this.stopped && this.ports.lookupTickets) {
+        this.ports.store.outcomes.refreshLinks(this.ports.lookupTickets, this.now(), uid=>this.ports.emitPush?.(uid))
+      }
     } catch (err) {
       this.ports.warn?.(err)
     } finally {
@@ -331,6 +336,7 @@ export class AssistantClusterRuntime {
       ...(approvals.size > 0 ? { approvals } : {}),
       ...(approvalCounts.size > 0 ? { approvalCounts } : {}),
       totalApprovalCount: pending.length,
+      lookupTickets: this.ports.lookupTickets,
     })
     return { ...snapshot, receipts: this.ports.inbox.clusterReceipts(userId) }
   }
@@ -421,7 +427,10 @@ export class AssistantClusterRuntime {
 
       const reason = input?.reason?.trim() || (input?.prompt?.trim() ? '手动指令唤醒' : '手动立即唤醒')
       const { goal, context: base } = buildResidentPrompt(node, reason, input)
-      const context = base + (input?.trial ? '' : this.ports.store.journal.context(userId,node,!!input?.conversation))
+      const assigned = input?.triggerKind === 'interval' && !input.trial && !input.conversation
+        ? this.ports.store.outcomes.dutyContext(userId,node,this.ports.store.listNodes(userId),this.ports.lookupTickets)
+        : ''
+      const context = base + (input?.trial ? '' : this.ports.store.journal.context(userId,node,!!input?.conversation)) + assigned
 
       if (!skipRiskCheck && this.ports.checkWakeRisk) {
         const risk = await this.ports.checkWakeRisk({ userId, node, prompt: input?.prompt?.trim() || goal, trial: input?.trial, conversation: input?.conversation })
@@ -851,6 +860,12 @@ export class AssistantClusterRuntime {
     body: Record<string, unknown>,
     helpers?: ClusterHttpHelpers,
   ): Promise<ClusterHttpResult> {
+    if (action === 'clusterCommand' && Object.hasOwn(body, 'outcome')) {
+      if (Object.keys(body).length !== 1) throw new AssistantError(400, 'CLUSTER_OUTCOME_INVALID_REQUEST')
+      this.ports.store.outcomes.mutate(userId, body.outcome, this.now(), this.ports.lookupTickets)
+      this.ports.emitPush?.(userId)
+      return { ok: true, snapshot: this.getSnapshot(userId) }
+    }
     if (action === 'clusterDeleteNode' || (action === 'clusterPatchNode' && (body.archived === true || body.reportMode !== undefined))) {
       if (this.routingLocked(userId, id)) {
         throw new AssistantError(409, 'CLUSTER_NODE_BUSY')
