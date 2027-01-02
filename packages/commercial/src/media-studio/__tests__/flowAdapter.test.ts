@@ -49,7 +49,13 @@ function bridge(
   root = '',
   personalStudio = false,
   servicePool?: FlowServicePool,
-  extra?: { verifyMusic?: (slot: 1 | 2 | 3 | 4) => Promise<boolean>; busyBackoffBaseMs?: number },
+  extra?: {
+    verifyMusic?: (slot: 1 | 2 | 3 | 4) => Promise<boolean>
+    busyBackoffBaseMs?: number
+    concurrency?: number
+    userInflightMax?: number
+    queueMax?: number
+  },
 ) {
   const pricing = resolveFlowPricingConfig()
   const settlements: string[] = []
@@ -60,10 +66,10 @@ function bridge(
     verifyMusic: extra?.verifyMusic,
     busyBackoffBaseMs: extra?.busyBackoffBaseMs,
     allowedUids: servicePool ? 'all' : new Set([user.id, '3']),
-    concurrency: 1,
-    queueMax: 2,
+    concurrency: extra?.concurrency ?? 1,
+    queueMax: extra?.queueMax ?? 2,
     queueWaitMs: 10_000,
-    userInflightMax: 1,
+    userInflightMax: extra?.userInflightMax ?? 1,
     orphanGraceMs: 5000,
     quotas: { imagePerHour: 10, imagePerDay: 10, videoPerHour: 10, videoPerDay: 10 },
     store: {
@@ -1279,4 +1285,64 @@ it('OCV5-1659 (P1-1): gen_image accepts 4:3/3:4, clipDuration smartly aligns rea
     /指定模型不可用或不支持 image\.edit/,
   )
   await hub.stop()
+})
+
+it('pooled Studio Flow adapter applies slot-aware backpressure per active pool slot without blocking multi-slot scale-out', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-slot-bp-'))
+  const service = new FlowServicePool(dir, async () => true)
+  const { hub } = bridge(dir, false, service, { concurrency: 4, userInflightMax: 24, queueMax: 60 })
+  t.after(async () => {
+    await hub.stop()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const { session_id: session } = await hub.hello({
+    credentialId: 'worker',
+    bridgeVersion: POOL_VERSION,
+    hostnameHash: null,
+    maxConcurrency: 4,
+  })
+  await hub.configurePool(1, true)
+  const image = registry(hub).get('flow-image')!
+  const req = { op: 'image.generate', model: 'nano3', prompt: 'Sakura avenue' } as const
+
+  // Even with high hub userInflightMax (24), with 1 active pool slot the 1st Studio submission
+  // dispatches to slot 1 while a 2nd concurrent submission for the same user immediately receives
+  // retryable FLOW_QUEUE_FULL instead of piling up in hub.queue and burning task/queue timeouts.
+  const firstRun = image.run({ ...context, execRequestId: 'studio:slot-bp-1' }, req)
+  let job1 = await hub.poll(session, 500)
+  for (let i = 0; i < 10 && !job1; i++) job1 = await hub.poll(session, 100)
+  assert.ok(job1)
+  assert.equal(job1.pool_slot, 1)
+  assert.deepEqual(hub.pooledAdmission(user.id), { pooled: true, activeSlots: 1, userOpen: 1 })
+
+  await assert.rejects(
+    image.run({ ...context, execRequestId: 'studio:slot-bp-2' }, req),
+    { code: 'FLOW_QUEUE_FULL', retryable: true },
+  )
+  assert.equal(hub.poolView()?.queued, 0)
+
+  // Activating a 2nd pool slot immediately raises the user's concurrent Studio admission cap to 2.
+  await hub.configurePool(2, true)
+  assert.deepEqual(hub.pooledAdmission(user.id), { pooled: true, activeSlots: 2, userOpen: 1 })
+  const secondRun = image.run({ ...context, execRequestId: 'studio:slot-bp-2' }, req)
+  let job2 = await hub.poll(session, 500)
+  for (let i = 0; i < 10 && !job2; i++) job2 = await hub.poll(session, 100)
+  assert.ok(job2)
+  assert.equal(job2.pool_slot, 2)
+
+  // Settle both cleanly.
+  const png = Buffer.from('89504e470d0a1a0a', 'hex')
+  const sha = sha256Hex(png)
+  for (const job of [job1, job2]) {
+    await hub.heartbeat(job.job_id, job.job_nonce, session)
+    await hub.putChunk(job.job_id, job.job_nonce, session, 0, 0, png, sha)
+    await hub.result(job.job_id, session, {
+      ok: true,
+      job_nonce: job.job_nonce,
+      files: [{ idx: 0, bytes: png.length, sha256: sha, mime: 'image/png', chunks: 1 }],
+    })
+  }
+  const [out1, out2] = await Promise.all([firstRun, secondRun])
+  assert.equal(out1.outputs.length, 1)
+  assert.equal(out2.outputs.length, 1)
 })

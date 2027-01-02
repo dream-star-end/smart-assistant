@@ -451,6 +451,27 @@ export class FlowBridgeHub {
       members: this.pool.list(this.occupiedSlots()).map(m=>({...m,retention:this.retention?.stats(m.slot)})), queued: this.queue.length }
   }
 
+  /**
+   * Read-only snapshot of active pooled slot capacity vs this user's currently open
+   * pooled jobs so Media Studio can apply slot-aware backpressure before queuing excess
+   * batch nodes into hub.queue (where waiting behind a single slot burns task/queue budgets).
+   */
+  pooledAdmission(userId: string): { pooled: boolean; activeSlots: number; userOpen: number } {
+    if (!this.pool?.managed) return { pooled: false, activeSlots: 0, userOpen: 0 }
+    const activeSlots = this.pool.list(new Set()).filter((m) => m.status === 'active').length
+    let userOpen = 0
+    for (const j of this.jobs.values()) {
+      if (
+        j.userId === userId &&
+        j.pooled &&
+        (j.status === 'queued' || j.status === 'dispatched' || j.status === 'running')
+      ) {
+        userOpen++
+      }
+    }
+    return { pooled: true, activeSlots, userOpen }
+  }
+
   // Called at dispatch, then only after the Studio blob and take both commit.
   musicDelivery(slot:Slot) {
     const epoch=this.pool?.retentionEpoch(slot)

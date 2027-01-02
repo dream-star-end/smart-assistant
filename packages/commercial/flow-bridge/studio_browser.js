@@ -135,7 +135,23 @@ async function studioBrowser(page, j) {
     items.length === expected.count && items.every((item, i) =>
       item.dataset.studioInput === expected.marker + i), { marker: j.marker, count: j.inputs.length })
   const mark = () => tile.evaluateAll((ts, key) => {
-    for (const t of ts) t.dataset.studioPrior = key
+    const priorIds = []
+    const seen = new Set()
+    let allValid = true
+    for (const t of ts) {
+      t.dataset.studioPrior = key
+      const nodes = t.querySelectorAll('[data-media-id]')
+      const mid = nodes.length === 1 ? nodes[0].getAttribute('data-media-id') : null
+      if (typeof mid === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(mid) && !seen.has(mid)) {
+        seen.add(mid)
+        priorIds.push(mid)
+      } else {
+        allValid = false
+      }
+    }
+    document.documentElement.__ocPriorMedia = allValid && ts.length > 0 && priorIds.length === ts.length
+      ? { key, ids: priorIds }
+      : null
     return ts.length
   }, j.marker)
   const click = async el => { guard(); await el.click({ timeout: 3500 }) }
@@ -493,26 +509,66 @@ async function studioBrowser(page, j) {
       // No prompt, project lookup, navigation, reload or submit permit on this
       // path. A new CLI invocation must re-prove ownership before doing anything.
       const fresh = tile.and(page.locator(':not([data-studio-prior="' + j.marker + '"])'))
+      // Flow's masonry grid can recreate/recycle <flow-grid-tile-container> DOM nodes
+      // when inserting a newly generated tile alongside multiple uploaded inputs,
+      // wiping ephemeral dataset.studioPrior attributes. When every pre-submit tile
+      // had a distinct server-assigned data-media-id and all `before` prior IDs remain
+      // present 1-to-1, re-sync studioPrior fail-closed without relaxing ownership.
+      const reconcilePrior = async () => {
+        if (j.before <= 0) return
+        await tile.evaluateAll((ts, { key, before }) => {
+          const doc = document.documentElement
+          const prior = doc.__ocPriorMedia
+          if (doc.dataset.studioJob !== key || doc.dataset.studioSent !== key ||
+              !prior || prior.key !== key || !Array.isArray(prior.ids) || prior.ids.length !== before) return
+          if (ts.length < before || ts.length > before + 1) return
+          const priorSet = new Set(prior.ids)
+          const matched = new Set()
+          const priorEls = []
+          const freshEls = []
+          for (const el of ts) {
+            const nodes = el.querySelectorAll('[data-media-id]')
+            const mid = nodes.length === 1 ? nodes[0].getAttribute('data-media-id') : null
+            if (typeof mid === 'string' && priorSet.has(mid)) {
+              if (matched.has(mid)) return
+              matched.add(mid)
+              priorEls.push(el)
+            } else {
+              freshEls.push(el)
+            }
+          }
+          if (matched.size !== before) return
+          for (const el of priorEls) el.dataset.studioPrior = key
+          for (const el of freshEls) {
+            if (el.dataset.studioPrior === key) delete el.dataset.studioPrior
+          }
+        }, { key: j.marker, before: j.before })
+      }
       const owned = async () => project() === j.project && id === j.project && Date.now() < j.deadline &&
         await page.evaluate(key => {
           const doc = document.documentElement
           return !!key && doc.dataset.studioJob === key && doc.dataset.studioSent === key &&
             !document.querySelector('dialog[open],[role=dialog],[role=alertdialog]')
         }, j.marker)
-      const matches = async (bind = false) => await owned() && await tile.count() === j.before + 1 &&
-        await fresh.count() === 1 && await fresh.evaluate((el, { key, bind, video }) => {
-          const doc = document.documentElement
-          const current = doc.__ocCollect
-          const contents = el.querySelectorAll(video ? 'flow-video-tile' : 'flow-image-tile')
-          if (contents.length !== 1) return false
-          const media = el.querySelector('[data-media-id]')?.getAttribute('data-media-id')
-          if (current?.key === key && (current.el !== el || (current.content && current.content !== contents[0]) ||
-              (current.media && current.media !== media))) return false
-          if (bind) doc.__ocCollect = { key, el, content: contents[0], media }
-          return true
-        }, { key: j.marker, bind, video }, { timeout: 1500 })
+      const matches = async (bind = false) => {
+        if (!await owned()) return false
+        await reconcilePrior()
+        return await tile.count() === j.before + 1 &&
+          await fresh.count() === 1 && await fresh.evaluate((el, { key, bind, video }) => {
+            const doc = document.documentElement
+            const current = doc.__ocCollect
+            const contents = el.querySelectorAll(video ? 'flow-video-tile' : 'flow-image-tile')
+            if (contents.length !== 1) return false
+            const media = el.querySelector('[data-media-id]')?.getAttribute('data-media-id')
+            if (current?.key === key && (current.el !== el || (current.content && current.content !== contents[0]) ||
+                (current.media && current.media !== media))) return false
+            if (bind) doc.__ocCollect = { key, el, content: contents[0], media }
+            return true
+          }, { key: j.marker, bind, video }, { timeout: 1500 })
+      }
       stage = 'document'
       check(await owned())
+      await reconcilePrior()
       stage = 'tile'
       if (!await fresh.count()) {
         check(await tile.count() === j.before &&

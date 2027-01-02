@@ -11,6 +11,7 @@ import {
   type FlowKind,
   type FlowModelPricingRule,
   flowDurationCredits,
+  isDirectFlowCliMode,
   parseFlowSubmission,
   resolveFlowPricingConfig,
 } from '../../../flow/protocol.js'
@@ -161,6 +162,15 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
                 ),
               })
               ctx.signal.throwIfAborted()
+              // Apply slot-aware admission backpressure for pooled Flow runs: when this user
+              // already occupies all active pool slots, defer extra batch nodes cleanly back
+              // to studio_tasks (zero attempt penalty, zero queue/watchdog timeout burn).
+              if (!isDirectFlowCliMode(spec.mode)) {
+                const adm = hub.pooledAdmission?.(uid)
+                if (adm?.pooled && adm.activeSlots > 0 && adm.userOpen >= adm.activeSlots) {
+                  throw new MediaProviderError('FLOW_QUEUE_FULL', true, '等待 Flow 接单名额')
+                }
+              }
               await hub.submit(uid, null, spec, { jobId })
               if (ctx.onQueueChange) view = await hub.view(uid, jobId, 0)
             } catch (err) {
