@@ -258,6 +258,45 @@ describe('compose spec → argv (OCV5-588)', () => {
     assert.equal(cmd.argv[cmd.argv.lastIndexOf('-t') + 1], '9.5')
   })
 
+  test('long-film compose scales timeoutMs (10m..30m) and keeps film grade in native YUV', () => {
+    const shortCmd = buildCommand({ op: 'compose', spec: base({ grade: 'film' }) })
+    assert.equal(shortCmd.timeoutMs, 600_000)
+    const shortGraph = shortCmd.argv[shortCmd.argv.indexOf('-filter_complex') + 1]!
+    assert.match(shortGraph, /eq=contrast=1\.08:brightness=-0\.01:saturation=0\.92:gamma=0\.98/)
+    assert.doesNotMatch(shortGraph, /curves=/)
+
+    const longClips = Array.from({ length: 24 }, (_, i) => ({
+      file: `v${i}.mp4`,
+      inSec: 0,
+      outSec: 9,
+    }))
+    const long1080 = buildCommand({
+      op: 'compose',
+      spec: {
+        width: 1920,
+        height: 1080,
+        fps: 24,
+        clips: longClips,
+        transitions: { kind: 'fade', durSec: 0.4 },
+      },
+    })
+    assert.ok(
+      long1080.timeoutMs > 600_000 && long1080.timeoutMs <= 1_800_000,
+      `expected 24-clip 1080p film timeout in (600s, 1800s], got ${long1080.timeoutMs}`,
+    )
+
+    const maxClips = Array.from({ length: 40 }, (_, i) => ({
+      file: `v${i}.mp4`,
+      inSec: 0,
+      outSec: 15,
+    }))
+    const max4k = buildCommand({
+      op: 'compose',
+      spec: { width: 3840, height: 2160, fps: 24, clips: maxClips },
+    })
+    assert.equal(max4k.timeoutMs, 1_800_000)
+  })
+
   test('OCV5-1604: mixed per-clip seam cut/fade tracks exact offsets, durations, and validates fields', () => {
     const cmd = buildCommand({
       op: 'compose',

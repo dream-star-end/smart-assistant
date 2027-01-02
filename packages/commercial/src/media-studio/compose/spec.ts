@@ -257,7 +257,24 @@ const GRADES: Record<NonNullable<ComposeSpec['grade']>, string | null> = {
   none: null,
   warm: 'eq=saturation=1.06:gamma_r=1.04:gamma_b=0.97',
   cool: 'eq=saturation=1.02:gamma_r=0.97:gamma_b=1.05',
-  film: 'eq=contrast=1.05:saturation=0.92,curves=preset=increase_contrast',
+  // Stay in native YUV420p (eq) rather than curves, which forces full-frame yuv420p->gbrp->yuv420p
+  // conversion on every frame and adds ~30% wall-time on multi-minute 1080p renders.
+  film: 'eq=contrast=1.08:brightness=-0.01:saturation=0.92:gamma=0.98',
+}
+
+const COMPOSE_TIMEOUT_MIN_MS = 600_000 // limit-registered: studio.compose.timeout_min_ms
+const COMPOSE_TIMEOUT_MAX_MS = 1_800_000 // limit-registered: studio.compose.timeout_max_ms
+
+/** Scale compose timeout with output duration, resolution, and clip graph size (10m..30m). */
+export function composeTimeoutMs(
+  totalSec: number,
+  width: number,
+  height: number,
+  clipCount: number,
+): number {
+  const pixelFactor = Math.max(1, (width * height) / (1920 * 1080))
+  const estMs = Math.ceil((totalSec * 3_500 + clipCount * 10_000) * pixelFactor) + 120_000
+  return Math.max(COMPOSE_TIMEOUT_MIN_MS, Math.min(COMPOSE_TIMEOUT_MAX_MS, estMs))
 }
 
 /** Omit zero-duration filters: afade otherwise falls back to its default sample count. */
@@ -1043,7 +1060,7 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
   // Soft subtitles (burn=false) are delivered as an .srt written by node (ass.ts toSrt), not muxed.
   return {
     argv,
-    timeoutMs: 600_000,
+    timeoutMs: composeTimeoutMs(totalSec, W, H, spec.clips.length),
     outputs: ['final.mp4'],
     maxOutputBytes: OUTPUT_CAP.final,
     perFileCapBytes: OUTPUT_CAP.final,

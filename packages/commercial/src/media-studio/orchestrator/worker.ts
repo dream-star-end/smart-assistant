@@ -21,10 +21,11 @@ const RENEW_EVERY_MS = 30_000
 const SWEEP_EVERY_MS = 30_000
 const MUSE_TASK_CEILING_MS = 45 * 60_000 // limit-registered: studio.worker.muse_task_ceiling_ms
 const MUSE_SETTLE_GRACE_MS = 5 * 60_000 // limit-registered: studio.worker.muse_settle_grace_ms
+const COMPOSE_TASK_CEILING_MS = 35 * 60_000 // limit-registered: studio.worker.compose_task_ceiling_ms
 
 /** The claim has one absolute deadline, not a fresh allowance for each poll or retry.
- * Only the active Muse adapter needs room for its bridge queue, retries and settlement.
- * In particular, the Image 2 reservation sweeper must outlive its original 10-minute timer. */
+ * Only long-running Muse bridge tasks and local FFmpeg compose tasks need room beyond 10 minutes
+ * (the compose sandbox still enforces its own scaled per-render timeout). */
 export function studioTaskWatchdog(ac: AbortController, museLifetimeMs?: number) {
   const startedAt = Date.now()
   const expire = () => ac.abort(new Error('studio task timed out'))
@@ -35,7 +36,9 @@ export function studioTaskWatchdog(ac: AbortController, museLifetimeMs?: number)
       const budget = affinity === 'muse'
         ? Math.min(MUSE_TASK_CEILING_MS, Math.max(STUDIO_TASK_HARD_TIMEOUT_MS,
             (museLifetimeMs ?? MUSE_TASK_CEILING_MS) + MUSE_SETTLE_GRACE_MS))
-        : STUDIO_TASK_HARD_TIMEOUT_MS
+        : affinity === 'compose'
+          ? COMPOSE_TASK_CEILING_MS
+          : STUDIO_TASK_HARD_TIMEOUT_MS
       clearTimeout(hard)
       hard = setTimeout(expire, Math.max(0, budget - (Date.now() - startedAt)))
     },

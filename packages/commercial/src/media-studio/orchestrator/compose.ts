@@ -224,6 +224,7 @@ export async function runCompose(
       false,
       'the compose sandbox is not configured',
     )
+  deps.onProviderStart?.('compose')
   const pl = composePayload(task)
   const inputs = await loadComposeInputs(deps.pool, task.projectId, pl.variant)
   if (!inputs) {

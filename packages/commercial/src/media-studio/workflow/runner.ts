@@ -2452,6 +2452,7 @@ async function runComposeCutNode(
       '多轨合成沙箱（FFmpeg）未配置，暂无法导出成片',
     )
   }
+  deps.onProviderStart?.('compose')
 
   const editMode = parseComposeEditMode(input.node.config.editMode)
   const autoEditor = await maybeRunAutoEditorForCut(deps, task, signal, input, runner, editMode)

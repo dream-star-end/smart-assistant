@@ -40,11 +40,13 @@ function makeFakeClaimPool() {
 }
 
 describe('StudioWorker & leaderBundle blue-green cutover (OCV5-1711)', () => {
-  it('extends only a selected Muse provider, within one absolute claim deadline', (t) => {
+  it('extends only selected Muse and compose tasks within one absolute claim deadline', (t) => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
     const minute = 60_000
     for (const [affinity, hubMs, minutes] of [
       [null, 60 * minute, 10],
+      ['flow', 60 * minute, 10],
+      ['compose', 60 * minute, 35],
       ['muse', 41 * minute + 20_000, 45],
       ['muse', 90 * minute, 45],
       ['muse', 15 * minute, 20],
