@@ -70,7 +70,8 @@ WATCH_DISK_CRIT_GIB="${WATCH_DISK_CRIT_GIB:-10}"
 WATCH_PG_BACKUP_PROBE_ENABLED="${WATCH_PG_BACKUP_PROBE_ENABLED:-1}"
 WATCH_PG_BACKUP_STATUS="${WATCH_PG_BACKUP_STATUS:-/var/lib/openclaude-v5-selfhost/pg-backup-status.json}"
 WATCH_PG_BACKUP_MAX_AGE_SEC="${WATCH_PG_BACKUP_MAX_AGE_SEC:-129600}"
-WATCH_PG_FULL_BACKUP_MAX_AGE_SEC="${WATCH_PG_FULL_BACKUP_MAX_AGE_SEC:-864000}"
+WATCH_PG_OFFSITE_BACKUP_MAX_AGE_SEC="${WATCH_PG_OFFSITE_BACKUP_MAX_AGE_SEC:-129600}"
+WATCH_PG_FULL_BACKUP_MAX_AGE_SEC="${WATCH_PG_FULL_BACKUP_MAX_AGE_SEC:-691200}"
 WATCH_PG_BACKUP_ALERT_OVER_CAP="${WATCH_PG_BACKUP_ALERT_OVER_CAP:-1}"
 WATCH_AUTOSAVE_STATUS="${WATCH_AUTOSAVE_STATUS:-/var/lib/openclaude-v5-selfhost/harness-autosave-status.json}"
 WATCH_AUTOSAVE_MAX_STALE_SEC="${WATCH_AUTOSAVE_MAX_STALE_SEC:-7200}"
@@ -2013,7 +2014,13 @@ host_autosave_check() {
   host_notify harness_autosave "$level" warning harness_autosave_unhealthy "$msg"
 }
 
-# OCV5-823: PG 备份健康探针（core/full 新鲜度 + skipped_over_cap/aborted_over_cap 异常告警）。
+# 拒绝 date -d 也会接受的相对时间（如 now）与无时区时间；备份写入 UTC ISO 秒。
+host_backup_epoch() {
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || return 1
+  date -u -d "$1" +%s 2>/dev/null
+}
+
+# OCV5-823/1381: 新鲜度默认与 host-move/inspect_source.py 一致（36h / 36h / 192h，含边界）。
 # 纯只读告警，绝不改健康判定、失败计数或 watch 退出码。可通过 WATCH_PG_BACKUP_PROBE_ENABLED=0 关闭。
 host_pg_backup_check() {
   case "${WATCH_PG_BACKUP_PROBE_ENABLED:-1}" in
@@ -2022,18 +2029,28 @@ host_pg_backup_check() {
   local f="$WATCH_PG_BACKUP_STATUS"
   [[ -f "$f" && ! -L "$f" ]] || return 0
 
-  if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+  # 从同一次读取取出两层异地状态，避免恰逢原子换代时混读 at 和 lastOkAt。
+  local tiers full_result full_last_ok full_at full_compress offsite_result offsite_last_ok offsite_at
+  if ! tiers="$(jq -er '
+    def tier: if type == "object" then . else {result:"missing"} end;
+    select(type == "object") | (.full | tier) as $full | (.coreOffsite | tier) as $off |
+    [$full.result, $full.lastOkAt, $full.at, $full.compress, $off.result, $off.lastOkAt, $off.at]
+    | map(if type == "string" then gsub("[|[:cntrl:]]"; "?") else "" end) | join("|")
+  ' "$f" 2>/dev/null)"; then
     host_notify pg_backup stale warning pg_backup_stale \
       "个人版 PG 备份状态文件不可解析（${f}）。下一步：/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-selfhost-pg-backup.sh status；journalctl -u openclaude-v5-selfhost-pg-backup.service。"
     return 0
   fi
 
-  local now max_core_age max_full_age alert_over_cap=1
+  IFS='|' read -r full_result full_last_ok full_at full_compress offsite_result offsite_last_ok offsite_at <<<"$tiers"
+  local now max_core_age max_offsite_age max_full_age alert_over_cap=1
   now="$(watch_now)"
   max_core_age="${WATCH_PG_BACKUP_MAX_AGE_SEC:-129600}"
   [[ "$max_core_age" =~ ^[0-9]+$ ]] || max_core_age=129600
-  max_full_age="${WATCH_PG_FULL_BACKUP_MAX_AGE_SEC:-864000}"
-  [[ "$max_full_age" =~ ^[0-9]+$ ]] || max_full_age=864000
+  max_offsite_age="$WATCH_PG_OFFSITE_BACKUP_MAX_AGE_SEC"
+  [[ "$max_offsite_age" =~ ^(0|[1-9][0-9]*)$ ]] || max_offsite_age=129600
+  max_full_age="$WATCH_PG_FULL_BACKUP_MAX_AGE_SEC"
+  [[ "$max_full_age" =~ ^(0|[1-9][0-9]*)$ ]] || max_full_age=691200
   case "${WATCH_PG_BACKUP_ALERT_OVER_CAP:-1}" in
     0|false|no|off) alert_over_cap=0 ;;
   esac
@@ -2068,26 +2085,22 @@ host_pg_backup_check() {
       "个人版 PG 备份 core 层最近成功：${desc}（result=${core_result:-unknown}，上限 $(( max_core_age / 3600 )) 小时）。下一步：/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-selfhost-pg-backup.sh status；journalctl -u openclaude-v5-selfhost-pg-backup.service。"
   fi
 
-  # 2) full 全备层新鲜度 + skipped_over_cap / aborted_over_cap 异常（未配置/缺失则静默跳过）
-  if jq -e '.full | type == "object"' "$f" >/dev/null 2>&1; then
-    local full_result full_last_ok full_at full_compress full_epoch="" full_age=0 full_stale=0 full_over_cap=0
+  # 2) full 全备层新鲜度 + skipped_over_cap / aborted_over_cap 异常（只有从未配置且无历史的 full 才静默）
+  if [[ "$full_result" != missing ]]; then
+    local full_epoch full_age=0 full_stale=0 full_over_cap=0
     local full_level=ok full_sev=info full_event=pg_backup_full full_desc="" full_msg=""
-    full_result="$(jq -r '.full.result // empty' "$f" 2>/dev/null || true)"
-    if [[ "$full_result" != unconfigured ]]; then
-      full_last_ok="$(jq -r '.full.lastOkAt // empty' "$f" 2>/dev/null || true)"
-      full_at="$(jq -r '.full.at // empty' "$f" 2>/dev/null || true)"
-      full_compress="$(jq -r '.full.compress // empty' "$f" 2>/dev/null || true)"
-      if [[ -n "$full_last_ok" ]]; then
-        full_epoch="$(date -u -d "$full_last_ok" +%s 2>/dev/null || true)"
-      fi
-      if [[ "$full_epoch" =~ ^[0-9]+$ ]]; then
+    if [[ "$full_result" != unconfigured || -n "$full_last_ok" || -f "$WATCH_RUN_DIR/watch-host-pg_backup_full" ]]; then
+      full_epoch="$(host_backup_epoch "$full_last_ok" || true)"
+      if [[ "$full_epoch" =~ ^[0-9]+$ ]] && (( full_epoch <= now )); then
         full_age=$(( now - full_epoch ))
-        (( full_age < 0 )) && full_age=0
         full_desc="$(( full_age / 86400 )) 天前（$(( full_age / 3600 )) 小时）"
-        (( full_age > max_full_age )) && full_stale=1
+        if (( full_age > max_full_age )); then
+          full_stale=1
+          full_desc="已超时，${full_desc}"
+        fi
       else
         full_stale=1
-        full_desc="从未成功"
+        full_desc="从未成功或 lastOkAt 无效"
       fi
       if (( alert_over_cap )) && [[ "$full_result" == skipped_over_cap || "$full_result" == aborted_over_cap ]]; then
         full_over_cap=1
@@ -2104,32 +2117,77 @@ host_pg_backup_check() {
         full_level=stale
         full_sev=warning
         full_event=pg_backup_full_stale
-      elif [[ "$full_result" == failed || "$full_result" == sink_missing || "$full_result" == skipped_deploy_busy ]]; then
+      elif [[ "$full_result" == failed || "$full_result" == sink_missing || "$full_result" == skipped_deploy_busy ||
+              "$full_result" == unconfigured || ( "$full_result" == ok && -n "$full_at" && "$full_at" != "$full_last_ok" ) ]]; then
         full_level=failed
         full_sev=warning
         full_event=pg_backup_full_failed
+      elif (( max_full_age > 86400 && full_age >= max_full_age - 86400 )); then
+        full_level=expiring
+        full_sev=warning
+        full_event=pg_backup_full_expiring
+        full_desc="即将超时，${full_desc}"
       fi
       full_msg="个人版 PG 全备 full 层状态：result=${full_result:-unknown}，最近成功：${full_desc}（上限 $(( max_full_age / 86400 )) 天 / $(( max_full_age / 3600 )) 小时${full_at:+，最近尝试=${full_at}}${full_compress:+，compress=${full_compress}}）。下一步：/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-selfhost-pg-backup.sh status；核对全备实际目的地、配额、部署互斥和 V5SB_FULL_COMPRESS；勿先删除旧副本。"
       host_notify pg_backup_full "$full_level" "$full_sev" "$full_event" "$full_msg"
     fi
+  elif [[ -f "$WATCH_RUN_DIR/watch-host-pg_backup_full" ]]; then
+    host_notify pg_backup_full stale warning pg_backup_full_stale \
+      "个人版 PG 全备 full 层状态缺失。下一步：核对全备定时器和异地目标。"
   fi
 
-  # 3) coreOffsite 异地核心备份异常探针
-  if jq -e '.coreOffsite | type == "object"' "$f" >/dev/null 2>&1; then
-    local offsite_result offsite_last_ok
-    offsite_result="$(jq -r '.coreOffsite.result // empty' "$f" 2>/dev/null || true)"
-    offsite_last_ok="$(jq -r '.coreOffsite.lastOkAt // empty' "$f" 2>/dev/null || true)"
-    if (( alert_over_cap )) && [[ "$offsite_result" == skipped_over_cap || "$offsite_result" == aborted_over_cap ]]; then
-      host_notify pg_backup_offsite over_cap warning pg_backup_offsite_over_cap \
-        "个人版 PG 备份 coreOffsite 触发容量上限：result=${offsite_result}（lastOkAt=${offsite_last_ok:-never}）。下一步：检查 R2 桶配额与旧对象，/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-selfhost-pg-backup.sh status。"
-    elif [[ "$offsite_result" == failed ]]; then
-      host_notify pg_backup_offsite failed warning pg_backup_offsite_failed \
-        "个人版 PG 备份 coreOffsite 上传失败：result=${offsite_result}（lastOkAt=${offsite_last_ok:-never}）。下一步：/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-selfhost-pg-backup.sh status；journalctl -u openclaude-v5-selfhost-pg-backup.service。"
-    elif [[ "$offsite_result" == ok || "$offsite_result" == ok_usage_warn ]]; then
-      host_notify pg_backup_offsite ok info pg_backup_offsite \
-        "个人版 PG 备份 coreOffsite 状态正常（result=${offsite_result}，lastOkAt=${offsite_last_ok:-unknown}）。"
+  # 3) 即使外送已停，旧的 ok 也会到期。结果与时效分别判断，容量静音不能吞掉超时。
+  local offsite_epoch offsite_age
+  local offsite_level=stale offsite_event=pg_backup_offsite_stale offsite_sev=warning
+  local offsite_desc offsite_reason="时效异常"
+  offsite_epoch="$(host_backup_epoch "$offsite_last_ok" || true)"
+  if [[ "$offsite_result" == missing ]]; then
+    offsite_desc="状态缺失"
+  elif [[ -z "$offsite_last_ok" ]]; then
+    offsite_desc="从未成功（lastOkAt 缺失）"
+  elif [[ ! "$offsite_epoch" =~ ^[0-9]+$ ]]; then
+    offsite_desc="lastOkAt 无效"
+  elif (( offsite_epoch > now )); then
+    offsite_desc="lastOkAt 在未来"
+  else
+    offsite_age=$(( now - offsite_epoch ))
+    offsite_desc="最近成功 $(( offsite_age / 3600 )) 小时前，lastOkAt=${offsite_last_ok}"
+    if (( offsite_age > max_offsite_age )); then
+      offsite_desc="超时，${offsite_desc}"
+    else
+      offsite_level=ok
     fi
   fi
+  if [[ "$offsite_result" == skipped_over_cap || "$offsite_result" == aborted_over_cap ]]; then
+    if (( alert_over_cap )); then
+      offsite_reason="触发容量上限"
+      offsite_event=pg_backup_offsite_over_cap
+      if [[ "$offsite_level" == stale ]]; then
+        offsite_level=over_cap_stale
+        offsite_sev=critical
+      else
+        offsite_level=over_cap
+      fi
+    elif [[ "$offsite_level" == ok ]]; then
+      return 0  # 静音不等于恢复
+    fi
+  elif [[ "$offsite_result" == failed ]]; then
+    offsite_reason="上传失败"
+    offsite_event=pg_backup_offsite_failed
+    if [[ "$offsite_level" == stale ]]; then offsite_level=failed_stale; else offsite_level=failed; fi
+  elif [[ "$offsite_level" == ok ]]; then
+    if [[ "$offsite_result" == ok_usage_warn ||
+          ( "$offsite_result" == ok && ( -z "$offsite_at" || "$offsite_at" == "$offsite_last_ok" ) ) ]]; then
+      host_notify pg_backup_offsite ok info pg_backup_offsite \
+        "个人版 PG 备份 coreOffsite 状态正常（result=${offsite_result}，${offsite_desc}）。"
+      return 0
+    fi
+    offsite_level=failed
+    offsite_event=pg_backup_offsite_failed
+    offsite_reason="最近一次外送未确认成功"
+  fi
+  host_notify pg_backup_offsite "$offsite_level" "$offsite_sev" "$offsite_event" \
+    "个人版 PG 备份 coreOffsite ${offsite_reason}：${offsite_desc}（result=${offsite_result:-unknown}，上限 $(( max_offsite_age / 3600 )) 小时）。下一步：核对异地目标、配额及外送配置；journalctl -u openclaude-v5-selfhost-pg-backup.service。"
   return 0
 }
 
