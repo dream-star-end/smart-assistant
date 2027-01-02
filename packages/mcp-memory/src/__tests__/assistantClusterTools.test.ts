@@ -429,6 +429,86 @@ describe('assistant_cluster_* MCP tools', () => {
     assert.deepEqual(recorded.map(r => r.url), Array(3).fill('/api/assistant/cluster'))
   })
 
+  it('experience summaries count UI and customer regressions separately from internal work before truncation', async () => {
+    recorded.length = 0
+    const base = {
+      id: 'issue', ownerNodeId: 'node-radar', kind: 'update', state: 'following', title: 'internal-title',
+      summary: 'internal-summary', nextStep: 'internal-next', evidence: 'internal-evidence', updatedAt: 1000,
+    }
+    const ui = { kind: 'ui', before: '点击菜单保存', after: '底栏一键保存', impact: '少点一次' }
+    const metric = {
+      kind: 'metric', name: '首屏时间', unit: 'ms', before: 1200, after: 1400, target: 1500,
+      better: 'lower', missed: false, regressed: true, impact: '首次打开多等 200 毫秒',
+    }
+    const missed = {
+      ...metric, before: 1800, after: 1700, missed: true, regressed: false, impact: '仍超过目标 200 毫秒',
+    }
+    const stats = { open: 12, following: 4, verify: 1, closed: 1, reports: 51, merged: 5 }
+    nextResponse = () => ({ status: 200, body: {
+      ...makeMockSnapshot(), reviewPolicy: 'experience', outcomeStats: stats,
+      tracking: [{ text: 'internal-watch' }], reports: [{ text: 'internal-report' }],
+      outcomes: [
+        ...Array.from({ length: 12 }, (_, i) => ({ ...base, id: `auto-${i}`, state: 'open', kind: 'alert' })),
+        { ...base, id: 'verify', state: 'verify' },
+        { ...base, id: 'recovered', state: 'closed', review: metric },
+        { ...base, id: 'better', review: { ...metric, regressed: false, before: 1500 } },
+        { ...base, id: 'ui', review: { ...ui, raw: 'internal-raw' } },
+        { ...base, id: 'slower', review: metric },
+        { ...base, id: 'missed', review: missed, ownerNodeId: 'hub' },
+        { ...base, id: 'private', route: 'thread', review: ui },
+      ],
+    } })
+    await withInMemoryClient({}, async client => {
+      const res = await client.callTool({ name: 'assistant_cluster_get', arguments: { outcomesOnly: true } })
+      const digest = parseTextJson(res as any)
+      assert.equal(digest.reviewPolicy, 'experience')
+      assert.equal(digest.reviewCount, 3)
+      assert.equal(digest.backgroundCount, 14)
+      assert.deepEqual(digest.outcomeStats, stats)
+      assert.equal(digest.outcomesTruncated, undefined)
+      const rows = digest.outcomes as Array<Record<string, unknown>>
+      assert.deepEqual(rows.map(r => r.review), [ui, metric, missed])
+      assert.doesNotMatch(JSON.stringify(digest), /internal-|lastSummary|recentLogs|auto-|private/)
+      assert.match(String(digest.orchestratorHint), /技术跟进/)
+    })
+    const overview = parseTextJson(await handleAssistantClusterGet(makeSession(), {}))
+    assert.equal(overview.reviewCount, 3)
+    assert.doesNotMatch(JSON.stringify(overview), /internal-|recentLogs|lastSummary/)
+    const nodes = overview.nodes as Array<Record<string, unknown>>
+    assert.equal(nodes[1]?.pendingApprovalCount, 1, 'separate operation approvals survive')
+    const focused = parseTextJson(await handleAssistantClusterGet(makeSession(), { nodeId: 'node-radar', outcomesOnly: true }))
+    assert.equal(focused.reviewCount, 2)
+    assert.equal(focused.outcomeStats, undefined)
+    const details = parseTextJson(await handleAssistantClusterGet(makeSession(), { includeInternal: true }))
+    assert.equal(details.reviewCount, 3)
+    assert.match(JSON.stringify(details), /internal-report/)
+    assert.equal(details.outcomesTruncated, true)
+    const invalid = await handleAssistantClusterGet(makeSession(), { includeInternal: 'true' })
+    assert.ok('isError' in invalid && invalid.isError)
+    assert.deepEqual(recorded.map(r => r.method), ['GET','GET','GET','GET'])
+  })
+
+  it('quiet experience digest does not promote technical alerts or claims; explicit node detail stays available', async () => {
+    const base = {
+      id: 'storage', state: 'verify', ownerNodeId: 'node-radar', kind: 'alert',
+      title: '磁盘恢复', summary: '建议核对', nextStep: '填写复验证据',
+    }
+    const snap = { ...makeMockSnapshot(), reviewPolicy: 'experience', outcomes: [base] }
+    nextResponse = req => req.url.includes('/runs')
+      ? { status: 200, body: { runs: [], journal: [{ kind: 'alert', text: '技术台账' }] } }
+      : { status: 200, body: snap }
+    const digest = parseTextJson(await handleAssistantClusterGet(makeSession(), { outcomesOnly: true }))
+    assert.equal(digest.reviewCount, 0)
+    assert.equal(digest.backgroundCount, 1)
+    assert.deepEqual(digest.outcomes, [])
+    assert.match(String(digest.orchestratorHint), /例行简报省略/)
+    assert.doesNotMatch(JSON.stringify(digest), /磁盘恢复|填写复验证据|建议核对/)
+    const focused = parseTextJson(await handleAssistantClusterGet(makeSession(), { nodeId: 'node-radar' }))
+    assert.equal(focused.reviewCount, 0)
+    assert.match(JSON.stringify(focused), /磁盘恢复/)
+    assert.deepEqual(focused.reports, [{ kind: 'alert', text: '技术台账' }])
+  })
+
   it('assistant_cluster_get stays fault-tolerant when recentRuns endpoint fails', async () => {
     recorded.length = 0
     nextResponse = (req) => {

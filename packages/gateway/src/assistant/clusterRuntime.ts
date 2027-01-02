@@ -1,5 +1,6 @@
 import type { ClusterBoardLookup } from './clusterBoard.js'
 import type { PendingHandoff } from './clusterHandoffStore.js'
+import { experienceInstructions, experienceSummary } from './clusterExperience.js'
 import { classifyReport } from './clusterJournal.js'
 import { postDutyIssue, recordReport } from './clusterReporting.js'
 import { advanceSlot } from './clusterDuty.js'
@@ -295,11 +296,11 @@ export class AssistantClusterRuntime {
 
   private reportIssue(userId: string, node: ClusterNode, summary: string): void {
     if (node.status === 'paused') return
-    if (!node.isHub && node.reportMode && node.reportMode !== 'handoff') {
+    if (!node.isHub && (this.ports.store.experienceOnly(userId) || (node.reportMode && node.reportMode !== 'handoff'))) {
       postDutyIssue(this.ports,userId,node,summary,this.now())
       return
     }
-    if (!this.ports.notifyMainChat) return
+    if (!this.ports.notifyMainChat || this.ports.store.experienceOnly(userId)) return
     // Do not run another agent or forward raw upstream data to external channels.
     try {
       const queued = this.ports.notifyMainChat({
@@ -430,7 +431,9 @@ export class AssistantClusterRuntime {
       const assigned = input?.triggerKind === 'interval' && !input.trial && !input.conversation
         ? this.ports.store.outcomes.dutyContext(userId,node,this.ports.store.listNodes(userId),this.ports.lookupTickets)
         : ''
-      const context = base + (input?.trial ? '' : this.ports.store.journal.context(userId,node,!!input?.conversation)) + assigned
+      const experience = this.ports.store.experienceOnly(userId) && !input?.trial && !input?.conversation &&
+        !node.isHub && input?.triggerKind !== 'webhook' ? `\n[本人审阅范围]\n${experienceInstructions}` : ''
+      const context = base + (input?.trial ? '' : this.ports.store.journal.context(userId,node,!!input?.conversation,!!experience)) + assigned + experience
 
       if (!skipRiskCheck && this.ports.checkWakeRisk) {
         const risk = await this.ports.checkWakeRisk({ userId, node, prompt: input?.prompt?.trim() || goal, trial: input?.trial, conversation: input?.conversation })
@@ -605,8 +608,9 @@ export class AssistantClusterRuntime {
     const { succeeded, silent, summary: raw } = failedCheck
       ? { succeeded: false, silent: false, summary: '本轮工具调用全部失败，巡检结果未知。请查看岗位执行记录。' }
       : result
-    const classification = classifyReport(raw, mode, talk || !!trial || !succeeded)
-    const summary = classification.text
+    const personal = this.ports.store.experienceOnly(userId)
+    const classification = classifyReport(raw, personal && mode==='handoff' ? 'copy' : mode, talk || !!trial || !succeeded)
+    const summary = personal && classification.topic ? experienceSummary(classification.text) : classification.text
     const finalStatus: Exclude<ClusterRunStatus, 'running'> = !succeeded ? 'error' : silent ? 'silent' : 'completed'
     // Terminal state, journal and direct inbox share the same SQLite connection in production.
     const {node,runId,report} = journal.atomic(() => {
@@ -621,7 +625,7 @@ export class AssistantClusterRuntime {
         (talk || (node.status !== 'paused' && (firstFailure || (succeeded && !silent))))
       const report = publish && node ? recordReport(this.ports,userId,node,{
         kind: talk ? 'reply' : failedCheck ? 'failure' : classification.kind, topic: classification.topic,
-        text: talk && silent ? '本轮无新变化' : summary, at: nowMs, runId: runId ?? fallbackRunId ?? jobId,
+        text: talk && silent ? '本轮无新变化' : classification.text, at: nowMs, runId: runId ?? fallbackRunId ?? jobId,
       }) : undefined
       if (succeeded && node && !talk && !trial && !report?.merged && !node.activeJobId && node.status !== 'paused') {
         stageClusterHandoffs(this.ports.store, {
@@ -647,7 +651,12 @@ export class AssistantClusterRuntime {
         node.logs.filter(l => l.kind === 'done' || l.kind === 'error' || l.kind === 'silent')[1]?.kind !== 'error') {
       this.reportIssue(userId, node, '巡检失败，本轮结果未知。请查看岗位执行记录。')
     }
-    this.maybeNotifyMainChat(userId, nodeId, node, nodeName, succeeded, silent, summary)
+    // Autonomous hub handoffs must not re-broadcast an internal report via
+    // the main chat. Explicit manual requests still get their answer.
+    if (!this.ports.store.experienceOnly(userId) ||
+        (node.isHub && this.ports.store.listNodeRuns(userId,nodeId,1)[0]?.triggerKind === 'manual')) {
+      this.maybeNotifyMainChat(userId, nodeId, node, nodeName, succeeded, silent, summary)
+    }
 
     if (!succeeded) return true
     const allowHub = mode === 'handoff' || (mode === 'escalate' && classification.kind === 'escalate')

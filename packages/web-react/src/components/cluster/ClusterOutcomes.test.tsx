@@ -290,3 +290,161 @@ it("销项时收到并发更新保留复验草稿，须重新核对后才能提�
     evidence,
   });
 });
+
+const experience = { reviewPolicy: "experience" } as const;
+
+const changedUi: ClusterOutcome = {
+  ...alert,
+  review: {
+    kind: "ui",
+    before: "菜单中选择上传",
+    after: "输入框旁新增上传按钮",
+    impact: "发送文件少点一次",
+  },
+};
+
+const slower: ClusterOutcome = {
+  ...alert,
+  review: {
+    kind: "metric",
+    name: "发送成功率",
+    unit: "%",
+    before: 99.8,
+    after: 98.5,
+    better: "higher",
+    regressed: true,
+    missed: true,
+    target: 99.5,
+    impact: "更多消息需要重试",
+  },
+};
+
+it("体验模式：技术记录、恢复复验、已达标的改善不要求用户处理，真实运行异常保留", async () => {
+  const { save, mark } = setup(
+    snapshot(alert, {
+      ...experience,
+      nodes: [
+        { ...node("qa", "质量总监"), status: "error", lastSummary: "内部版本基线" },
+        node("rd", "研发主管"),
+      ],
+      outcomes: [
+        alert,
+        { ...alert, id: "check", state: "verify", title: "已恢复等待核验" },
+        { ...changedUi, state: "closed", id: "past" },
+        {
+          ...alert,
+          id: "better",
+          review: {
+            kind: "metric",
+            name: "打开用时",
+            unit: "秒",
+            before: 3,
+            after: 2,
+            better: "lower",
+            regressed: false,
+            missed: false,
+            impact: "加载更快",
+          },
+        },
+      ],
+    }),
+  );
+  expect(await screen.findByText("暂无需要你确认的变化")).toBeVisible();
+  for (const label of [
+    "内部版本基线",
+    "已恢复等待核验",
+    "回调未送达",
+    "事件跟进中",
+    "加载更快",
+    "发送文件少点一次",
+    "待复验",
+  ]) {
+    expect(screen.queryByText(label)).toBeNull();
+  }
+  expect(screen.getByText("执行失败")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "查看后台记录" }));
+  expect(screen.getByRole("region", { name: "行动清单" })).toHaveTextContent("回调未送达");
+  expect(mark).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("界面前后对比与影响可直接认可，不索要技术复验证据，不代用户建单或唤醒", async () => {
+  const { auth, save, wake, mark } = setup(snapshot(changedUi, experience));
+  save.mockResolvedValue({
+    ok: true,
+    snapshot: snapshot({ ...alert, version: 2, state: "following" }, experience),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /输入框旁新增上传按钮/ }));
+  const detail = within(await screen.findByRole("dialog"));
+  expect(detail.getByText("菜单中选择上传")).toBeVisible();
+  expect(detail.getByText("输入框旁新增上传按钮")).toBeVisible();
+  expect(detail.getByText("发送文件少点一次")).toBeVisible();
+  for (const label of [
+    "责任岗位",
+    "创建任务",
+    "标记待复验",
+    "复验依据",
+    "核对下游回执",
+    "有两条异常回调",
+  ]) {
+    expect(detail.queryByText(label)).toBeNull();
+  }
+  fireEvent.click(detail.getByRole("button", { name: "认可变化" }));
+  expect(await screen.findByText("暂无需要你确认的变化")).toBeVisible();
+  expect(save.mock.calls).toEqual([[auth, { id: "one", expectedVersion: 1, action: "accept" }]]);
+  expect(wake).not.toHaveBeenCalled();
+  expect(mark).not.toHaveBeenCalled();
+});
+
+it("指标退步展示改前改后、百分点与达标差距，继续优化不改任务状态", async () => {
+  const { auth, save, wake } = setup(
+    snapshot(
+      { ...slower, ticket: { identifier: "QA-5", title: "修复", status: "waiting_human" } },
+      experience,
+    ),
+  );
+  save.mockResolvedValue({
+    ok: true,
+    snapshot: snapshot({ ...alert, state: "following", version: 2 }, experience),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /发送成功率：99.8% → 98.5%/ }));
+  const detail = within(await screen.findByRole("dialog"));
+  expect(detail.getByText("减少 1.3 个百分点")).toBeVisible();
+  expect(detail.getByText("目标 ≥ 99.5% · 还差 1 个百分点")).toBeVisible();
+  expect(detail.getByText("更多消息需要重试")).toBeVisible();
+  expect(detail.queryByText("解除关联")).toBeNull();
+  fireEvent.click(detail.getByRole("button", { name: "继续优化" }));
+  expect(await screen.findByText("暂无需要你确认的变化")).toBeVisible();
+  expect(save.mock.calls).toEqual([[auth, { id: "one", expectedVersion: 1, action: "return" }]]);
+  expect(wake).not.toHaveBeenCalled();
+});
+
+it("改善但仍未达标也要展示；版本冲突不得按新版本自动提交", async () => {
+  const missed: ClusterOutcome = {
+    ...alert,
+    review: {
+      kind: "metric",
+      name: "加载用时",
+      unit: "秒",
+      before: 3,
+      after: 2,
+      target: 1,
+      missed: true,
+      regressed: false,
+      better: "lower",
+      impact: "首屏仍需等待",
+    },
+  };
+  const { load, save } = setup(snapshot(missed, experience));
+  fireEvent.click(await screen.findByRole("button", { name: /指标未达标/ }));
+  const detail = within(await screen.findByRole("dialog"));
+  expect(detail.getByText("目标 ≤ 1 秒 · 还差 1 秒")).toBeVisible();
+  load.mockResolvedValue(snapshot({ ...changedUi, version: 2 }, experience));
+  save.mockRejectedValueOnce(
+    Object.assign(new Error("conflict"), { code: "CLUSTER_OUTCOME_CONFLICT" }),
+  );
+  fireEvent.click(detail.getByRole("button", { name: "认可变化" }));
+  expect(await detail.findByRole("button", { name: "返回查看最新变化" })).toBeVisible();
+  expect(detail.queryByText("认可变化")).toBeNull();
+  expect(save).toHaveBeenCalledOnce();
+});

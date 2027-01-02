@@ -1,3 +1,4 @@
+import { ClusterExperienceReviews } from "./ClusterExperienceReviews";
 import { ClusterOutcomes, type OutcomeProps } from "./ClusterOutcomes";
 import { WorkRecord, reportLabel } from "./ClusterReporting";
 import type { AssistantClusterSnapshot, ClusterNode, ClusterEdge } from "@openclaude/protocol/browser";
@@ -89,6 +90,7 @@ function receiptLabel(receipt: Receipt) {
 
 function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const experience = snapshot.reviewPolicy === "experience";
   const nodes = snapshot.nodes.map(node => {
     const edges = snapshot.edges.filter(e => e.fromNodeId === node.id);
     const receipts = snapshot.receipts?.filter(r => r.nodeId === node.id) ?? [];
@@ -96,10 +98,11 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
     const unread = receipts.some(r=>r.directJobId && r.state==="pending");
     const relevant = edges.filter(e=>!snapshot.nodes.some(n=>n.id===e.toNodeId && n.isHub) ||
       !node.reportMode || node.reportMode==="handoff" || node.reportMode==="escalate");
-    const watching = snapshot.outcomes?.length
+    const watching = experience ? false : snapshot.outcomes?.length
       ? snapshot.outcomes.some(r=>r.ownerNodeId===node.id && r.state!=="closed")
       : snapshot.tracking?.some(r=>r.nodeId===node.id && r.kind!=="update");
-    return {node, edges, issue: issueFor(node, relevant) ?? (failed ? "通知未送达" : unread ? "直报待查看" : watching ? "事件跟进中" : null), failed, receipt: receipts[0]};
+    const issue = issueFor(node, relevant) ?? (failed ? "通知未送达" : unread && !experience ? "直报待查看" : watching ? "事件跟进中" : null);
+    return {node, edges, issue, failed, receipt: receipts[0]};
   }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue));
   const attention = nodes.filter(item => item.issue);
   const pending = view === "approval";
@@ -148,11 +151,11 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
                       {gap.message}
                       <span className="mt-1 block text-caption tabular-nums text-muted">跳过记录：{gap.times}</span>
                     </span>}
-                    <span className="mt-1 line-clamp-2 text-meta text-muted [overflow-wrap:anywhere]">{summary}</span>
+                    {(!experience || node.approval) && <span className="mt-1 line-clamp-2 text-meta text-muted [overflow-wrap:anywhere]">{summary}</span>}
                   </span>
                   <span className="flex min-w-0 flex-col gap-1 text-caption tabular-nums text-muted">
                     <span>{scheduleText(node)}</span>
-                    {receipt && <span className={receipt.deliveryFailed ? "text-warning" : undefined}>最近通知 · {receiptLabel(receipt)}</span>}
+                    {receipt && (!experience || receipt.deliveryFailed) && <span className={receipt.deliveryFailed ? "text-warning" : undefined}>最近通知 · {receiptLabel(receipt)}</span>}
                     {failed > 0 && !(receipt?.deliveryFailed && receipt.state === "pending" && failed === 1) &&
                       <span className="text-warning">{failed} 条投递失败，待查看收件箱</span>}
                     <span>{node.lastRunAt ? `上次结束 ${formatClusterTime(node.lastRunAt)} · ` : ""}今日 {node.wakesToday}/{node.maxWakesPerDay} 次</span>
@@ -274,7 +277,11 @@ export function ClusterOverview(props: Props) {
   return (
     <section className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-6" aria-label="值守工作区">
       <div className={`mx-auto max-w-5xl pt-5 sm:pt-8 ${props.snapshot.nodes.length <= 1 ? "pb-64" : "pb-32"}`}>
-        {props.view === "overview" && !!props.snapshot.outcomes?.length && <ClusterOutcomes {...props} />}
+        {props.view === "overview" && props.snapshot.outcomes && (
+          props.snapshot.reviewPolicy === "experience"
+            ? <ClusterExperienceReviews {...props} />
+            : props.snapshot.outcomes.length > 0 && <ClusterOutcomes {...props} />
+        )}
         {props.view === "journal" ? <WorkJournal {...props}/> : props.view === "activity" ? <Events {...props} /> : props.view === "archive" ? <>
           <h2 className="text-title font-semibold">回收站</h2>
           <p className="my-3 text-meta text-muted">移入后停止唤醒，仍占用岗位和连线名额。恢复保留记忆与历史，需手动恢复运行。</p>

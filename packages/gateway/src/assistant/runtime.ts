@@ -944,6 +944,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
           send: createAssistantSendFn(strictBridge, ports),
         }
       : undefined
+  if (coordination) inbox.cluster.enableExperienceReview(coordination.uid)
   const owner: AssistantRoutesIo['owner'] = (userId, id) =>
     ownerWithMasterBridge(masterBridge, gw, inbox, userId, id)
   const allowWorkspaceRootArtifacts = (userId: string) =>

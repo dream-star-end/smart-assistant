@@ -1,3 +1,4 @@
+import type { ExperiencePlan } from './clusterReviewPolicy.js'
 import type Database from 'better-sqlite3'
 import type { ClusterNode, ClusterReportMode, ClusterWorkEntry } from '@openclaude/protocol'
 import { initializeClusterOutcomes, observeClusterReport } from './clusterOutcomes.js'
@@ -79,12 +80,12 @@ export class ClusterJournal {
       WHERE user_id=? AND node_id=? AND run_id=? AND kind='question'`).get(uid,nodeId,runId)
   }
 
-  add(uid: string, entry: Entry): boolean {
-    const write = () => this.appendEntry(uid, entry)
+  add(uid: string, entry: Entry, plan?: ExperiencePlan): boolean {
+    const write = () => this.appendEntry(uid, entry, plan)
     return this.db.inTransaction ? write() : this.atomic(write)
   }
 
-  private appendEntry(uid: string, entry: Entry): boolean {
+  private appendEntry(uid: string, entry: Entry, plan?: ExperiencePlan): boolean {
     const {nodeId,runId,at,kind,topic,route} = entry
     const text = redactTraceText(entry.text, MAX_RUN_SUMMARY_CHARS)
     const wrote = this.db.prepare(`INSERT INTO assistant_cluster_journal
@@ -92,7 +93,7 @@ export class ClusterJournal {
       ON CONFLICT(user_id,node_id,run_id,kind) DO NOTHING`)
       .run(uid,nodeId,runId,at,kind,text,topic ?? null,route)
     if (wrote.changes) {
-      if (route !== 'thread') observeClusterReport(this.db, uid, { ...entry, text, id: Number(wrote.lastInsertRowid) })
+      if (route !== 'thread') observeClusterReport(this.db, uid, { ...entry, text, id: Number(wrote.lastInsertRowid) }, plan)
       this.db.prepare(`DELETE FROM assistant_cluster_journal WHERE user_id=? AND node_id=? AND seq IN
         (SELECT seq FROM assistant_cluster_journal WHERE user_id=? AND node_id=? ORDER BY seq DESC LIMIT -1 OFFSET 60)`)
         .run(uid,nodeId,uid,nodeId)
@@ -154,13 +155,15 @@ export class ClusterJournal {
     return this.db.prepare<[string,string|null,string|null],ClusterWorkEntry>(`SELECT seq AS id,node_id AS nodeId,
       run_id AS runId,at,kind,substr(text,1,240) AS text,topic,route FROM assistant_cluster_watch w
       WHERE user_id=? AND (? IS NULL OR node_id=?) AND kind!='resolved'
+        AND NOT EXISTS (SELECT 1 FROM assistant_cluster_outcomes o WHERE o.user_id=w.user_id
+          AND o.group_key='topic:'||w.topic AND json_extract(o.record,'$.state')='closed')
         AND EXISTS (SELECT 1 FROM assistant_cluster_nodes n WHERE n.user_id=w.user_id AND n.id=w.node_id
           AND COALESCE(n.pause_source,'')!='archive') ORDER BY seq DESC LIMIT 30`).all(uid,nodeId ?? null,nodeId ?? null)
   }
 
-  context(uid: string, node: ClusterNode, conversation: boolean): string {
+  context(uid: string, node: ClusterNode, conversation: boolean, experience = false): string {
     const mode = node.reportMode ?? 'handoff'
-    if (node.isHub || (!conversation && mode === 'handoff')) return ''
+    if (node.isHub || (!conversation && mode === 'handoff' && !experience)) return ''
     const entries = this.list(uid,node.id).filter(e => e.route !== 'merged' && (conversation || e.route !== 'thread'))
     const open = this.tracking(uid,node.id).slice(0,10).map(e=>[e.topic,e.kind,e.text.slice(0,120)])
     const history = entries.slice(0, 6).reverse().map(e =>

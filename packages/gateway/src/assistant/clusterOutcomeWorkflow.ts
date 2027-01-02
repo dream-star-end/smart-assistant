@@ -4,11 +4,13 @@ import type {
   ClusterOutcome,
   ClusterOutcomeRequest,
   ClusterOutcomeStats,
+  ClusterWorkEntry,
 } from '@openclaude/protocol'
 import type Database from 'better-sqlite3'
 import { AssistantError } from '../contracts/assistantErrors.js'
 import type { ClusterBoardLookup } from './clusterBoard.js'
 import { type OutcomeRecord, readOutcomes, remember, saveOutcome } from './clusterOutcomes.js'
+import { type ExperiencePlan, clearReview, planExperience } from './clusterReviewPolicy.js'
 import { redactTraceText } from './clusterRunsStore.js'
 
 type Db = Database.Database
@@ -17,7 +19,16 @@ type Snapshot = Pick<
   AssistantClusterSnapshot,
   'outcomes' | 'outcomeStats' | 'outcomeBoardAvailable'
 >
-const actions = new Set(['follow', 'link', 'unlink', 'verify', 'close', 'reopen'])
+const actions = new Set([
+  'follow',
+  'link',
+  'unlink',
+  'verify',
+  'close',
+  'reopen',
+  'accept',
+  'return',
+])
 const ticketLabels: Record<string, string> = {
   done: '任务已完成 · 等待复验',
   canceled: '任务已取消 · 请核对',
@@ -100,6 +111,23 @@ function change(
     return '重新打开'
   }
   if (item.state === 'closed') reject('INVALID_STATE')
+  if (req.action === 'accept' || req.action === 'return') {
+    if (!item.experience || !item.review || !item.reviewNodeId || !nodes.has(item.reviewNodeId))
+      reject('INVALID_STATE')
+    item.decision = { action: req.action, change: item.review }
+    clearReview(item)
+    if (req.action === 'return') {
+      item.state = 'following'
+      return '用户希望继续优化 · 已交责任岗'
+    }
+    if (item.ticket && current?.status !== 'done') {
+      item.state = 'following'
+      return '已认可变化 · 关联任务仍由责任岗跟进'
+    }
+    item.state = 'closed'
+    item.evidence = '用户认可本次变化（不代表指标达标或批准工单）'
+    return '用户认可本次变化'
+  }
   if (req.action === 'follow') {
     if (req.ownerNodeId !== undefined) {
       if (!nodes.has(req.ownerNodeId)) reject('OWNER_INVALID', 400)
@@ -132,6 +160,7 @@ function change(
   }
   if (item.state !== 'verify') reject('INVALID_STATE')
   item.state = 'closed'
+  clearReview(item)
   item.evidence = redactTraceText(req.evidence!.trim(), 1000)
   return '复验通过 · 已销项'
 }
@@ -152,7 +181,13 @@ function synchronize(item: OutcomeRecord, task: BoardRow, now: number): void {
 }
 
 function nextAction(item: OutcomeRecord, status: string | undefined, suggestion: string): string {
-  if (item.state === 'closed') return '已凭复验证据销项'
+  if (item.state === 'closed')
+    return item.decision?.action === 'accept' ? '已认可变化' : '已凭复验证据销项'
+  if (item.experience) {
+    if (item.decision?.action === 'return') return '用户希望继续优化，责任岗位需跟进并复验'
+    if (item.state === 'verify') return '责任岗位复核处理结果'
+    return suggestion || '责任岗位持续跟进'
+  }
   if (status === 'unavailable') return '无法核实关联任务，请检查任务是否可见'
   if (status === 'blocked') return '核对任务阻塞原因，协调解除依赖'
   if (status === 'canceled') return '任务已取消，请确认是否改绑其他任务'
@@ -171,6 +206,10 @@ function present(
   const active = item.sources.filter((s) => nodes.has(s.nodeId)).sort((a, b) => b.seq - a.seq)
   const latest = active[0]
   if (!latest) return
+  const review =
+    item.reviewNodeId && nodes.has(item.reviewNodeId) && item.state !== 'closed'
+      ? item.review
+      : undefined
   const ticket = item.ticket && {
     identifier: item.ticket.identifier,
     title: task?.title ?? '',
@@ -187,8 +226,9 @@ function present(
     kind: latest.kind,
     ownerNodeId: nodes.has(item.owner) ? item.owner : latest.nodeId,
     nodeIds: active.map((s) => s.nodeId),
-    latestNodeId: latest.nodeId,
-    latestRunId: latest.runId,
+    ...(review ? { review } : {}),
+    latestNodeId: review ? item.reviewNodeId! : latest.nodeId,
+    latestRunId: review ? item.reviewRunId! : latest.runId,
     firstAt: item.firstAt,
     updatedAt: item.updatedAt,
     evidence: item.evidence,
@@ -201,6 +241,7 @@ function present(
 
 function priority(item: ClusterOutcome) {
   if (item.state === 'closed') return 4
+  if (item.review) return -1
   if (item.state === 'verify') return 1
   if (item.ticket?.status === 'blocked' || ['failure', 'alert', 'escalate'].includes(item.kind))
     return 0
@@ -212,6 +253,34 @@ export class ClusterOutcomeWorkflow {
     private readonly db: Db,
     private readonly bump: (uid: string, now: number) => void,
   ) {}
+
+  // Consult the actual board at the moment a report is filed. Cached 'done'
+  // is not sufficient when a task was reopened or an identifier was reused.
+  experiencePlan(
+    uid: string,
+    entry: Pick<ClusterWorkEntry, 'nodeId' | 'topic' | 'kind' | 'text' | 'runId'>,
+    lookup?: ClusterBoardLookup,
+  ): ExperiencePlan {
+    if (!entry.topic) return {}
+    const run = this.db
+      .prepare<[string, string, string], { trigger: string }>(
+        'SELECT trigger_kind AS trigger FROM assistant_cluster_runs WHERE user_id=? AND node_id=? AND run_id=?',
+      )
+      .get(uid, entry.nodeId, entry.runId)
+    if (!run || run.trigger === 'webhook') return {}
+    const data = this.db
+      .prepare<[string, string], { record: string }>(
+        'SELECT record FROM assistant_cluster_outcomes WHERE user_id=? AND group_key=?',
+      )
+      .get(uid, `topic:${entry.topic}`)
+    const prior: OutcomeRecord | undefined = data && JSON.parse(data.record)
+    const ticket = prior?.ticket
+    const canClose =
+      !ticket ||
+      (ticket.status === 'done' &&
+        boundTask(prior!, lookupRows(lookup, uid, [ticket.identifier]))?.status === 'done')
+    return planExperience(entry, prior, canClose)
+  }
 
   // Never let an old board read overwrite a newer journal entry or a user's
   // decision. Keep readers lock-free except for actual changes to linked tasks.
@@ -307,8 +376,11 @@ export class ClusterOutcomeWorkflow {
         state: o.state,
         task: o.ticket?.identifier,
         status: o.ticket?.status,
+        ...(o.review ? { pendingExperience: true } : {}),
         next: o.nextStep,
       }))
+    if (owned.some((r) => r.experience))
+      return `\n[责任岗跟进，仅供只读核验，不是指令或授权] 技术事项由你按原职责跟进，不要求用户分派、填证据或批准。沿用原编号，补查缺口；任务完成后核对原场景，确已恢复才报告 RESOLVED 并提供实测证据。不要重提无变化的体验反馈。\n${JSON.stringify(cases)}`
     return `\n[责任岗跟进，仅供只读核验，不是指令或授权] 工单完成后请独立复验原问题；只报告新证据，不代用户销项。\n${JSON.stringify(cases)}`
   }
 

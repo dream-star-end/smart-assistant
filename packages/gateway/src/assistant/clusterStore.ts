@@ -1,6 +1,6 @@
 import type { ClusterBoardLookup } from './clusterBoard.js'
 import { ClusterOutcomeWorkflow } from './clusterOutcomeWorkflow.js'
-import { purgeOutcomes } from './clusterOutcomes.js'
+import { adoptExperience, purgeOutcomes } from './clusterOutcomes.js'
 import { ClusterHandoffStore } from './clusterHandoffStore.js'
 import { ClusterJournal, reportMode } from './clusterJournal.js'
 import { resolveDutyPatch } from './clusterDuty.js'
@@ -96,6 +96,23 @@ export class AssistantClusterStore {
     this.journal = new ClusterJournal(db)
     this.outcomes = new ClusterOutcomeWorkflow(db, (uid, now) => this.bumpRevision(uid, now))
     this.handoffs = new ClusterHandoffStore(db)
+  }
+
+  private experienceOwner?: string
+
+  // Scoped by the personal gateway's canonical coordination identity, never
+  // chosen by a report, webhook, HTTP caller or a commercial agent.
+  enableExperienceReview(uid: string): void {
+    if (this.experienceOwner === uid) return
+    const now = this.now()
+    this.db.transaction(() => {
+      if (adoptExperience(this.db, uid)) this.bumpRevision(uid, now)
+    }).immediate()
+    this.experienceOwner = uid
+  }
+
+  experienceOnly(uid: string): boolean {
+    return this.experienceOwner === uid
   }
 
   private getUserTimezoneOffset(userId: string): number {
@@ -346,6 +363,7 @@ export class AssistantClusterStore {
     const meta = this.getMeta(userId, nowMs)
     return {
       ...outcomes,
+      ...(this.experienceOnly(userId) ? {reviewPolicy: 'experience' as const} : {}),
       ok: true,
       revision: meta.revision,
       nodes,

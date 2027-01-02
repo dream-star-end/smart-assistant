@@ -1,5 +1,7 @@
 import type { ClusterNode, ClusterWorkEntry } from '@openclaude/protocol'
 import { randomUUID } from 'node:crypto'
+import type { ClusterBoardLookup } from './clusterBoard.js'
+import { experienceText, experienceSummary } from './clusterExperience.js'
 import { reportFingerprint } from './clusterReportFingerprint.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import type { AssistantClusterStore } from './clusterStore.js'
@@ -28,6 +30,7 @@ function postDirect(inbox: AssistantCallbackInbox, uid: string, node: ClusterNod
 }
 
 export interface ReportPorts {
+  lookupTickets?: ClusterBoardLookup
   store: AssistantClusterStore
   inbox: AssistantCallbackInbox
   emitPush?: (userId: string, jobId?: string) => void
@@ -41,14 +44,18 @@ export function recordReport(ports: ReportPorts, uid: string, node: ClusterNode,
   const mode = node.reportMode ?? 'handoff'
   const entry = { ...input, nodeId: node.id }
   const fingerprint = input.topic ? reportFingerprint(input.text) : null
+  const plan = store.experienceOnly(uid) ? store.outcomes.experiencePlan(uid, entry, ports.lookupTickets) : undefined
   const merged = store.journal.repeated(uid, entry, mode, fingerprint)
   const reply = input.kind === 'reply'
-  const notify = !merged && !reply && (input.kind === 'failure' || mode === 'direct' ||
+  const notify = !merged && !reply && (plan
+    ? !!plan.review && (mode === 'direct' || mode === 'escalate')
+    : input.kind === 'failure' || mode === 'direct' ||
     (mode === 'escalate' && input.kind !== 'update'))
   let sent: string | undefined
   if (notify) {
     try {
-      sent = postDirect(inbox,uid,node,input.kind,input.text,input.runId,input.at)
+      sent = postDirect(inbox,uid,node,input.kind,plan?.review ? experienceText(plan.review) : input.text,input.runId,input.at)
+      if (plan) plan.jobId = sent
     } catch (err) {
       // Busy writers can be retried by the existing durable job reconciler. A bad
       // receipt must not pin a worker open or cause an unbounded delivery loop.
@@ -57,9 +64,10 @@ export function recordReport(ports: ReportPorts, uid: string, node: ClusterNode,
       ports.warn?.(err)
     }
   }
-  const route = reply ? 'thread' : merged ? 'merged' : sent ? 'inbox' : notify ? 'held'
+  const route: ClusterWorkEntry['route'] = reply ? 'thread' : merged ? 'merged' : sent ? 'inbox' : notify ? 'held'
     : mode === 'handoff' ? 'handoff' : 'copy'
-  if (store.journal.add(uid, { ...entry, route })) store.journal.follow(uid, { ...entry, route }, mode, fingerprint)
+  const report = { ...entry, route, text: plan && entry.topic ? experienceSummary(input.text) : input.text }
+  if (store.journal.add(uid, report, plan)) store.journal.follow(uid, report, mode, fingerprint)
   if (route === 'held') store.appendNodeLog(uid,node.id,'error','未能写入站内收件箱，报告已保留在岗位台账',input.at)
   return { sent, merged, route }
 }

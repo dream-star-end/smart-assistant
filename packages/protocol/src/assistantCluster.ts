@@ -219,7 +219,16 @@ export interface AssistantClusterStats {
 
 export type ClusterOutcomeState = 'open' | 'following' | 'verify' | 'closed'
 
+// Only the currently outstanding experience decision. Internal work and
+// technical verification are tracked independently from the owner's choice.
+export type ClusterOutcomeReview =
+  | { readonly kind: 'ui'; readonly before: string; readonly after: string; readonly impact: string }
+  | { readonly kind: 'metric'; readonly name: string; readonly unit: string; readonly before: number;
+      readonly after: number; readonly target?: number; readonly better: 'lower' | 'higher';
+      readonly regressed: boolean; readonly missed: boolean; readonly impact: string }
+
 export interface ClusterOutcome {
+  readonly review?: ClusterOutcomeReview
   readonly id: string
   readonly version: number
   readonly topic?: string
@@ -260,7 +269,7 @@ export interface ClusterOutcomeStats {
 export interface ClusterOutcomeRequest {
   readonly id: string
   readonly expectedVersion: number
-  readonly action: 'follow' | 'link' | 'unlink' | 'verify' | 'close' | 'reopen'
+  readonly action: 'follow' | 'link' | 'unlink' | 'verify' | 'close' | 'reopen' | 'accept' | 'return'
   readonly ownerNodeId?: string
   readonly identifier?: string
   readonly evidence?: string
@@ -282,6 +291,7 @@ export interface AssistantClusterSnapshot {
     /** Delivery to the main session failed; the item remains in the inbox. */
     readonly deliveryFailed?: boolean
   }[]
+  readonly reviewPolicy?: 'experience'
   readonly outcomes?: readonly ClusterOutcome[]
   readonly outcomeStats?: ClusterOutcomeStats
   readonly outcomeBoardAvailable?: boolean
