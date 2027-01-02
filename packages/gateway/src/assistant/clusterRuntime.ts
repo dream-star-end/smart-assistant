@@ -227,7 +227,7 @@ export class AssistantClusterRuntime {
       for (const { userId, node } of this.ports.store.listDueIntervalNodes(nowMs)) {
         if (this.stopped) break
         try {
-          await this.processDueNode(userId, node, nowMs)
+          await this.processDueNode(userId, node.id)
         } catch (err) {
           this.ports.warn?.(err)
         }
@@ -247,14 +247,22 @@ export class AssistantClusterRuntime {
     if (this.stopped) return
     await drainClusterHandoffs({
       store: this.ports.store, warn: this.ports.warn, emitPush: this.ports.emitPush,
+      waking: (uid, nid) => this.wakingNodes.has(`${uid}:${nid}`),
       wakeNode: (uid, nid, opts, item) => this.executeWakeNode(uid, nid, opts, false, item),
     }, this.now, () => this.stopped, userId)
   }
 
-  private async processDueNode(userId: string, node: ClusterNode, nowMs: number): Promise<void> {
+  private async processDueNode(userId: string, nodeId: string): Promise<void> {
+    // The due scan can predate another node's async dispatch or a day change.
     const { store } = this.ports
+    const node = store.getNode(userId, nodeId)
+    const nowMs = this.now()
+    if (!node || node.status === 'paused' || node.scheduleMode !== 'interval') return
     const due = node.nextRunAt
-    if (node.scheduleMode !== 'interval' || due === null || due > nowMs) return
+    if (due === null || due > nowMs || this.wakingNodes.has(`${userId}:${nodeId}`)) return
+    // An in-flight relay crossing the due time must yield the next free slot
+    // to this inspection. Keep the persisted due time, even across restarts.
+    if (node.activeJobId && store.getNodeActiveHopDepth(userId, nodeId) > 0) return
     const next = advanceSlot(node.scheduleAnchor ?? due, node.intervalHours, nowMs)
     // Claim this occurrence before awaiting dispatch. Approval is a result, not a retry.
     if (!store.deferNodeNextRun(userId, node.id, next, nowMs, due)) return
@@ -444,7 +452,11 @@ export class AssistantClusterRuntime {
       // invalidates the queued operation. Never dispatch against an obsolete route.
       if (handoff) {
         const current = this.ports.store.getNode(userId, nodeId)
-        if (this.stopped || !current || !this.ports.store.handoffs.pending(handoff)) {
+        const edge = this.ports.store.getEdge(userId, handoff.edgeId)
+        const now = this.now()
+        if (this.stopped || !current || !edge || !this.ports.store.handoffs.pending(handoff) ||
+            handoff.expiresAt <= now || handoff.hopDepth + 1 > edge.maxHops ||
+            this.ports.store.handoffs.waitReason(userId, edge, current, now)) {
           throw new AssistantError(409, 'CLUSTER_HANDOFF_CANCELLED')
         }
         this.assertWakeable(userId, current)
@@ -620,7 +632,7 @@ export class AssistantClusterRuntime {
       const node = this.ports.store.recordNodeTerminal(userId, nodeId, {
         jobId, model: finalModel, status: succeeded ? 'sleep' : 'error', silent, summary, nowMs,
       })
-      const firstFailure = failedCheck && !journal.alreadyReportedFailure(userId, previous, summary)
+      const firstFailure = failedCheck && !journal.alreadyReportedFailure(userId, previous, summary, personal)
       const publish = node && !node.isHub && !trial && !node.activeJobId &&
         (talk || (node.status !== 'paused' && (firstFailure || (succeeded && !silent))))
       const report = publish && node ? recordReport(this.ports,userId,node,{
