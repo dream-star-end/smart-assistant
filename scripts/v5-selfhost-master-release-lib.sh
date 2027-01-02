@@ -369,6 +369,28 @@ build_master_release() {
   }
   master_job_frontend() {
     local tsc_sec
+    # D's attempt log only. Intervals overlap (Vite, proof/pool and tsc);
+    # never add them or treat these observations as a build receipt.
+    local _web_begin="${EPOCHREALTIME:-}" _web_at _dist_reason=no_verified_donor
+    master_web_phase() {
+      local start="${2//[.,]/}" end="${EPOCHREALTIME:-}" elapsed=unknown
+      end="${end//[.,]/}"
+      if [[ "$start" =~ ^[1-9][0-9]{14,16}$ && "$end" =~ ^[1-9][0-9]{14,16}$ ]] && (( end >= start )); then
+        elapsed=$(( (end - start) / 1000 ))
+      fi
+      mlog "web-diag phase=$1 elapsed_ms=$elapsed start_ms=${start%???} $3" || :
+    }
+    master_web_tsc_report() {
+      local file="$MASTER_GATE_TMPDIR/frontend-tsc-sec.diag" line
+      if [[ -f "$MASTER_GATE_TMPDIR/frontend-late-push" ]]; then
+        mlog "web-diag phase=tsc reason=late_push" || :
+      elif [[ -f "$file" && ! -L "$file" ]] && IFS= read -r -n 1536 line 2>/dev/null <"$file" &&
+           [[ "$line" =~ ^elapsed_ms=[0-9]+\ start_ms=[0-9]+\ [a-zA-Z0-9_=.+\ -]+$ ]]; then
+        mlog "web-diag phase=tsc $line" || :
+      else
+        mlog "web-diag phase=tsc reason=unavailable" || :
+      fi
+    }
     t0="$(date +%s)"
     MASTER_FRONTEND_TSC_S=0
     web_key="$(master_web_dist_key "$full_sha" || true)"
@@ -377,18 +399,28 @@ build_master_release() {
       local lookup_rc=0
       web_donor="$(find_web_dist_donor "$web_key" "$staging")" || lookup_rc=$?
       if [[ "$lookup_rc" != 0 && "$lookup_rc" != 1 ]]; then
+        master_web_phase dist "$_web_begin" "reason=copy_failed"
         mlog "复用 web dist 失败或复制后的摘要不符"
         return 1
       fi
       [[ "$lookup_rc" == 0 ]] || web_donor=""
+      [[ -z "$web_donor" ]] || _dist_reason=verified
+    elif [[ -z "$web_key" ]]; then
+      _dist_reason=key_unavailable
+    else
+      _dist_reason=forced
     fi
+    master_web_phase dist "$_web_begin" "reason=$_dist_reason key=${web_key:0:12}"
+    _web_at="${EPOCHREALTIME:-}"
     if [[ -n "$web_donor" ]]; then
       mlog "  web-react 构建输入未变(key=${web_key:0:12})→ 复用 $web_donor 的 dist(摘要已复核)"
       master_seed_frontend_buildinfo "$web_donor" "$staging" || return 1
+      master_web_phase seed_copy "$_web_at" "policy=prefer_donor"
       MASTER_FRONTEND_MODE="reused"
     else
       [[ -n "$web_key" ]] || mlog "  web dist key 取不到 → 照常构建"
       master_seed_frontend_buildinfo "${donor:-}" "$staging" 1 || return 1
+      master_web_phase seed_copy "$_web_at" "policy=freshest"
       local _web_skip_local_tsc=0
       local _web_vite_pid="" _web_vite_done=0 _web_proof_rc=0
       # Always build the local bundle on a dist miss. Only the order of
@@ -396,8 +428,11 @@ build_master_release() {
       master_web_vite() (
         umask 022
         cd "$staging/packages/web-react" || exit 1
+        local began="${EPOCHREALTIME:-}" rc=0
         TMPDIR="$MASTER_GATE_TMPDIR" NODE_OPTIONS="--max-old-space-size=4096" \
-          "$staging/node_modules/.bin/vite" build
+          "$staging/node_modules/.bin/vite" build || rc=$?
+        master_web_phase vite "$began" "rc=$rc"
+        exit "$rc"
       )
       master_web_join_vite() {
         if [[ "$_web_vite_done" == 1 ]]; then return 0; fi
@@ -426,14 +461,18 @@ build_master_release() {
             master_web_vite &
             _web_vite_pid=$!
           fi
+          _web_at="${EPOCHREALTIME:-}"
           "${_web_proof[@]}" --overlap "$MASTER_GATE_TMPDIR/web-push-pending" || _web_proof_rc=$?
+          master_web_phase proof "$_web_at" "probe=initial rc=$_web_proof_rc"
           if [[ "$_web_proof_rc" == 75 && -n "$_web_vite_pid" ]]; then
             # No CI credit until a fresh complete proof after Vite. A
             # still-pending/failed run must compile locally, never retry Vite.
             mlog "  web-react: CI 仅余归类，先完成本地 Vite，再核验完整证据"
             master_web_join_vite || { mlog "staging web-react vite build 失败"; return 1; }
             _web_proof_rc=0
+            _web_at="${EPOCHREALTIME:-}"
             "${_web_proof[@]}" || _web_proof_rc=$?
+            master_web_phase proof "$_web_at" "probe=after_vite rc=$_web_proof_rc"
           fi
           if (( _web_proof_rc == 0 )); then
             _web_skip_local_tsc=1
@@ -455,7 +494,9 @@ build_master_release() {
           _web_vite_pid=$!
         fi
         local _pool_web_rc=0
+        _web_at="${EPOCHREALTIME:-}"
         python3 -I -B "$SCRIPT_DIR/lib/v5-selfhost-pool-web-ts.py" "$REPO_ROOT" "$full_sha" "$staging" || _pool_web_rc=$?
+        master_web_phase pool "$_web_at" "rc=$_pool_web_rc"
         if (( _pool_web_rc == 0 )); then
           _web_skip_local_tsc=1
           _web_pool_verified=1
@@ -476,13 +517,17 @@ build_master_release() {
         master_web_join_vite || { mlog "staging web-react vite build 失败"; return 1; }
       elif [[ "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 && -x "$staging/node_modules/.bin/tsc" && -x "$staging/node_modules/.bin/vite" ]]; then
         mlog "  web-react official build @ staging(tsc -b + vite build, 不碰工作树 dist)"
-        local _tsc_rc=0 _vite_rc=0 _tsc_pid="" _push_id=""
+        local _tsc_rc=0 _vite_rc=0 _tsc_pid="" _push_id="" _slots=unknown _vite_joined="$_web_vite_done"
+        # master_build_job_start's admission budget is a cap, not the
+        # actual overlap. Correlate the vite/tsc start_ms + elapsed_ms.
+        [[ "${limit:-}" =~ ^[23]$ ]] && _slots="$limit"
         local -a _tsc=("$staging/node_modules/.bin/tsc" -b)
         if [[ "$_web_proof_rc" == 76 && -f "$MASTER_GATE_TMPDIR/web-push-pending" ]] &&
            read -r _push_id <"$MASTER_GATE_TMPDIR/web-push-pending" && [[ "$_push_id" =~ ^[1-9][0-9]*$ ]] &&
            [[ "${_tsc[0]}" -ef "$staging/node_modules/typescript/bin/tsc" ]]; then
           _tsc=(python3 -I -B "$SCRIPT_DIR/lib/v5-selfhost-tsc-tail.py" "${_tsc[0]}" "${_web_proof[@]}" --late-push "$_push_id")
         fi
+        _web_at="${EPOCHREALTIME:-}"
         ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
             OC_V5_SELFHOST_TSC_TIMER_FILE="$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
             NODE_OPTIONS="--max-old-space-size=4096 --require=\"$SCRIPT_DIR/lib/v5-selfhost-tsc-timer.cjs\"" \
@@ -490,8 +535,12 @@ build_master_release() {
         _tsc_pid=$!
         master_web_join_vite || _vite_rc=$?
         wait "$_tsc_pid" || _tsc_rc=$?
+        master_web_phase local "$_web_at" "mode=parallel slots=$_slots vite_joined_before_tsc=$_vite_joined tsc_rc=$_tsc_rc vite_rc=$_vite_rc"
+        master_web_tsc_report
         if [[ "$_tsc_rc" == 0 && ! -f "$MASTER_GATE_TMPDIR/frontend-late-push" ]] && declare -F master_save_frontend_buildinfo >/dev/null; then
+          _web_at="${EPOCHREALTIME:-}"
           master_save_frontend_buildinfo "$staging"
+          master_web_phase persist "$_web_at" "mode=parallel"
         fi
         if [[ "$_tsc_rc" != 0 || "$_vite_rc" != 0 ]]; then
           mlog "staging web-react 并行构建失败 (tsc=$_tsc_rc vite=$_vite_rc)"
@@ -499,15 +548,22 @@ build_master_release() {
         fi
       else
         mlog "  web-react official build @ staging(不碰工作树 dist)"
-        if ! ( umask 022 && cd "$staging" && TMPDIR="$MASTER_GATE_TMPDIR" \
+        local _npm_rc=0
+        _web_at="${EPOCHREALTIME:-}"
+        ( umask 022 && cd "$staging" && TMPDIR="$MASTER_GATE_TMPDIR" \
             OC_V5_SELFHOST_TSC_TIMER_FILE="$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
             NODE_OPTIONS="--max-old-space-size=4096 --require=\"$SCRIPT_DIR/lib/v5-selfhost-tsc-timer.cjs\"" \
-            npm run build --workspace packages/web-react ); then
+            npm run build --workspace packages/web-react ) || _npm_rc=$?
+        master_web_phase local "$_web_at" "mode=serial npm_rc=$_npm_rc"
+        master_web_tsc_report
+        if [[ "$_npm_rc" != 0 ]]; then
           mlog "staging web-react 构建失败"
           return 1
         fi
         if declare -F master_save_frontend_buildinfo >/dev/null; then
+          _web_at="${EPOCHREALTIME:-}"
           master_save_frontend_buildinfo "$staging"
+          master_web_phase persist "$_web_at" "mode=serial"
         fi
       fi
       if [[ "$_web_skip_local_tsc" != 1 ]]; then
