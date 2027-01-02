@@ -2045,7 +2045,7 @@ LOCAL_LOG_14="${T14}/local.log"
 SOCK_14="${T14}/guest.sock"
 MEMINFO_4G="${T14}/meminfo.4g"
 
-mkdir -p "$WT14/scripts" "$WT14/packages/web-react" "$WT14/packages/protocol" "$WT14/node_modules/.bin" \
+mkdir -p "$WT14/scripts/lib" "$WT14_OCV5/scripts/lib" "$WT14/packages/web-react" "$WT14/packages/protocol" "$WT14/node_modules/.bin" \
          "$WT14_OCV5/scripts" "$WT14_OCV5/packages/web-react" \
          "$WT14_OTHER/scripts" "$WT14_BADNAME/scripts" "$BIN_14"
 : > "$WT14/.git"
@@ -2057,6 +2057,18 @@ mkdir -p "$WT14/scripts" "$WT14/packages/web-react" "$WT14/packages/protocol" "$
 : > "$WT14_BADNAME/.git"
 : > "$WT14_BADNAME/scripts/v5-build-pool.py"
 ln -s "$WT14" "$WT14_LINK"
+for wt in "$WT14" "$WT14_OCV5"; do
+  cp "$REPO_ROOT/scripts/lib/v5_pool_broker.py" "$wt/scripts/lib/"
+done
+
+# Capture the real logger arguments without depending on (or writing) /dev/log.
+sed 's@\[\[ -S /dev/log \]\]@true@' "$GATE" > "$T14/gate"
+chmod +x "$T14/gate"
+cat > "$BIN_14/logger" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T14/journal"
+EOF
+chmod +x "$BIN_14/logger"
 
 cat > "$MEMINFO_4G" <<'EOF'
 MemTotal:       16384000 kB
@@ -2090,6 +2102,8 @@ MOCK_POOL_PY_14="${T14}/mock-pool-py"
 cat > "$MOCK_POOL_PY_14" <<EOF
 #!/usr/bin/env bash
 printf 'cwd=%s active=%s args=%s\n' "\$PWD" "\${OC_V5_WORKTREE_AUTO_POOL_ACTIVE:-}" "\$*" >> "${POOL_LOG_14}"
+sleep "\${MOCK_POOL_DELAY:-0}"
+printf 'decision %s %s %s 0\\n' "\${MOCK_POOL_STATE:-guest}" "\${MOCK_POOL_RC:-0}" "\${MOCK_POOL_TIMEOUT:-0}"
 exit "\${MOCK_POOL_RC:-0}"
 EOF
 chmod +x "$MOCK_POOL_PY_14"
@@ -2125,7 +2139,7 @@ done
 run_gate_14() {
   local slots="$1" mem="$2" cmd="$3"
   shift 3
-  env -u OC_HOST_GATE_ACTIVE -u CI -u GITHUB_ACTIONS \
+  env -u OC_HOST_GATE_ACTIVE -u OC_HOST_MEDIUM_SLOTS -u CI -u GITHUB_ACTIONS \
     PATH="${BIN_14}:$PATH" \
     OC_HOST_GATE_SLOTS_DIR="$slots" \
     OC_HOST_HEAVY_SLOTS=1 \
@@ -2138,7 +2152,7 @@ run_gate_14() {
     OC_HOST_POOL_PYTHON="$MOCK_POOL_PY_14" \
     "$@" \
     SSH_ORIGINAL_COMMAND="$cmd" \
-    "$GATE"
+    "$T14/gate"
 }
 
 # 14a. Cold web-ts commands bypass busy heavy-1 (0ms slot occupancy)
@@ -2154,8 +2168,8 @@ for web_cmd in \
   plog="$(cat "$POOL_LOG_14")"
   llog="$(cat "$LOCAL_LOG_14")"
   assert_eq "14a: cold web-ts bypasses busy heavy-1 (rc=0) [$web_cmd]" "0" "$rc14"
-  assert_contains "14a: invokes v5-build-pool.py with --host-direct --remote-only --allow-dirty web-ts" \
-    "-I -B ${WT14}/scripts/v5-build-pool.py --host-direct --remote-only --allow-dirty web-ts" "$plog"
+  assert_contains "14a: invokes remote-only gate adapter with web-ts" \
+    "-I -B ${WT14}/scripts/lib/v5_pool_broker.py --gate-precheck web-ts" "$plog"
   assert_contains "14a: runs pool client from worktree cwd" "cwd=${WT14} active=1" "$plog"
   assert_eq "14a: does not invoke local compiler" "" "$llog"
 done
@@ -2170,7 +2184,7 @@ for root_cmd in \
   rc14=0
   run_gate_14 "$SLOTS_14_BUSY" "$MEMINFO_OK" "$root_cmd" >/dev/null 2>&1 || rc14=$?
   assert_eq "14b: cold root-ts bypasses busy heavy-1 (rc=0) [$root_cmd]" "0" "$rc14"
-  assert_contains "14b: dispatches root-ts profile" "--host-direct --remote-only --allow-dirty root-ts" "$(cat "$POOL_LOG_14")"
+  assert_contains "14b: dispatches root-ts profile" "--gate-precheck root-ts" "$(cat "$POOL_LOG_14")"
   assert_eq "14b: does not run local compiler" "" "$(cat "$LOCAL_LOG_14")"
 done
 
@@ -2188,7 +2202,7 @@ rmdir "$WT14/packages/protocol/dist-types"
 rc14_tc=0
 run_gate_14 "$SLOTS_14_BUSY" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck" >/dev/null 2>&1 || rc14_tc=$?
 assert_eq "14c: cold npm run typecheck bypasses busy heavy-1 (rc=0)" "0" "$rc14_tc"
-assert_contains "14c: dispatches typecheck profile" "--host-direct --remote-only --allow-dirty typecheck" "$(cat "$POOL_LOG_14")"
+assert_contains "14c: dispatches typecheck profile" "--gate-precheck typecheck" "$(cat "$POOL_LOG_14")"
 assert_eq "14c: no local npm on pool hit" "" "$(cat "$LOCAL_LOG_14")"
 
 mkdir -p "$WT14/packages/protocol/dist-types"
@@ -2225,29 +2239,82 @@ for split_cmd in \
   rc14_split=0
   out14_split="$(run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_4G" "$split_cmd" 2>/dev/null)" || rc14_split=$?
   assert_eq "14e: split build:web-react succeeds at 4000 MiB (budget downgraded from 6144)" "0" "$rc14_split"
-  assert_contains "14e: ran web-ts in pool first" "--host-direct --remote-only --allow-dirty web-ts" "$(cat "$POOL_LOG_14")"
+  assert_contains "14e: ran web-ts in pool first" "--gate-precheck web-ts" "$(cat "$POOL_LOG_14")"
   assert_contains "14e: rewrote heavy-slot execution to bundle:web-react" "LOCAL_NPM:run bundle:web-react" "$(cat "$LOCAL_LOG_14")"
   assert_not_contains "14e: did not run build:web-react locally after split" "LOCAL_NPM:run build" "$(cat "$LOCAL_LOG_14")"
   assert_contains "14e: stdout reflects bundle:web-react" "local-npm:run bundle:web-react" "$out14_split"
 done
 
-# 14f. Pool exit 75 (busy) and non-zero (2, real TS error) fall back seamlessly to original heavy-1 command
-for fail_rc in 75 2; do
-  : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
-  rc14_fb=0
-  run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck --workspace packages/web-react" MOCK_POOL_RC="$fail_rc" >/dev/null 2>&1 || rc14_fb=$?
-  assert_eq "14f: web-ts pool rc=${fail_rc} falls back to local heavy slot (rc=0)" "0" "$rc14_fb"
-  assert_contains "14f: web-ts attempted pool first (rc=${fail_rc})" "--host-direct --remote-only --allow-dirty web-ts" "$(cat "$POOL_LOG_14")"
-  assert_contains "14f: web-ts executed original local command (rc=${fail_rc})" "LOCAL_NPM:run typecheck --workspace packages/web-react" "$(cat "$LOCAL_LOG_14")"
-  assert_contains "14f: no second remote wait while holding the local slot (rc=${fail_rc})" "REENTRY_GUARD:1" "$(cat "$LOCAL_LOG_14")"
-
-  : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
-  rc14_fbs=0
-  run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run build:web-react" MOCK_POOL_RC="$fail_rc" >/dev/null 2>&1 || rc14_fbs=$?
-  assert_eq "14f: build:web-react pool rc=${fail_rc} falls back to original build:web-react" "0" "$rc14_fbs"
-  assert_contains "14f: build:web-react ran original build:web-react (not bundle)" "LOCAL_NPM:run build:web-react" "$(cat "$LOCAL_LOG_14")"
-  assert_not_contains "14f: build:web-react did NOT rewrite to bundle on pool failure" "bundle:web-react" "$(cat "$LOCAL_LOG_14")"
+# 14f. Only affirmative NOT STARTED is safe to retry. A verified rc=75
+# is indistinguishable from temporary failure by exit status alone.
+for fail_rc in 2 75 124; do
+  for task in "typecheck --workspace packages/web-react" build:web-react; do
+    : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"; : > "$T14/journal"
+    rc=0
+    run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd $WT14 && npm run $task && echo tail" \
+      MOCK_POOL_RC="$fail_rc" >/dev/null 2>&1 || rc=$?
+    assert_eq "14f: guest $task rc=$fail_rc is terminal" "$fail_rc" "$rc"
+    assert_eq "14f: no local replay or bundle" "" "$(cat "$LOCAL_LOG_14")"
+    assert_eq "14f: only one pool invocation" 1 "$(wc -l < "$POOL_LOG_14")"
+    assert_eq "14f: exactly one gate terminal" 1 "$(grep -c 'terminal=1' "$T14/journal" || :)"
+  done
 done
+
+for task in "typecheck --workspace packages/web-react" build:web-react; do
+  : > "$LOCAL_LOG_14"; : > "$T14/journal"
+  rc=0
+  run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd $WT14 && npm run $task" \
+    MOCK_POOL_DELAY=1.1 MOCK_POOL_STATE=not_started MOCK_POOL_RC=75 MOCK_POOL_TIMEOUT=1 \
+    >/dev/null 2>&1 || rc=$?
+  assert_eq "14f: queue timeout before RUN falls back" 0 "$rc"
+  assert_eq "14f: original command exactly once" "REENTRY_GUARD:1"$'\n'"LOCAL_NPM:run $task" "$(cat "$LOCAL_LOG_14")"
+  if awk '
+    { for (i=1;i<=NF;i++) { split($i,k,"="); f[k[1]]=k[2] }
+      if (!key) key=f["op_key"]
+      if (key != f["op_key"] || length(key)!=32 || key !~ /^[0-9a-f]+$/) bad=1
+      if (f["action"]=="admit" && f["wait_sec"]=="0" && f["pre_offload_ms"]>=1050 &&
+          f["e2e_wait_ms"]+0>=f["pre_offload_ms"]+0 && f["joint"]=="3/5") admit++
+      if (f["action"]=="pool_offload_fallback" && f["timed_out"]=="1") fallback++
+      if (f["action"]=="start") started++
+      if (f["action"]=="exit" && f["terminal"]=="1" && f["rc"]=="0") finished++
+      delete f }
+    END { exit (bad || admit!=1 || fallback!=1 || started!=1 || finished!=1) }
+  ' "$T14/journal"; then
+    pass "14f: pre-offload included in e2e, not deducted from wait_sec; one correlated terminal"
+  else
+    fail "14f: timing/operation mismatch: $(cat "$T14/journal")"
+  fi
+done
+
+# Failed preflight followed by a local rejection has no start or success.
+: > "$LOCAL_LOG_14"; : > "$T14/journal"
+rc=0
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_LOW" "cd $WT14 && npm run typecheck" \
+  MOCK_POOL_DELAY=0.2 MOCK_POOL_STATE=not_started MOCK_POOL_RC=75 >/dev/null 2>&1 || rc=$?
+assert_eq "14f: local admission timeout" 75 "$rc"
+assert_eq "14f: rejected fallback never starts" "" "$(cat "$LOCAL_LOG_14")"
+assert_contains "14f: local rejection still has original budget" "wait_sec=1 " "$(cat "$T14/journal")"
+assert_contains "14f: timeout waterline" "route=fallback rc=75 timed_out=1" "$(cat "$T14/journal")"
+if awk '/action=reject / {
+    for (i=1;i<=NF;i++) { split($i,k,"="); f[k[1]]=k[2] }
+    ok=(f["pre_offload_ms"]>=180 && f["e2e_wait_ms"]-f["pre_offload_ms"]>=1000)
+  } END { exit !ok }' "$T14/journal"; then
+  pass "14f: rejection accounts for preflight plus local wait"
+else
+  fail "14f: lost reject timing: $(cat "$T14/journal")"
+fi
+
+# Pin the actual defaults and pressure envelope without opening extra slots.
+sed 's/8192000/5120000/' "$MEMINFO_OK" > "$T14/meminfo.5g"
+for fixture in "$MEMINFO_OK:3:7" "$MEMINFO_4G:1:2" "$T14/meminfo.5g:2:4"; do
+  IFS=: read -r mem budget joint <<< "$fixture"
+  : > "$T14/journal"
+  run_gate_14 "$SLOTS_14_FREE" "$mem" 'OC_HOST_CLASS=heavy true' OC_HOST_HEAVY_SLOTS=3
+  assert_contains "14f: heavy budget $budget / joint $joint" "budget=$budget joint=2/$joint " "$(cat "$T14/journal")"
+done
+: > "$T14/journal"
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" 'OC_HOST_CLASS=medium true'
+assert_contains "14f: default medium cap" "slot=medium-1/2 " "$(cat "$T14/journal")"
 
 # 14g. Opt-outs, safety guards, and --classify purity
 : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
@@ -2266,8 +2333,8 @@ assert_eq "14g: OC_HOST_POOL_PRE_OFFLOAD=0 skips pool" "" "$(cat "$POOL_LOG_14")
 rc14_ocv5=0
 run_gate_14 "$SLOTS_14_BUSY" "$MEMINFO_OK" "cd ${WT14_OCV5} && npm run typecheck --workspace packages/web-react" >/dev/null 2>&1 || rc14_ocv5=$?
 assert_eq "14g: openclaude-v5-* managed worktree offloads and bypasses busy heavy-1 (rc=0)" "0" "$rc14_ocv5"
-assert_contains "14g: openclaude-v5-* invokes v5-build-pool.py with web-ts" \
-  "cwd=${WT14_OCV5} active=1 args=-I -B ${WT14_OCV5}/scripts/v5-build-pool.py --host-direct --remote-only --allow-dirty web-ts" "$(cat "$POOL_LOG_14")"
+assert_contains "14g: openclaude-v5-* invokes gate adapter with web-ts" \
+  "cwd=${WT14_OCV5} active=1 args=-I -B ${WT14_OCV5}/scripts/lib/v5_pool_broker.py --gate-precheck web-ts" "$(cat "$POOL_LOG_14")"
 assert_eq "14g: openclaude-v5-* does not invoke local compiler" "" "$(cat "$LOCAL_LOG_14")"
 
 for guarded_dir in "$WT14_OTHER" "$WT14_BADNAME" "$WT14_LINK"; do
@@ -2282,14 +2349,14 @@ rc14_v=0
 run_gate_14 "$SLOTS_14_BUSY" "$MEMINFO_OK" "cd ${WT14} && npx tsc -b --verbose" >/dev/null 2>&1 || rc14_v=$?
 assert_eq "14g: npx tsc -b --verbose offloads and bypasses busy heavy-1 (rc=0)" "0" "$rc14_v"
 assert_contains "14g: npx tsc -b --verbose invokes pool root-ts" \
-  "--host-direct --remote-only --allow-dirty root-ts" "$(cat "$POOL_LOG_14")"
+  "--gate-precheck root-ts" "$(cat "$POOL_LOG_14")"
 
 : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
 rc14_chain=0
 out14_chain="$(run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck && echo extra-chain" 2>/dev/null)" || rc14_chain=$?
 assert_eq "14g: chained command offloads typecheck then runs tail locally (rc=0)" "0" "$rc14_chain"
 assert_contains "14g: chained command invokes pool typecheck" \
-  "--host-direct --remote-only --allow-dirty typecheck" "$(cat "$POOL_LOG_14")"
+  "--gate-precheck typecheck" "$(cat "$POOL_LOG_14")"
 assert_eq "14g: chained command does not rerun typecheck locally" "" "$(cat "$LOCAL_LOG_14")"
 assert_contains "14g: chained command runs tail segment" "extra-chain" "$out14_chain"
 

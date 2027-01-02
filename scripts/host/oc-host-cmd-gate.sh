@@ -84,6 +84,7 @@ _GATE_PID=$$
 _GATE_PARENT_PID=$PPID
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
+_OP_KEY=""
 _log_syslog() {
   if [[ -S /dev/log ]] && command -v logger >/dev/null 2>&1; then
     # Fixtures may share /dev/log even with private PIDs, slots and SQLite.
@@ -94,7 +95,11 @@ _log_syslog() {
           -z "${OC_HOST_DEPLOY_LOCK_PATH:-}${OC_HOST_LEASE_DB_PATH:-}" ]]; then
       origin=installed
     fi
-    logger -t oc-host-cmd-gate -- "$* reservation_v1=$origin" </dev/null >/dev/null 2>&1 || true
+    local correlation=""
+    if [[ -n "$_OP_KEY" ]]; then
+      correlation=" op_key=$_OP_KEY pre_offload_ms=$_pre_offload_ms"
+    fi
+    logger -t oc-host-cmd-gate -- "$*$correlation reservation_v1=$origin" </dev/null >/dev/null 2>&1 || true
   fi
 }
 
@@ -1912,6 +1917,40 @@ if (( _CLI_CLASSIFY_ONLY )); then
   exit 0
 fi
 
+# Observation only: the local budget still starts at _start_ms below.
+# /proc/uptime is CLOCK_BOOTTIME (10 ms resolution). Never derive the key
+# from an SSH variable, a command, a session, a snapshot or a guest nonce.
+_gate_terminal() {
+  local rc="$1" now action=exit
+  trap - EXIT
+  trap '' INT TERM HUP
+  now=$(_now_ms)
+  if [[ -n "$_pre_pid" ]]; then
+    kill -TERM "$_pre_pid" 2>/dev/null || true
+    wait "$_pre_pid" 2>/dev/null || true
+    _pre_offload_ms=$((now - _pre_begin))
+  fi
+  if [[ "$_phase" == admission && "$_e2e_wait_ms" == - ]]; then
+    _e2e_wait_ms=$((now - _submit_ms))
+  fi
+  if (( _cancelled )); then action=cancel; fi
+  _log_syslog "action=$action terminal=1 class=$_CMD_CLASS job_id=$_JOB_ID phase=$_phase route=$_route rc=$rc timed_out=$_timed_out elapsed_ms=$((now - _submit_ms)) e2e_wait_ms=$_e2e_wait_ms"
+}
+
+if [[ "$_CMD_CLASS" != light ]]; then
+  _JOB_ID="g-${_GATE_PID}-${RANDOM}"
+  _submit_ms=$(_now_ms)
+  read -r _uuid < /proc/sys/kernel/random/uuid || _uuid=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  _OP_KEY=${_uuid//-/}
+  _pre_pid="" _pre_offload_ms=0 _e2e_wait_ms=- _timed_out=0 _cancelled=0
+  _phase=admission _route=local
+  trap '_gate_terminal "$?"' EXIT
+  trap '_cancelled=1; exit 130' INT
+  trap '_cancelled=1; exit 143' TERM
+  trap '_cancelled=1; exit 129' HUP
+  _log_syslog "action=submit terminal=0 class=$_CMD_CLASS job_id=$_JOB_ID submit_ms=$_submit_ms cmd_kind=$_CMD_KIND"
+fi
+
 # OCV5-1657: selectors serialize a single scheduling decision. An inline
 # maintenance drain must not reserve either of them while waiting for a
 # compiler. Catch both direct flock and the FD-redirection form of the
@@ -1982,8 +2021,6 @@ if [[ -n "$_TEST_FAMILY" ]]; then
   fi
 fi
 
-_JOB_ID="g-${_GATE_PID}-${RANDOM}"
-
 # Negative hint for cold sibling compiles. A matching stamp never
 # grants a slot or validates a snapshot. Restrict to literal, single
 # invocations; the original pressure/ledger/FIFO checks remain authoritative.
@@ -1995,10 +2032,18 @@ _tsc_needs_cold_lock() {
        ! -f "$1/packages/$_TSC_PROJECT/dist-types/.tsbuildinfo" ) ]]
 }
 
-# Pre-slot KVM build-pool offload for cold TS checks (0ms heavy-1 occupancy).
-# Runs after authoritative classification + manual_admission_lock, before heavy
-# slot locks or FIFO queueing. Any precondition miss or non-zero pool exit falls
-# through cleanly to the original heavy-slot path without altering behavior.
+_rewrite_pool_command() {
+  _INNER_CMD="$1"
+  if (( _IS_WRAPPER_PAYLOAD )) && [[ -n "${_b64_first:-}" && "$_RAW_CMD" == *"$_b64_first"* ]]; then
+    local _split_b64
+    _split_b64="$(printf '%s' "$_INNER_CMD" | base64 | tr -d '\n\r ')"
+    _RAW_CMD="${_RAW_CMD//"$_b64_first"/$_split_b64}"
+  else
+    _RAW_CMD="$_INNER_CMD"
+  fi
+}
+
+# Before heavy slots or FIFO. Only a confirmed pre-RUN refusal permits replay.
 _try_pre_slot_pool_offload() {
   [[ "$_POOL" == heavy && "${OC_HOST_POOL_PRE_OFFLOAD:-1}" == "1" &&
      "$OC_HOST_DETACH" == "0" ]] || return 0
@@ -2084,20 +2129,59 @@ _try_pre_slot_pool_offload() {
       ;;
   esac
 
+  local adapter="$dir/scripts/lib/v5_pool_broker.py"
+  # Older worktrees have no typed receipt. Do not try their ambiguous
+  # remote-only client, then guess from rc=75 whether the job ran.
+  if [[ ! -f "$adapter" || "$(realpath -e -- "$adapter" 2>/dev/null)" != "$adapter" ]] ||
+      ! grep -q '^def gate_precheck(' "$adapter"; then
+    export OC_V5_WORKTREE_AUTO_POOL_ACTIVE=1
+    _route=fallback
+    _log_syslog "action=pool_offload_fallback reason=no_adapter profile=$profile job_id=$_JOB_ID"
+    return 0
+  fi
   local pool_py="${OC_HOST_POOL_PYTHON:-python3}"
-  local rc=0
-  (
+  local rc=0 fd line state=unknown reported=-1 first_start=0
+  _phase=pool _route=pool
+  _pre_begin=$(_now_ms)
+  _log_syslog "action=pool_attempt profile=$profile job_id=$_JOB_ID"
+  # Read only fixed, bounded tokens, never log arbitrary worktree output.
+  # Keep the adapter PID so HUP/TERM closes its broker response reader.
+  exec {fd}< <(
     cd "$dir" || exit 75
+    export OC_V5_POOL_OP_KEY="$_OP_KEY" OC_V5_WORKTREE_AUTO_POOL_ACTIVE=1
     if [[ -n "${OC_HOST_POOL_SOCK:-}" && -z "${OC_V5_POOL_SOCK:-}" ]]; then
       export OC_V5_POOL_SOCK="$pool_sock"
     fi
     if [[ -n "${OC_HOST_POOL_WORKTREES_DIR:-}" && -z "${OC_V5_POOL_HOST_DIRECT_ROOT:-}" ]]; then
       export OC_V5_POOL_HOST_DIRECT_ROOT="${OC_HOST_POOL_WORKTREES_DIR%/}"
     fi
-    OC_V5_WORKTREE_AUTO_POOL_ACTIVE=1 "$pool_py" -I -B "$dir/scripts/v5-build-pool.py" --host-direct --remote-only --allow-dirty "$profile"
-  ) </dev/null || rc=$?
-
-  if (( rc == 0 )); then
+    exec "$pool_py" -I -B "$adapter" --gate-precheck "$profile" </dev/null
+  )
+  _pre_pid=$!
+  while IFS= read -r -n 160 line <&"$fd"; do
+    if [[ "$line" =~ ^send\ (root-ts|web-ts)\ ([a-f0-9]{32})$ ]]; then
+      _log_syslog "action=pool_send profile=${BASH_REMATCH[1]} attempt_key=${BASH_REMATCH[2]} job_id=$_JOB_ID"
+    elif [[ "$line" =~ ^decision\ (guest|shared|not_started|root-ts|web-ts|unknown|cancelled)\ ([0-9]{1,3})\ ([01])\ ([0-9]{1,15})$ ]]; then
+      state=${BASH_REMATCH[1]} reported=${BASH_REMATCH[2]} _timed_out=${BASH_REMATCH[3]} first_start=${BASH_REMATCH[4]}
+    fi
+  done
+  exec {fd}<&-
+  wait "$_pre_pid" || rc=$?
+  _pre_pid=""
+  _pre_offload_ms=$(( $(_now_ms) - _pre_begin ))
+  if [[ "$reported" != "$rc" ]]; then
+    state=unknown
+    case "$rc" in
+      129|130|143) _cancelled=1 ;;
+      142) _timed_out=1 ;; # adapter alarm, not a verified guest rc
+    esac
+  elif (( 10#$first_start >= _submit_ms )); then
+    # Pure pool: submit -> first RUN handoff, not total proxy time.
+    # A following local phase measures to its own admit/reject instead.
+    _e2e_wait_ms=$((10#$first_start - _submit_ms))
+  fi
+  _route="$state"
+  if (( rc == 0 )) && [[ "$state" == guest || "$state" == shared ]]; then
     if (( split_web_build )) || [[ -n "$tail_cmd" ]]; then
       local rewritten
       if (( split_web_build )); then
@@ -2108,14 +2192,8 @@ _try_pre_slot_pool_offload() {
         _log_syslog "action=pool_offload_chain rc=0 class=heavy profile=${profile} job_id=${_JOB_ID} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
         rewritten="cd $dir && $tail_cmd"
       fi
-      _INNER_CMD="$rewritten"
-      if (( _IS_WRAPPER_PAYLOAD )) && [[ -n "${_b64_first:-}" && "$_RAW_CMD" == *"$_b64_first"* ]]; then
-        local _split_b64
-        _split_b64="$(printf '%s' "$_INNER_CMD" | base64 | tr -d '\n\r ')"
-        _RAW_CMD="${_RAW_CMD//"$_b64_first"/$_split_b64}"
-      else
-        _RAW_CMD="$_INNER_CMD"
-      fi
+      _rewrite_pool_command "$rewritten"
+      _route=split
       _ROOT_TSC_BUDGET=0
       _TS_BUILD=0
       _TEST_FAMILY=""
@@ -2130,14 +2208,31 @@ _try_pre_slot_pool_offload() {
     exit 0
   fi
 
-  # The worktree tsc wrapper is also pool-aware. A fallback must perform
-  # the actual local check, not spend another remote timeout *under* the
-  # heavy lock. This process serves one SSH command; no state crosses jobs.
+  # Even a verified guest 75 is terminal. Never replay an ambiguous RUN,
+  # a cancelled request, a shared failure or an unframed client exit.
+  case "$profile:$state:$rc" in
+    *:not_started:75|typecheck:root-ts:75|typecheck:web-ts:75) ;;
+    *)
+      if [[ "$state" == cancelled ]]; then _cancelled=1; fi
+      if (( rc == 0 )); then rc=75; fi
+      _log_syslog "action=pool_offload_failed profile=$profile job_id=$_JOB_ID outcome=$state rc=$rc timed_out=$_timed_out"
+      exit "$rc"
+      ;;
+  esac
+  if [[ "$state" != not_started ]]; then
+    # Partial typecheck: keep the original heavy reservation but run only
+    # the missing profile. Never downgrade or repeat its completed sibling.
+    local missing="node_modules/.bin/tsc -b"
+    if [[ "$state" == web-ts ]]; then missing="npm run typecheck --workspace packages/web-react"; fi
+    _rewrite_pool_command "cd $dir && $missing${tail_cmd:+ && $tail_cmd}"
+  fi
+  _route=fallback
   export OC_V5_WORKTREE_AUTO_POOL_ACTIVE=1
-  _log_syslog "action=pool_offload_fallback rc=${rc} class=heavy profile=${profile} job_id=${_JOB_ID} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+  _log_syslog "action=pool_offload_fallback rc=$rc class=heavy profile=$profile job_id=$_JOB_ID session=$CALLER_SESSION pid=$_GATE_PID cmd_kind=$_CMD_KIND outcome=$state timed_out=$_timed_out"
   return 0
 }
 _try_pre_slot_pool_offload
+_phase=admission _e2e_wait_ms=-
 
 _cold_tsc_family() {
   local dir kind head="" command project="" config
@@ -2629,12 +2724,11 @@ _on_signal() {
     HUP)  code=129 ;;
     TERM) code=143 ;;
   esac
-  _cleanup
-  trap - EXIT INT TERM HUP
+  _cancelled=1
   exit "$code"
 }
 
-trap '_cleanup' EXIT
+trap '_rc=$?; _cleanup; _gate_terminal "$_rc"' EXIT
 trap '_on_signal INT' INT
 trap '_on_signal TERM' TERM
 trap '_on_signal HUP' HUP
@@ -2708,6 +2802,9 @@ _dump_active_holders() {
   fi
 }
 
+# Emit once even for immediate admission and ordinary slot contention,
+# outside the selector and before (not charged to) the unchanged budget.
+_log_syslog "action=queue class=$_POOL job_id=$_JOB_ID route=$_route"
 _start_ms="$(_now_ms)"
 _deadline_ms=$(( _start_ms + WAIT_TIMEOUT_SEC * 1000 ))
 _absolute_ms=$(( _deadline_ms + RELEASE_GRACE_SEC * 1000 ))
@@ -2721,7 +2818,8 @@ if [[ "$SWAP_BREAKER_ENFORCE" == "1" && "$_POOL" == "heavy" ]]; then
   _avail_mb="$(_read_mem_avail_mb)"
   _swap_pct="$(_read_swap_used_pct)"
   if (( (_swap_pct >= 0 && _swap_pct >= MAX_SWAP_PCT) || (_avail_mb >= 0 && _avail_mb < MIN_AVAIL_MB) )); then
-    _log_syslog "action=reject rc=75 class=${_POOL} reason=swap_breaker job_id=${_JOB_ID} swap_pct=${_swap_pct} max_swap_pct=${MAX_SWAP_PCT} avail_mb=${_avail_mb} min_avail_mb=${MIN_AVAIL_MB} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+    _e2e_wait_ms=$(( $(_now_ms) - _submit_ms ))
+    _log_syslog "action=reject rc=75 class=${_POOL} reason=swap_breaker e2e_wait_ms=$_e2e_wait_ms job_id=${_JOB_ID} swap_pct=${_swap_pct} max_swap_pct=${MAX_SWAP_PCT} avail_mb=${_avail_mb} min_avail_mb=${MIN_AVAIL_MB} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
     {
       printf '[oc-host-cmd-gate] EX_TEMPFAIL (75): heavy scope rejected by swap/memory breaker\n'
       printf '  SwapUsed: %s%% (threshold: %s%%)\n' "$_swap_pct" "$MAX_SWAP_PCT"
@@ -3460,7 +3558,7 @@ _first_attempt=1 _reported_fifo=0
 while true; do
   # The execution watchdog starts only after admission. Do not resurrect
   # a queued SSH request whose parent vanished during a long reservation.
-  if (( _GATE_PARENT_PID > 1 )) && ! kill -0 "$_GATE_PARENT_PID" 2>/dev/null; then exit 143; fi
+  if (( _GATE_PARENT_PID > 1 )) && ! kill -0 "$_GATE_PARENT_PID" 2>/dev/null; then _cancelled=1; exit 143; fi
   _now="$(_now_ms)"
   _account_wait
   if (( _first_attempt || _now < _deadline_ms + _release_ms + _compiler_ms )); then
@@ -3522,8 +3620,10 @@ while true; do
   if (( _now >= _deadline_ms + _release_ms + _compiler_ms )); then
     _timeout=admission
     if (( RELEASE_GRACE_SEC > 0 && _now >= _absolute_ms )); then _timeout=absolute; fi
+    _timed_out=1
+    _e2e_wait_ms=$((_now - _submit_ms))
     _waited_sec=$(( (_now - _start_ms) / 1000 ))
-    _log_syslog "action=reject rc=75 class=${_POOL} reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} avail_mb=${_avail_mb} budget=$_budget mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot min_avail_mb=${MIN_AVAIL_MB} pool=${_POOL} slots=${_POOL_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND} timeout=$_timeout release_ms=$_release_ms compiler_ms=$_compiler_ms tsc_reservation=$_ROOT_TSC_BUDGET"
+    _log_syslog "action=reject rc=75 class=${_POOL} reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} e2e_wait_ms=$_e2e_wait_ms avail_mb=${_avail_mb} budget=$_budget mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot min_avail_mb=${MIN_AVAIL_MB} pool=${_POOL} slots=${_POOL_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND} timeout=$_timeout release_ms=$_release_ms compiler_ms=$_compiler_ms tsc_reservation=$_ROOT_TSC_BUDGET"
     {
       printf '[oc-host-cmd-gate] EX_TEMPFAIL (75): %s command admission timed out after %ss (reason=%s)\n' \
         "$_POOL" "$_waited_sec" "$_wait_reason"
@@ -3567,10 +3667,11 @@ _STARTED_EPOCH="$(_now_epoch)"
 _write_slot_meta
 
 _admit_ms="$(_now_ms)"
+_e2e_wait_ms=$((_admit_ms - _submit_ms))
 _wait_sec=$(( (_admit_ms - _start_ms) / 1000 ))
 _pair_admitted=0
 if [[ -n "$_PAIR_WITH" ]]; then _pair_admitted=1; fi
-_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND} release_ms=$_release_ms compiler_ms=$_compiler_ms tsc_reservation=$_ROOT_TSC_BUDGET compiler_pair=$_pair_admitted heap_mb=$_PAIR_HEAP"
+_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} e2e_wait_ms=$_e2e_wait_ms avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND} release_ms=$_release_ms compiler_ms=$_compiler_ms tsc_reservation=$_ROOT_TSC_BUDGET compiler_pair=$_pair_admitted heap_mb=$_PAIR_HEAP"
 
 # ─── Default NODE_OPTIONS memory guardrail ────────────────────────────────────
 if [[ -n "$_POOL_NODE_MAX_OLD_SPACE_MB" && "${NODE_OPTIONS:-}" != *"--max-old-space-size"* &&
@@ -3694,11 +3795,11 @@ fi
 # Step 4: Release startup latch (child begins executing user command now)
 ( umask 077 && : > "$_READY_FILE" )
 
+_phase=local
+_log_syslog "action=start class=$_POOL job_id=$_JOB_ID route=$_route e2e_wait_ms=$_e2e_wait_ms"
 _child_rc=0
 wait "$_CHILD_PID" || _child_rc=$?
 _CHILD_EXITED=1
 _CHILD_PID=""
 
-_cleanup
-trap - EXIT INT TERM HUP
 exit "$_child_rc"
