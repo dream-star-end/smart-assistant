@@ -12,6 +12,33 @@ CREATE TABLE IF NOT EXISTS release_notice_v1(
  phase TEXT NOT NULL, incident TEXT, sha TEXT, recorded TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE INDEX IF NOT EXISTS release_history_v1 ON release_notice_v1(lease_id,revision);
+-- One immutable fact per scope and proof. The existing notice revision is
+-- the transport cursor, not the release generation or the observer's sequence.
+CREATE TABLE IF NOT EXISTS release_effect_v1(
+ revision INTEGER PRIMARY KEY REFERENCES release_notice_v1(revision),
+ lease_id TEXT NOT NULL REFERENCES release_subscription_v1(lease_id),
+ want TEXT NOT NULL, version INTEGER NOT NULL, generation INTEGER NOT NULL,
+ feature TEXT NOT NULL, scope TEXT NOT NULL,
+ source TEXT NOT NULL CHECK(source IN ('git','runtime','flag','reverse','acceptance')),
+ seq INTEGER NOT NULL CHECK(seq>=0),
+ code TEXT NOT NULL CHECK(code IN ('contained','absent','unknown','policy_required')),
+ activation TEXT NOT NULL CHECK(activation IN ('unverified','active','reverted','disabled')),
+ acceptance TEXT NOT NULL CHECK(acceptance IN ('unverified','passed','failed')),
+ CHECK(activation='active' OR acceptance='unverified'),
+ CHECK((source='git')=(seq=0)),
+ UNIQUE(lease_id,want,feature,scope,version,seq)
+);
+CREATE TRIGGER IF NOT EXISTS release_effect_update_guard_v1 BEFORE UPDATE ON release_effect_v1
+BEGIN SELECT RAISE(ABORT,'immutable release effect'); END;
+CREATE TRIGGER IF NOT EXISTS release_effect_delete_guard_v1 BEFORE DELETE ON release_effect_v1
+BEGIN SELECT RAISE(ABORT,'immutable release effect'); END;
+-- The existing SHA trigger runs on insert, before the fact binds that revision.
+CREATE TRIGGER IF NOT EXISTS release_effect_notice_update_v1 BEFORE UPDATE ON release_notice_v1
+WHEN EXISTS(SELECT 1 FROM release_effect_v1 WHERE revision=OLD.revision)
+BEGIN SELECT RAISE(ABORT,'immutable release notice'); END;
+CREATE TRIGGER IF NOT EXISTS release_effect_notice_delete_v1 BEFORE DELETE ON release_notice_v1
+WHEN EXISTS(SELECT 1 FROM release_effect_v1 WHERE revision=OLD.revision)
+BEGIN SELECT RAISE(ABORT,'immutable release notice'); END;
 -- Freeze the change revision as observed, including after a PR re-lock.
 CREATE TRIGGER IF NOT EXISTS release_revision_v1 AFTER INSERT ON release_notice_v1
 BEGIN

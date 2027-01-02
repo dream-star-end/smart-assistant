@@ -146,7 +146,14 @@ selfhost_mark_dual_slot_recovery_required() { # <reason> [detail]
   local reason="${1:-unknown}" detail="${2:-}" json
   json="$(jq -cn --arg r "$reason" --arg d "$detail" --arg at "$(date -u +%FT%TZ)" \
     '{reason:$r,detail:$d,writtenAt:$at}')" || json="{\"reason\":\"${reason}\"}"
-  selfhost_write_json_atomic "$V5_DUAL_SLOT_RECOVERY_LOCK" "$json" || true
+  if ! selfhost_write_json_atomic "$V5_DUAL_SLOT_RECOVERY_LOCK" "$json" \
+     || [[ ! -f "$V5_DUAL_SLOT_RECOVERY_LOCK" || -L "$V5_DUAL_SLOT_RECOVERY_LOCK" ]] \
+     || ! remote_relay_fsync_path "$V5_DUAL_SLOT_RECOVERY_LOCK" \
+     || ! remote_relay_fsync_path "$(dirname -- "$V5_DUAL_SLOT_RECOVERY_LOCK")" \
+     || [[ "$(cat -- "$V5_DUAL_SLOT_RECOVERY_LOCK")" != "$json" ]]; then
+    selfhost_ds_log "  ✗ recovery_required 锁写入或回读失败 (reason=${reason})"
+    return 79
+  fi
   selfhost_ds_log "  ✗ recovery_required 已持久化锁标记 ${V5_DUAL_SLOT_RECOVERY_LOCK} (reason=${reason})"
 }
 

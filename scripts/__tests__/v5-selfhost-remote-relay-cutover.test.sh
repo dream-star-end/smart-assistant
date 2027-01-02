@@ -493,7 +493,10 @@ remote_relay_write_state_atomic A "rr-A-inst"
 MOCK_RR_MODE="active-fail"
 rc=0; remote_relay_slot_flip || rc=$?
 MOCK_RR_MODE="ready"
-assert_eq "active symlink probe failure returns 1" "1" "$rc"
+assert_eq "active probe also fails after restoring A: fail closed" "79" "$rc"
+[[ -f "$V5_DUAL_SLOT_RECOVERY_LOCK" && "$(cat "$RR_STATE_DIR/B")" == active ]] \
+  && pass "unverified A preserves B and fences recovery" || fail "unverified restore not fenced"
+rm -f -- "$V5_DUAL_SLOT_RECOVERY_LOCK"
 assert_eq "active symlink probe failure rolls symlink back to A" "remote-relay-A.sock" "$(readlink "$V5_REMOTE_RELAY_ACTIVE_SOCK")"
 assert_eq "active symlink probe failure preserves state.json activeSlot=A" "A" "$(jq -r '.activeSlot' "$V5_REMOTE_RELAY_STATE_FILE")"
 
@@ -1441,7 +1444,7 @@ if bash -c '
   t0=$SECONDS
   rc=0; HOTCFG_SAGA_ROLLING_BACK=1 OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC=1900 remote_relay_slot_flip || rc=$?
   (( SECONDS - t0 < 10 ))
-  [[ "$rc" == "1" ]]
+  [[ "$rc" == "79" && -f "$V5_DUAL_SLOT_RECOVERY_LOCK" ]]
 
   # Case D: ownership contradiction in compensation MUST still fail closed rc=79 + recovery lock!
   rm -f -- "$V5_DUAL_SLOT_RECOVERY_LOCK"

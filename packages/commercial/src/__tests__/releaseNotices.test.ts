@@ -594,3 +594,33 @@ test("only older, unattempted backlog may yield; no stale, rolling, deadline or 
   db.exec("UPDATE outbox SET last_error='verify_capacity'; UPDATE train SET status='planned'");
   assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "verify_transition:42" });
 });
+
+test("scoped facts share the cursor and ACL but never expose a full SHA or a raw receipt", t => {
+  const db = fixture();
+  t.after(() => db.close());
+  db.exec(`INSERT INTO release_notice_v1(lease_id,phase) VALUES('r','feature');
+    INSERT INTO release_effect_v1(revision,lease_id,want,version,generation,feature,scope,
+      source,seq,code,activation,acceptance)
+    VALUES(3,'r','abcd1234-private',9,4,'preview','web','flag',2,'contained','disabled','unverified')`);
+  const page = releasePage(db, i, "p", 2);
+  assert.equal(page.length, 1);
+  assert.deepEqual(page[0], {
+    revision: 3, id: "r", phase: "feature", wait: null, recorded: db.prepare(
+      "SELECT recorded FROM release_notice_v1 WHERE revision=3").pluck().get(),
+    policy: "verify", incident: null, ticket: null, sha: "abcd1234", pr: null,
+    version: 9, generation: 4, feature: "preview", scope: "web", source: "flag", seq: 2,
+    code: "contained", activation: "disabled", acceptance: "unverified",
+  });
+  assert.deepEqual(releasePage(db, i, "p", 3), []);
+  assert.deepEqual(releasePage(db, { ...i, uid: "4" }, "p", 2), []);
+  assert.deepEqual(releasePage(db, i, "other", 2), []);
+  assert.deepEqual(releasePage(db, { ...i, sessionId: "other" }, "p", 2), []);
+});
+
+test("a pre-upgrade ledger remains readable without creating the scoped schema", t => {
+  const db = fixture();
+  t.after(() => db.close());
+  db.exec("DROP TABLE release_effect_v1");
+  assert.equal(releasePage(db, i, "p", 0).length, 2);
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='release_effect_v1'").get(), undefined);
+});

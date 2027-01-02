@@ -27,6 +27,8 @@ async function snapshot<T>(read: (db: Database) => T, directory = ledgerRoot, ti
 
 export function releasePage(db: Database, i: Identity, project: string, after: number) {
   // A fresh mount gets the newest page. Reconnects drain forward without gaps.
+  // Old workers can serve the feed before the ledger writer upgrades it.
+  const scoped = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_effect_v1'").get();
   const rows = db.prepare(`SELECT n.revision,n.lease_id AS id,
        CASE WHEN n.phase LIKE 'busy:%' THEN 'busy' ELSE n.phase END AS phase,
        CASE WHEN n.phase IN ('busy:runtime_handoff','busy:verify_capacity','busy:verify_transition',
@@ -35,7 +37,9 @@ export function releasePage(db: Database, i: Identity, project: string, after: n
        s.on_success AS policy, coalesce(l.ticket_ref,p.ticket_ref) AS ticket,
        n.sha,
        p.want_pr AS pr
+       ${scoped ? ",e.version,e.generation,e.feature,e.scope,e.source,e.seq,e.code,e.activation,e.acceptance" : ""}
      FROM release_subscription_v1 s JOIN release_notice_v1 n ON n.lease_id=s.lease_id
+     ${scoped ? "LEFT JOIN release_effect_v1 e ON e.revision=n.revision AND e.lease_id=n.lease_id" : ""}
      LEFT JOIN lease l ON l.id=s.lease_id LEFT JOIN pr_lease p ON p.id=s.lease_id
      WHERE s.uid=? AND s.session_key=? AND s.project=? AND n.revision>?
      ORDER BY n.revision ${after ? "ASC" : "DESC"} LIMIT 50`)
