@@ -158,7 +158,7 @@ export function formatTerminalEventLabel(
 export function checkDownstreamBlock(target: ClusterNode): string | undefined {
   if (target.status === 'paused') return `下游节点「${target.name}」已暂停`
   if (target.isHub && target.status === 'running' && target.activeJobId) return `下游节点「${target.name}」正在运行中`
-  if (target.wakesToday >= target.maxWakesPerDay) {
+  if (target.isHub && target.wakesToday >= target.maxWakesPerDay) {
     return `下游节点「${target.name}」今日唤醒已达上限 (${target.wakesToday}/${target.maxWakesPerDay})`
   }
   return undefined
@@ -175,6 +175,7 @@ export interface ClusterEdgeCascadeDeps {
   readonly store: AssistantClusterStore
   readonly wakeNode: (userId: string, nodeId: string, input: ClusterPromptWakeOptions, item?: PendingHandoff) => Promise<unknown>
   readonly emitPush?: (userId: string, jobId?: string) => void
+  readonly waking?: (uid: string, nodeId: string) => boolean
   readonly hubBlocked?: (reason: string) => void
   readonly warn?: (error: unknown) => void
 }
@@ -214,7 +215,9 @@ function checkEdgeGuardrails(
   nowMs: number,
   runId?: string,
 ): ClusterNode | undefined {
-  if (edge.lastFiredAt !== null && edge.cooldownMinutes > 0 && nowMs - edge.lastFiredAt < edge.cooldownMinutes * 60_000) {
+  // Only the hub uses immediate fallback. Professional edges wait out
+  // transient limits in the durable queue; pause and hop limits remain final.
+  if (edge.toNodeId === CLUSTER_HUB_NODE_ID && edge.lastFiredAt !== null && edge.cooldownMinutes > 0 && nowMs - edge.lastFiredAt < edge.cooldownMinutes * 60_000) {
     const remainMin = Math.max(1, Math.ceil((edge.cooldownMinutes * 60_000 - (nowMs - edge.lastFiredAt)) / 60_000))
     const reason = `冷却期未满（剩余约 ${remainMin} 分钟）`
     recordEdgeBlock(deps, userId, edge, `${nodeName} 触发「${edge.label}」被冷却护栏拦截`, reason, `冷却护栏拦截：${edge.label}（${reason}）`, nowMs, undefined, runId)
@@ -247,8 +250,9 @@ export function stageClusterHandoffs(
     if (edge.toNodeId === CLUSTER_HUB_NODE_ID || (silent && edge.trigger === 'non_silent')) continue
     const target = checkEdgeGuardrails({ store }, userId, edge, nodeName, hopDepth, nowMs, runId)
     if (!target || !store.handoffs.enqueue(edge, input)) continue
-    if (target.activeJobId || waking(target.id)) {
-      const label = `「${target.name}」正在运行，交接已排队，空闲后补送`
+    const wait = store.handoffs.waitReason(userId, edge, target, nowMs) ?? (waking(target.id) ? '正在启动' : undefined)
+    if (wait) {
+      const label = `「${target.name}」${wait}，交接已排队，条件满足后补送`
       store.appendNodeLog(userId, nodeId, 'edge', label, nowMs)
       store.appendRunStep(userId, runId, { kind: 'system', at: nowMs, label }, nowMs)
     }
@@ -259,7 +263,21 @@ export async function drainClusterHandoffs(
   deps: ClusterEdgeCascadeDeps, now: () => number, stopped: () => boolean, uid?: string,
 ): Promise<void> {
   const { store } = deps
-  for (const item of store.handoffs.ready(now(), uid)) {
+  const at = now()
+  for (const item of store.handoffs.expired(at, uid)) {
+    if (stopped()) return
+    const { userId, edgeId, targetId, runId } = item
+    if (deps.waking?.(userId, targetId)) continue
+    store.journal.atomic(() => {
+      if (!store.handoffs.pending(item)) return
+      const edge = store.getEdge(userId, edgeId)
+      store.handoffs.remove(item)
+      if (edge) recordEdgeBlock({ store }, userId, edge, edge.label, '交接已过期，未送达',
+        `交接已过期，未送达：${edge.label}`, at, targetId, runId)
+    })
+    deps.emitPush?.(userId)
+  }
+  for (const item of store.handoffs.ready(at, uid)) {
     if (stopped()) break
     if (!store.handoffs.pending(item)) continue
     const { userId, edgeId, nodeName, hopDepth, runId } = item
@@ -271,7 +289,7 @@ export async function drainClusterHandoffs(
       store.handoffs.remove(item)
       continue
     }
-    if (target.activeJobId) continue
+    if (item.expiresAt <= nowMs || store.handoffs.waitReason(userId, edge, target, nowMs)) continue
     await sendHandoff(deps, edge, target, { ...item, nowMs }, item)
   }
 }

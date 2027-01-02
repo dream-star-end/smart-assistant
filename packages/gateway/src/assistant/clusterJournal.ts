@@ -4,7 +4,7 @@ import type { ClusterNode, ClusterReportMode, ClusterWorkEntry } from '@openclau
 import { initializeClusterOutcomes, observeClusterReport } from './clusterOutcomes.js'
 import { reportFingerprint } from './clusterReportFingerprint.js'
 import { AssistantError } from '../contracts/assistantErrors.js'
-import { MAX_RUN_SUMMARY_CHARS, redactTraceText } from './clusterRunsStore.js'
+import { getNodeRunDetailRow, MAX_RUN_STEPS, MAX_RUN_SUMMARY_CHARS, redactTraceText } from './clusterRunsStore.js'
 
 export function reportMode(value: unknown): ClusterReportMode {
   if (value === undefined) return 'handoff' // older nodes keep their existing topology
@@ -101,12 +101,40 @@ export class ClusterJournal {
     return !!wrote.changes
   }
 
-  alreadyReportedFailure(uid: string, node: ClusterNode, summary: string): boolean {
+  alreadyReportedFailure(uid: string, node: ClusterNode, summary: string, experienceOnly = false): boolean {
     const prior = node.logs.find(l => l.kind === 'done' || l.kind === 'error' || l.kind === 'silent')
     if (prior?.kind !== 'error') return false
     // A trial or a held report must not suppress the first real inbox notice.
     const last = this.list(uid, node.id)[0]
-    return last?.kind === 'failure' && last.route === 'inbox' && last.text === summary
+    if (last?.kind !== 'failure' || last.text !== summary) return false
+    if (!experienceOnly) return last.route === 'inbox'
+    if (last.route !== 'inbox' && last.route !== 'copy' && last.route !== 'handoff') return false
+    if (prior.text !== summary || !node.activeRunId) return false
+
+    // All silent tool failures share a generic summary. Compare the two stored
+    // traces in memory, never copy private diagnostics to the journal or inbox.
+    const evidence = (runId: string) => {
+      const run = getNodeRunDetailRow(this.db, uid, node.id, runId)
+      if (run.status !== 'error' || !run.toolCount || run.steps.length >= MAX_RUN_STEPS) return
+      const tools = run.steps.filter(s => s.kind === 'tool')
+      for (const tool of tools) {
+        if (tool.status !== 'error' || !tool.toolName || !tool.outputPreview?.trim()) return
+        for (const text of [tool.inputSummary, tool.outputPreview]) {
+          if (text?.includes('[REDACTED]') || text?.endsWith('…')) return
+        }
+      }
+      return JSON.stringify([
+        run.triggerKind, run.triggerReason, tools.map(s => [s.toolName, s.inputSummary, s.outputPreview]),
+      ])
+    }
+    try {
+      const previous = evidence(last.runId)
+      return previous !== undefined && previous === evidence(node.activeRunId)
+    } catch (err) {
+      // The rolling trace window may be shorter than the journal.
+      if (err instanceof AssistantError && err.code === 'CLUSTER_RUN_NOT_FOUND') return false
+      throw err
+    }
   }
 
   // Keep outstanding incidents independent of the rolling dialogue. A new phase, evidence

@@ -74,6 +74,47 @@ test('an undelivered check can alert on the next run; repeated alerts stop until
   assert.equal(h.inbox.countUnread(uid), 2)
 })
 
+for (const mode of ['direct', 'handoff'] as const) {
+  test(`personal ${mode}: identical failures share one follow-up; changed evidence and recurrence stay distinct`, async t => {
+    const { runtime, store, node, inbox } = setup(t)
+    store.enableExperienceReview(uid)
+    store.patchNode(uid, node.id, { reportMode: mode })
+    const check = async (output: string, failed = true) => {
+      const run = await runtime.wakeNode(uid, node.id, { triggerKind: 'interval' })
+      emitClusterStreamEventForJob(run.jobId!, {
+        kind: 'block', block: { kind: 'tool_result', toolName: 'Bash', isError: failed, output },
+      })
+      await runtime.onJobTerminal(run.jobId!, { state: 'completed', summary: 'HEARTBEAT_OK' })
+      assert.equal(store.getNodeRunDetail(uid, node.id, run.runId!).status, failed ? 'error' : 'silent')
+      return run.runId
+    }
+    const first = await check('disk unavailable')
+    await check('disk unavailable')
+    const entries = () => store.journal.list(uid, node.id)
+    assert.deepEqual(entries().map(e => [e.runId, e.route]), [[first, mode === 'direct' ? 'copy' : 'handoff']])
+    assert.equal(runtime.getSnapshot(uid).outcomes?.length, 1)
+    const changed = await check('access denied')
+    await check('all clear', false)
+    const recurrence = await check('access denied')
+    assert.deepEqual(entries().map(e => e.runId), [recurrence, changed, first])
+    assert.equal(runtime.getSnapshot(uid).outcomes?.length, 3)
+    assert.equal(inbox.countUnread(uid), 0)
+  })
+}
+
+test('a held failure is not a delivered follow-up after migrating to personal review', async t => {
+  const h = setup(t, false)
+  const check = async () => {
+    const run = await h.runtime.wakeNode(uid, h.node.id, { triggerKind: 'interval' })
+    h.result(run.jobId!, true)
+    await h.runtime.onJobTerminal(run.jobId!, { state: 'completed', summary: 'HEARTBEAT_OK' })
+  }
+  await check()
+  h.store.enableExperienceReview(uid)
+  await check()
+  assert.deepEqual(h.store.journal.list(uid, h.node.id).map(e => e.route), ['copy', 'held'])
+})
+
 test('no tools, successful retry, and a success past the trace cap preserve normal silence; reports remain reports', async t => {
   const h = setup(t)
   const finish = async (results: boolean[], summary = 'HEARTBEAT_OK') => {

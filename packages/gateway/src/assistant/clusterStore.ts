@@ -95,7 +95,7 @@ export class AssistantClusterStore {
     this.db.exec(CLUSTER_WEBHOOK_INDEX_SQL)
     this.journal = new ClusterJournal(db)
     this.outcomes = new ClusterOutcomeWorkflow(db, (uid, now) => this.bumpRevision(uid, now))
-    this.handoffs = new ClusterHandoffStore(db)
+    this.handoffs = new ClusterHandoffStore(db, uid => this.getUserTimezoneOffset(uid), this.now)
   }
 
   private experienceOwner?: string

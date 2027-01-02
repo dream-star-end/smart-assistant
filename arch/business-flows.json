@@ -3222,7 +3222,10 @@
         "岗位汇报",
         "事件跟踪",
         "直报收件箱",
-        "异常升级"
+        "异常升级",
+        "常驻巡检",
+        "岗位接力",
+        "巡检名额"
       ],
       "reads": [],
       "writes": [
@@ -3230,8 +3233,8 @@
       ],
       "journey": "汇报策略与连线 → 事件去重与恢复 → 终态和收件箱对账 → 全局提醒与指定报告已读",
       "identity": "用户 + 岗位 + 运行号 + 事件号 + 收件箱任务号",
-      "expect": "直报只入本人站内一次，知会仅留账；进展不销案，明确恢复后允许复发；仅显式协调按有效连线升级。全局不透露正文，收起不标读",
-      "counterexample": "重复告警、伪造升级、迟到终态不重派；忙锁回滚后仅补一次，缺主会话或永久失败留账但不冒称送达",
+      "expect": "直报只入本人站内一次，知会仅留账；进展不销案，明确恢复后允许复发；仅显式协调按有效连线升级。全局不透露正文，收起不标读；专业岗接力为定时巡检留出当日名额，冷却或繁忙后按原线索补送",
+      "counterexample": "重复告警、伪造升级、迟到终态不重派；忙锁回滚后仅补一次，缺主会话或永久失败留账但不冒称送达；跨日补送不挤占巡检、过期不重放、工具全败不报正常",
       "targets": [
         "policy",
         "reconcile",
@@ -3243,6 +3246,8 @@
         "packages/gateway/src/assistant/clusterStore.ts",
         "packages/gateway/src/assistant/clusterReporting.ts",
         "packages/gateway/src/assistant/clusterCommand.ts",
+        "packages/gateway/src/assistant/clusterHandoffStore.ts",
+        "packages/gateway/src/assistant/clusterWakeBudget.ts",
         "packages/gateway/src/assistant/clusterHttp.ts",
         "packages/gateway/src/assistant/callbackInbox.ts"
       ],
@@ -3269,6 +3274,10 @@
       ],
       "tests": [
         "packages/gateway/src/assistant/__tests__/clusterRuntime.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterWakeBudget.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterCadence.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterBusyHandoff.test.ts",
+        "packages/gateway/src/assistant/__tests__/clusterSilentEvidence.test.ts",
         "packages/gateway/src/assistant/__tests__/clusterRoutes.test.ts",
         "packages/web-react/src/components/cluster/AssistantClusterWorkspace.test.tsx",
         "packages/mcp-memory/src/__tests__/assistantClusterTools.test.ts",
