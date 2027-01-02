@@ -780,6 +780,7 @@ export type {
   AssistantClusterSnapshot,
   AssistantClusterStats,
   ClusterCommandRequest,
+  ClusterOutcome, ClusterOutcomeState, ClusterOutcomeRequest, ClusterOutcomeStats,
   ClusterEdge,
   ClusterEdgeHistoryEntry,
   ClusterEdgeTrigger,

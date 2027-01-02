@@ -695,6 +695,11 @@ export async function executeAssistantAction(
   body: Body,
   signed: DelegateContextClaims | null,
 ): Promise<unknown> {
+  // Verification is a user attestation. Never interpret signed agent calls or
+  // natural-language commands as permission to mutate an outcome.
+  if (signed && action === 'clusterCommand' && Object.hasOwn(body, 'outcome')) {
+    throw new AssistantError(403, 'USER_CONFIRMATION_REQUIRED')
+  }
   if (signed && !isAssistantOrchestratorSession(signed.sessionKey)) {
     const scoped = scopePersonalCoordination(io, signed, userId, action, id)
     const parent = await authorizeAndResolveParent(action, scoped, signed, userId, body, id)

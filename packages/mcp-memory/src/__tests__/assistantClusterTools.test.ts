@@ -330,6 +330,105 @@ describe('assistant_cluster_* MCP tools', () => {
     assert.equal(recorded[2]!.url, '/api/assistant/cluster/nodes/node-radar/runs?limit=5')
   })
 
+  it('shows scoped, bounded event summaries before raw reports, with counts independent of the preview', async () => {
+    recorded.length = 0
+    const item = {
+      id: 'progress', state: 'following', kind: 'update', ownerNodeId: 'node-radar',
+      nodeIds: ['node-radar'], latestNodeId: 'node-radar', latestRunId: 'run-3',
+      title: '待确认', summary: '日常跟踪', nextStep: '检查回执', count: 5, merged: 3, updatedAt: 50,
+    }
+    const outcomes = [
+      ...Array.from({ length: 10 }, (_, k) => ({ ...item, id: `old-${k}`, state: 'closed', updatedAt: 400 + k })),
+      item,
+      { ...item, id: 'urgent', kind: 'alert', state: 'open', title: '容量告警', updatedAt: 1,
+        topic: 'disk-1', summary: '剩余空间不足'.repeat(120), evidence: '容量 95%',
+        history: [{ text: 'internal-history' }], raw: 'internal-raw',
+        ticket: { identifier: 'OPS-7', status: 'in_progress', body: 'internal-ticket-body' } },
+      { ...item, id: 'question', kind: 'question', title: 'internal-question' },
+      { ...item, id: 'reply', kind: 'reply', title: 'internal-reply' },
+    ]
+    const totals = { open: 1, following: 1, verify: 0, closed: 10, reports: 20, merged: 6 }
+    nextResponse = () => ({ status: 200, body: {
+      ...makeMockSnapshot(), outcomes, outcomeStats: { ...totals, hidden: 'internal-debug' },
+      reports: [{ route: 'thread', text: 'internal-thread' }],
+      tracking: [{ kind: 'reply', text: 'internal-reply' }],
+    } })
+    const result = parseTextJson(await handleAssistantClusterGet(makeSession(), {}))
+    assert.deepEqual(result.outcomeStats, totals)
+    const digest = result.outcomes as Array<Record<string, unknown>>
+    assert.equal(digest.length, 10)
+    assert.equal(result.outcomesTruncated, true)
+    assert.deepEqual(digest.slice(0, 2).map(o => o.id), ['urgent', 'progress'])
+    assert.equal(digest[0]?.ownerName, makeMockSnapshot().nodes[1]?.name)
+    assert.equal(digest[0]?.latestRunId, 'run-3')
+    assert.equal(digest[0]?.nextStep, '检查回执')
+    assert.equal(digest[0]?.evidence, '容量 95%')
+    assert.ok(String(digest[0]?.summary).length <= 240)
+    assert.deepEqual(digest[0]?.ticket, { identifier: 'OPS-7', status: 'in_progress' })
+    assert.doesNotMatch(JSON.stringify(result), /internal-/)
+    assert.deepEqual(recorded.map(r => r.method), ['GET'])
+  })
+
+  it('focus includes owned and contributing events, without unrelated events, thread runs or global counts', async () => {
+    const base = {
+      id: 'owned', state: 'verify', kind: 'resolved', ownerNodeId: 'node-radar', title: '复验',
+      latestNodeId: 'hub', latestRunId: 'run-93', nodeIds: ['hub'], updatedAt: 70,
+    }
+    nextResponse = (req) => req.url.includes('/runs') ? { status: 200, body: {
+      runs: [{ runId: 'public' }, { runId: 'dm', summary: 'hidden-discussion' }],
+      journal: [{ runId: 'dm', kind: 'reply', route: 'thread', text: 'hidden-reply' }],
+    } } : { status: 200, body: {
+      ...makeMockSnapshot(), outcomeStats: { open: 50, reports: 50 },
+      outcomes: [base, { ...base, id: 'cross', ownerNodeId: 'hub', nodeIds: ['hub','node-radar'] },
+        { ...base, id: 'hidden-unrelated', ownerNodeId: 'hub' }],
+    } }
+    const focused = parseTextJson(await handleAssistantClusterGet(makeSession(), { nodeId: 'node-radar' }))
+    const digest = focused.outcomes as Array<Record<string, unknown>>
+    assert.deepEqual(digest.map(o => o.id), ['owned', 'cross'])
+    assert.equal(focused.outcomeStats, undefined)
+    assert.deepEqual(focused.recentRuns, [{ runId: 'public' }])
+    assert.doesNotMatch(JSON.stringify(focused), /hidden-/)
+    nextResponse = () => ({ status: 200, body: makeMockSnapshot() })
+    assert.equal(parseTextJson(await handleAssistantClusterGet(makeSession(), {})).outcomes, undefined)
+  })
+
+  it('outcomesOnly uses one scoped read with cumulative and first/latest time semantics, no raw logs or actor data', async () => {
+    recorded.length = 0
+    const snap = makeMockSnapshot()
+    nextResponse = () => ({ status: 200, body: {
+      ...snap,
+      outcomes: [{ id: 'alert', kind: 'alert', state: 'following', ownerNodeId: 'node-radar', nodeIds: ['node-radar'],
+        firstAt: 1000, updatedAt: 2000, summary: '证据 Bearer internal-sensitive', latestRunId: 'run-9' }],
+      outcomeStats: { open: 0, following: 1, verify: 0, closed: 0, reports: 4, merged: 2 },
+      reports: [{ text: 'internal-report' }], tracking: [{ text: 'internal-tracking' }],
+    } })
+    await withInMemoryClient({}, async client => {
+      const response = await client.callTool({ name: 'assistant_cluster_get', arguments: { outcomesOnly: true } })
+      const result = parseTextJson(response as any)
+      assert.equal(result.outcomesAvailable, true)
+      assert.equal((result.outcomeStats as Record<string, number>).reports, 4)
+      assert.match(String(result.orchestratorHint), /累计/)
+      const [entry] = result.outcomes as Array<Record<string, unknown>>
+      assert.equal(entry!.firstAt, 1000)
+      assert.equal(entry!.updatedAt, 2000)
+      assert.doesNotMatch(JSON.stringify(result), /internal-|recentLogs|lastSummary|connectedEdges|memory/)
+      const one = parseTextJson(await handleAssistantClusterGet(makeSession(), { outcomesOnly: true, nodeId: 'node-radar' }))
+      assert.equal(one.focusedNodeId, 'node-radar')
+      assert.equal(one.outcomeStats, undefined)
+      assert.equal(one.node, undefined)
+      assert.equal(one.recentRuns, undefined)
+    })
+    nextResponse = () => ({ status: 200, body: snap })
+    const legacy = parseTextJson(await handleAssistantClusterGet(makeSession(), { outcomesOnly: true }))
+    assert.equal(legacy.outcomesAvailable, false)
+    assert.equal(legacy.outcomes, undefined)
+    assert.equal(legacy.outcomeStats, undefined)
+    assert.equal(legacy.nodes, undefined)
+    const invalid = await handleAssistantClusterGet(makeSession(), { outcomesOnly: 'true' })
+    assert.ok('isError' in invalid && invalid.isError)
+    assert.deepEqual(recorded.map(r => r.url), Array(3).fill('/api/assistant/cluster'))
+  })
+
   it('assistant_cluster_get stays fault-tolerant when recentRuns endpoint fails', async () => {
     recorded.length = 0
     nextResponse = (req) => {

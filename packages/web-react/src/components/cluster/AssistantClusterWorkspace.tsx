@@ -599,6 +599,7 @@ export function AssistantClusterWorkspace({
     ws.setCreateModalOpen(true);
   };
   const overview = ws.snapshot && {
+    auth, runMutation: ws.runMutation,
     snapshot: ws.snapshot, view, syncedAt: ws.syncedAt, error: ws.error, busy: ws.busyAction || !!ws.error,
     onView: (next: DutyView) => {
       closeInspector();

@@ -1,3 +1,4 @@
+import { ClusterOutcomes, type OutcomeProps } from "./ClusterOutcomes";
 import { WorkRecord, reportLabel } from "./ClusterReporting";
 import type { AssistantClusterSnapshot, ClusterNode, ClusterEdge } from "@openclaude/protocol/browser";
 import { Activity, ArrowRight, ChevronRight, Plus, RefreshCw } from "lucide-react";
@@ -8,18 +9,13 @@ import { formatClusterTime } from "./ClusterInspectorChrome";
 
 export type DutyView = "overview" | "canvas" | "activity" | "journal" | "approval" | "archive";
 
-interface Props {
-  snapshot: AssistantClusterSnapshot;
+interface Props extends OutcomeProps {
   view: DutyView;
   syncedAt: number | null;
   error: string | null;
-  busy: boolean;
   onView: (view: DutyView) => void;
-  onNode: (id: string) => void;
   onEdge: (id: string) => void;
   onCreate: () => void;
-  onRefresh: () => void;
-  onRead: (jobId: string) => void;
   onRestore: (id: string) => void;
   onPurge: (id: string) => void;
 }
@@ -100,7 +96,9 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
     const unread = receipts.some(r=>r.directJobId && r.state==="pending");
     const relevant = edges.filter(e=>!snapshot.nodes.some(n=>n.id===e.toNodeId && n.isHub) ||
       !node.reportMode || node.reportMode==="handoff" || node.reportMode==="escalate");
-    const watching = snapshot.tracking?.some(r=>r.nodeId===node.id && r.kind!=="update");
+    const watching = snapshot.outcomes?.length
+      ? snapshot.outcomes.some(r=>r.ownerNodeId===node.id && r.state!=="closed")
+      : snapshot.tracking?.some(r=>r.nodeId===node.id && r.kind!=="update");
     return {node, edges, issue: issueFor(node, relevant) ?? (failed ? "通知未送达" : unread ? "直报待查看" : watching ? "事件跟进中" : null), failed, receipt: receipts[0]};
   }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue));
   const attention = nodes.filter(item => item.issue);
@@ -190,7 +188,7 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
 
 function WorkJournal({snapshot,onNode,onRead,busy}: Props) {
   const [filter,setFilter] = useState("");
-  const tracking = (snapshot.tracking ?? []).filter(r=>!filter || r.nodeId===filter);
+  const tracking = snapshot.outcomes?.length ? [] : (snapshot.tracking ?? []).filter(r=>!filter || r.nodeId===filter);
   const records = (snapshot.reports ?? []).filter(r=>!filter || r.nodeId===filter);
   const inbox = (snapshot.receipts ?? []).filter(r=>r.directJobId && r.state==="pending" && (!filter || r.nodeId===filter));
   const name = (id:string)=>snapshot.nodes.find(n=>n.id===id)?.name ?? "历史岗位";
@@ -276,6 +274,7 @@ export function ClusterOverview(props: Props) {
   return (
     <section className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-6" aria-label="值守工作区">
       <div className={`mx-auto max-w-5xl pt-5 sm:pt-8 ${props.snapshot.nodes.length <= 1 ? "pb-64" : "pb-32"}`}>
+        {props.view === "overview" && !!props.snapshot.outcomes?.length && <ClusterOutcomes {...props} />}
         {props.view === "journal" ? <WorkJournal {...props}/> : props.view === "activity" ? <Events {...props} /> : props.view === "archive" ? <>
           <h2 className="text-title font-semibold">回收站</h2>
           <p className="my-3 text-meta text-muted">移入后停止唤醒，仍占用岗位和连线名额。恢复保留记忆与历史，需手动恢复运行。</p>

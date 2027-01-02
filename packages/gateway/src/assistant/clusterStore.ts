@@ -1,3 +1,6 @@
+import type { ClusterBoardLookup } from './clusterBoard.js'
+import { ClusterOutcomeWorkflow } from './clusterOutcomeWorkflow.js'
+import { purgeOutcomes } from './clusterOutcomes.js'
 import { ClusterHandoffStore } from './clusterHandoffStore.js'
 import { ClusterJournal, reportMode } from './clusterJournal.js'
 import { resolveDutyPatch } from './clusterDuty.js'
@@ -73,6 +76,7 @@ export type AppendClusterLiveEventInput = Omit<ClusterLiveEvent, 'id' | 'at'> & 
 
 export class AssistantClusterStore {
   readonly journal: ClusterJournal
+  readonly outcomes: ClusterOutcomeWorkflow
   readonly handoffs: ClusterHandoffStore
   private readonly now: () => number
 
@@ -90,6 +94,7 @@ export class AssistantClusterStore {
     }
     this.db.exec(CLUSTER_WEBHOOK_INDEX_SQL)
     this.journal = new ClusterJournal(db)
+    this.outcomes = new ClusterOutcomeWorkflow(db, (uid, now) => this.bumpRevision(uid, now))
     this.handoffs = new ClusterHandoffStore(db)
   }
 
@@ -313,6 +318,7 @@ export class AssistantClusterStore {
     opts?: {
       approvals?: Map<string, ClusterNodeApproval>
       approvalCounts?: Map<string, number>
+      lookupTickets?: ClusterBoardLookup
       totalApprovalCount?: number
     },
   ): AssistantClusterSnapshot {
@@ -336,8 +342,10 @@ export class AssistantClusterStore {
          FROM assistant_cluster_events WHERE user_id=? ORDER BY at DESC, rowid DESC LIMIT ?`,
       )
       .all(userId, SNAPSHOT_RECENT_EVENTS_LIMIT)
+    const outcomes = this.outcomes.snapshot(userId, nodes, nowMs, opts?.lookupTickets)
     const meta = this.getMeta(userId, nowMs)
     return {
+      ...outcomes,
       ok: true,
       revision: meta.revision,
       nodes,
@@ -481,6 +489,7 @@ export class AssistantClusterStore {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM assistant_cluster_edges WHERE user_id=? AND (from_node_id=? OR to_node_id=?)').run(userId, nodeId, nodeId)
       this.journal.purge(userId, nodeId)
+      purgeOutcomes(this.db, userId, nodeId)
       deleteNodeRunRows(this.db, userId, nodeId)
       this.db.prepare('DELETE FROM assistant_cluster_nodes WHERE user_id=? AND id=?').run(userId, nodeId)
       this.bumpRevision(userId, nowMs)

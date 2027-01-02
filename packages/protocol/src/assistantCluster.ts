@@ -217,6 +217,55 @@ export interface AssistantClusterStats {
   readonly dailyBudgetCap: number
 }
 
+export type ClusterOutcomeState = 'open' | 'following' | 'verify' | 'closed'
+
+export interface ClusterOutcome {
+  readonly id: string
+  readonly version: number
+  readonly topic?: string
+  readonly title: string
+  readonly summary: string
+  readonly nextStep: string
+  readonly state: ClusterOutcomeState
+  readonly kind: ClusterWorkEntry['kind']
+  readonly ownerNodeId: string
+  readonly nodeIds: readonly string[]
+  readonly latestNodeId: string
+  readonly latestRunId: string
+  readonly firstAt: number
+  readonly updatedAt: number
+  readonly count: number
+  readonly merged: number
+  readonly evidence?: string
+  readonly ticket?: { readonly identifier: string; readonly title: string; readonly status: string }
+  readonly history: readonly {
+    readonly at: number
+    readonly label: string
+    readonly nodeId?: string
+    readonly runId?: string
+    readonly text?: string
+  }[]
+}
+
+export interface ClusterOutcomeStats {
+  readonly open: number
+  readonly following: number
+  readonly verify: number
+  readonly closed: number
+  readonly reports: number
+  readonly merged: number
+}
+
+/** An explicit owner command, not a model-generated report or an instruction to mutate a ticket. */
+export interface ClusterOutcomeRequest {
+  readonly id: string
+  readonly expectedVersion: number
+  readonly action: 'follow' | 'link' | 'unlink' | 'verify' | 'close' | 'reopen'
+  readonly ownerNodeId?: string
+  readonly identifier?: string
+  readonly evidence?: string
+}
+
 export interface AssistantClusterSnapshot {
   readonly ok: true
   readonly revision: number
@@ -233,6 +282,9 @@ export interface AssistantClusterSnapshot {
     /** Delivery to the main session failed; the item remains in the inbox. */
     readonly deliveryFailed?: boolean
   }[]
+  readonly outcomes?: readonly ClusterOutcome[]
+  readonly outcomeStats?: ClusterOutcomeStats
+  readonly outcomeBoardAvailable?: boolean
   readonly reports?: readonly ClusterWorkEntry[]
   readonly tracking?: readonly ClusterWorkEntry[]
   readonly archivedNodes?: readonly Pick<ClusterNode, 'id' | 'name'>[]

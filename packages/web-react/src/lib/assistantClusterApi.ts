@@ -4,6 +4,7 @@ import type {
   AssistantConfirmationResolveRequest,
   AssistantConfirmationResolveResponse,
   ClusterCommandRequest,
+  ClusterOutcomeRequest,
   ClusterNodeRunDetailResponse,
   ClusterNodeRunsListResponse,
   ClusterNodeWebhookResponse,
@@ -277,4 +278,15 @@ export function fetchClusterNodeRunDetail(
       signal: timeoutSignal(),
     },
   );
+}
+
+export function updateClusterOutcome(
+  auth: AuthSession,
+  outcome: ClusterOutcomeRequest,
+): Promise<AssistantClusterMutateResponse> {
+  return fetchAuthenticatedJson<AssistantClusterMutateResponse>(auth, "/api/assistant/cluster/command", {
+    method: "POST",
+    body: JSON.stringify({ outcome }),
+    signal: timeoutSignal(),
+  });
 }

@@ -1888,6 +1888,42 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     expect(within(dialogMissing).queryByTestId('assistant-prefs-routing-summary')).toBeNull()
   })
 
+  it('集群入口从未读直报恢复静默标记，不泄露正文、误算普通通知或代为已读', async () => {
+    const onOpenCluster = vi.fn()
+    const handlers = props()
+    const item = (jobId: string, unread?: boolean): AssistantInflightItem => ({
+      ...task, id: jobId, jobId, unread, state: 'completed', completedAt: 105_000,
+      resultSummary: '仅限收件箱查看的直报正文',
+    })
+    const ordinary = item('cluster-notify-hub-abc123', true)
+    const seen = item('cluster-notify-node-old-direct_0102', false)
+    const unknown = item('cluster-notify-node-unknown-direct_0102')
+    const direct = item('cluster-notify-node-a-direct_0102', true)
+    const capsule = (items: AssistantInflightItem[]) => (
+      <AssistantStatusCapsule {...handlers} items={items} runningCount={0} unreadCompletedCount={5} onOpenCluster={onOpenCluster} />
+    )
+    const initial = [ordinary, seen, unknown]
+    const { rerender } = render(capsule([...initial, direct]))
+    const open = async () => {
+      fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+      return screen.findByTestId('assistant-cluster-open')
+    }
+    const button = await open()
+    expect(button).toHaveAccessibleName('打开常驻集群，有未读岗位直报')
+    expect(button.querySelector('[data-status="unread"]')).not.toBeNull()
+    expect(button).not.toHaveTextContent('直报正文')
+    expect(button).not.toHaveTextContent('5')
+    fireEvent.click(button)
+    expect(onOpenCluster).toHaveBeenCalledTimes(1)
+    expect(handlers.markRead).not.toHaveBeenCalled()
+    expect(handlers.markAllRead).not.toHaveBeenCalled()
+    const reopened = await open()
+    expect(reopened).toHaveAccessibleName('打开常驻集群，有未读岗位直报')
+    rerender(capsule([...initial, { ...direct, unread: false }]))
+    expect(reopened).toHaveAccessibleName('打开常驻集群')
+    expect(reopened.querySelector('[data-status="unread"]')).toBeNull()
+  })
+
   it('传入 onOpenCluster 时在个人助理顶栏展示集群入口，点击先收起抽屉再打开集群画布', async () => {
     const onOpenCluster = vi.fn()
     const { rerender } = render(<AssistantStatusCapsule {...props()} />)

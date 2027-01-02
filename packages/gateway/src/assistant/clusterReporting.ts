@@ -1,5 +1,6 @@
 import type { ClusterNode, ClusterWorkEntry } from '@openclaude/protocol'
 import { randomUUID } from 'node:crypto'
+import { reportFingerprint } from './clusterReportFingerprint.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import type { AssistantClusterStore } from './clusterStore.js'
 import { redactTraceText, MAX_RUN_SUMMARY_CHARS } from './clusterRunsStore.js'
@@ -39,7 +40,8 @@ export function recordReport(ports: ReportPorts, uid: string, node: ClusterNode,
   const { store, inbox } = ports
   const mode = node.reportMode ?? 'handoff'
   const entry = { ...input, nodeId: node.id }
-  const merged = store.journal.repeated(uid, entry, mode)
+  const fingerprint = input.topic ? reportFingerprint(input.text) : null
+  const merged = store.journal.repeated(uid, entry, mode, fingerprint)
   const reply = input.kind === 'reply'
   const notify = !merged && !reply && (input.kind === 'failure' || mode === 'direct' ||
     (mode === 'escalate' && input.kind !== 'update'))
@@ -57,7 +59,7 @@ export function recordReport(ports: ReportPorts, uid: string, node: ClusterNode,
   }
   const route = reply ? 'thread' : merged ? 'merged' : sent ? 'inbox' : notify ? 'held'
     : mode === 'handoff' ? 'handoff' : 'copy'
-  if (store.journal.add(uid, { ...entry, route })) store.journal.follow(uid, { ...entry, route }, mode)
+  if (store.journal.add(uid, { ...entry, route })) store.journal.follow(uid, { ...entry, route }, mode, fingerprint)
   if (route === 'held') store.appendNodeLog(uid,node.id,'error','未能写入站内收件箱，报告已保留在岗位台账',input.at)
   return { sent, merged, route }
 }
