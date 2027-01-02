@@ -25,6 +25,7 @@ import time
 CANON = Path('/opt/openclaude/openclaude-v5-selfhost')
 WORK = Path('/var/lib/docker/volumes/oc-v5-data-u3/_data/workspace')
 ALIAS = Path('/home/agent/.openclaude/workspace')
+EXTRA_WORK_REPOS = ('.git-bare/smart-assistant.git',)
 RUN = Path('/run/openclaude-v5-selfhost')
 SEEDS = Path('/var/cache/openclaude-v5/worktree/tsc')
 TSX = Path('/tmp/tsx-0')
@@ -198,10 +199,28 @@ def accepted_tickets(wanted=None):
         return set()
 
 
+def extra_work_repos(personal):
+    if not personal:
+        return []
+    found = []
+    for rel in EXTRA_WORK_REPOS:
+        candidate = WORK / rel
+        try:
+            if (candidate.is_dir() and not candidate.is_symlink()
+                    and (candidate / 'HEAD').is_file()
+                    and (candidate / 'objects').is_dir()):
+                resolved = candidate.resolve(strict=True)
+                if resolved.is_relative_to(WORK.resolve()):
+                    found.append(resolved)
+        except OSError:
+            continue
+    return found
+
+
 def ticket_ids(repo, wt, meta):
     # Require an unambiguous task number from the tree/branch AND account
     # for other tickets on a shared commit. Keep anonymous scratch trees.
-    names = wt.name + ' ' + meta['branch']
+    names = wt.name + ' ' + meta.get('branch', '')
     ids = set(re.findall(r'(?i)ocv5-(\d+)\b', names))
     match = re.match(r'^wt-(\d+)\b', wt.name)
     if match:
@@ -238,6 +257,30 @@ def proof(repo, tip, head, merged):
         if git(repo, *delta, sha + '^', sha) == change:
             return 'squash-patch'
     raise Skip('unmerged')
+
+
+def proof_for_owner(repo, owner_repo, tip, head, merged, is_detached):
+    if owner_repo == repo:
+        reason = proof(repo, tip, head, merged)
+    else:
+        try:
+            reason = proof(repo, tip, head, merged)
+        except Skip as e:
+            if str(e) != 'unmerged':
+                raise
+            if not is_detached and head in merged:
+                reason = 'pr-oid'
+            else:
+                try:
+                    git(owner_repo, 'cat-file', '-e', tip + '^{commit}')
+                except subprocess.CalledProcessError:
+                    raise Skip('unmerged') from None
+                reason = proof(owner_repo, tip, head, merged)
+    # Detached checkouts have no local branch reference; only allow GC when HEAD
+    # is directly reachable from the authoritative trunk tip (never dangling).
+    if is_detached:
+        check(reason == 'ancestor', 'unmerged')
+    return reason
 
 
 def activity(wt, gd, head):
@@ -488,6 +531,16 @@ def release_guard(personal):
         yield
 
 
+def worktree_heads(repo):
+    heads = {d.get('HEAD') for d in dict(worktrees(repo)).values()}
+    for extra in extra_work_repos(repo == CANON):
+        try:
+            heads.update(d.get('HEAD') for d in dict(worktrees(extra)).values())
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return heads
+
+
 def sweep_cache(repo, apply, now, refs):
     paths, inodes = refs
     count = size = 0
@@ -511,7 +564,7 @@ def sweep_cache(repo, apply, now, refs):
                 count += 1
                 size += allocated
     if safe_dir(SEEDS):
-        protected = {d.get('HEAD') for _, d in worktrees(repo)}
+        protected = worktree_heads(repo)
         for p in SEEDS.iterdir():
             if not OID.fullmatch(p.name) or p.name in protected or not safe_dir(p):
                 continue
@@ -528,7 +581,7 @@ def sweep_cache(repo, apply, now, refs):
                     break
                 files.append(leaf)
             else:
-                if not files or p.name in {d.get('HEAD') for _, d in worktrees(repo)}:
+                if not files or p.name in worktree_heads(repo):
                     continue
                 # Never recursively delete a directory: only inspected leaf files.
                 for f in files:
@@ -613,38 +666,61 @@ def collect(args, repo, personal):
     print(f'[gc-worktrees] mode={"apply" if args.apply else "dry-run"} repo={repo} target={ref} minAgeHours={hours} rootDiskPct={pct}')
     early = early_cache(args, repo, personal, pct, now)
     started = time.monotonic()
-    trees = dict(worktrees(repo))
+    common = Path(lines(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')[0])
+    trees = {}
+    owners = {}
+    for wt, meta in dict(worktrees(repo)).items():
+        trees[wt] = meta
+        owners[wt] = (repo, common)
+    for extra in extra_work_repos(personal):
+        try:
+            extra_common = Path(lines(extra, 'rev-parse', '--path-format=absolute', '--git-common-dir')[0])
+            extra_trees = dict(worktrees(extra))
+        except (OSError, subprocess.SubprocessError):
+            print(f'[WARN] extra worktree repo skipped: {extra}')
+            continue
+        for wt, meta in extra_trees.items():
+            # Extra bare repos live inside WORK (container workspace volume), so
+            # container ALIAS paths always map to WORK even if a stale host path exists.
+            wt = Path(unalias(str(wt)))
+            if wt == extra or 'bare' in meta or wt in trees:
+                continue
+            trees[wt] = meta
+            owners[wt] = (extra, extra_common)
     skipped = collections.Counter()
     pending = []
     required = {}
     merged = merged_oids(repo, ref, args.merged_oids_file)
-    common = Path(lines(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')[0])
     for wt, meta in trees.items():
+        owner_repo, owner_common = owners[wt]
         try:
-            check(wt != repo and wt.name not in args.keep and wt.name != 'wt-arch-rot-audit'
+            check(wt != repo and wt != owner_repo and wt.name not in args.keep and wt.name != 'wt-arch-rot-audit'
                   and wt not in Path.cwd().parents and (Path.cwd() == Path('/') or Path.cwd() not in wt.parents)
                   and wt != Path.cwd(), 'protected')
             check('sessions' not in wt.parts and wt.parent.name in ('tmp', 'workspace')
                   and re.fullmatch(r'(?:wt|ocv5)-[a-zA-Z0-9_.-]+', wt.name)
                   and not wt.name.endswith(('-live', '-releases')), 'nonWt')
             check(wt.parent == WORK if personal else not wt.is_relative_to(WORK), 'protected')
-            check(wt.is_dir() and 'locked' not in meta and 'branch' in meta
-                  and meta['branch'] not in ('refs/heads/' + TRUNK, 'refs/heads/master', 'refs/heads/main'), 'locked')
+            is_detached = 'branch' not in meta
+            check(wt.is_dir() and 'locked' not in meta and 'bare' not in meta
+                  and ('branch' in meta or 'detached' in meta), 'locked')
+            if not is_detached:
+                check(meta['branch'] not in ('refs/heads/' + TRUNK, 'refs/heads/master', 'refs/heads/main'), 'locked')
             head = meta['HEAD']
             if args.reviewed:
                 check(any(x.startswith(f'{wt.name}:{head}:') for x in args.reviewed), 'unreviewed')
             check(wt.resolve() == wt and not (wt/'.git').is_symlink(), 'alias')
             gd = Path(lines(wt, 'rev-parse', '--absolute-git-dir')[0])
-            check(gd.parent == common/'worktrees' and gd.resolve() == gd and
+            check(gd.parent == owner_common/'worktrees' and gd.resolve() == gd and
                   gitdir_backlink(gd) == translate_ws(str(wt/'.git')), 'alias')
             lease(wt)
             if personal:
                 active = activity(wt, gd, head)
                 check(active <= cutoff, 'recent')
-                required[wt] = ticket_ids(repo, wt, meta)
+                required[wt] = ticket_ids(owner_repo, wt, meta)
             else:
                 clean(wt)
-            reason = proof(repo, tip, head, merged)
+            reason = proof_for_owner(repo, owner_repo, tip, head, merged, is_detached)
             active = activity(wt, gd, head)
             check(active <= cutoff, 'recent')
             pending.append((wt, head, reason))
@@ -757,15 +833,16 @@ def collect(args, repo, personal):
             print('[SKIP:unreviewed]', wt)
             continue
         try:
+            owner_repo, _ = owners[wt]
             with release_guard(personal):
-                current = dict(worktrees(repo))
+                current = dict(worktrees(owner_repo))
                 check(current.get(wt) == trees[wt], 'drift')
-                check(not personal or accepted(repo, wt, trees[wt], done), 'not-accepted')
+                check(not personal or accepted(owner_repo, wt, trees[wt], done), 'not-accepted')
                 new_digest, _, stamps = eligible_details(wt, head, cutoff, personal,
                                                         references(personal, True), links)
                 check(new_digest == digest, 'drift')
-                # Preserve the source via its original local branch. Never force
-                # removal if Git detects a race, a new file or an active lock.
+                # Preserve the source via its original local branch (or direct trunk
+                # ancestry for detached checkouts). Never force removal on race/lock.
                 check(verify(wt, head, cutoff, personal) == stamps, 'drift')
                 if personal:
                     check(wt not in direct_donors(dependency_fence(roots)), 'referenced')
@@ -774,16 +851,16 @@ def collect(args, repo, personal):
                     lease(wt)
                 gd = Path(lines(wt, 'rev-parse', '--absolute-git-dir')[0])
                 align_worktree_gitdir_for_remove(wt, gd)
-                print('[BEGIN]', desc, 'branch=' + trees[wt]['branch'], flush=True)
+                print('[BEGIN]', desc, 'branch=' + trees[wt].get('branch', '(detached)'), flush=True)
                 # Only ignore the verified stamp names in this Git invocation.
                 # Do not pre-delete stamps if removal is refused.
                 if stamps:
                     with tempfile.NamedTemporaryFile('w') as ignore:
                         ignore.writelines('/' + name + '\n' for name in stamps)
                         ignore.flush()
-                        git(repo, '-c', 'core.excludesFile=' + ignore.name, 'worktree', 'remove', str(wt))
+                        git(owner_repo, '-c', 'core.excludesFile=' + ignore.name, 'worktree', 'remove', str(wt))
                 else:
-                    git(repo, 'worktree', 'remove', str(wt))
+                    git(owner_repo, 'worktree', 'remove', str(wt))
                 print('[REMOVE]', wt, head, flush=True)
                 fence = {p: key for p, key in fence.items() if wt not in p.parents}
                 total += size

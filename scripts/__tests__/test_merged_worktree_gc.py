@@ -435,6 +435,196 @@ class GuardTest(unittest.TestCase):
             host_style = str(fake_container_ws / 'main-repo')
             self.assertEqual(gc.translate_ws(host_style), str(repo))
 
+    def test_detached_ancestor_worktree_collected_but_unanchored_detached_preserved(self):
+        git_env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME='Test',
+            GIT_AUTHOR_EMAIL='test@example.com',
+            GIT_COMMITTER_NAME='Test',
+            GIT_COMMITTER_EMAIL='test@example.com',
+            GIT_CONFIG_NOSYSTEM='1',
+            GIT_CONFIG_GLOBAL='/dev/null',
+        )
+
+        def run_git(cwd, *cmd):
+            return gc.subprocess.check_output(['git', '-C', str(cwd), *cmd], env=git_env).decode().strip()
+
+        ws = self.root / 'workspace'
+        repo = ws / 'main-repo'
+        repo.mkdir(parents=True)
+        run_git(repo, 'init', '-q', '-b', gc.TRUNK)
+        (repo / 'README.md').write_text('trunk\n')
+        run_git(repo, 'add', 'README.md')
+        run_git(repo, 'commit', '-qm', 'init')
+
+        # 1. Detached checkout directly on trunk ancestor -> eligible
+        wt_ok = ws / 'wt-detached-merged'
+        run_git(repo, 'worktree', 'add', '-q', '--detach', str(wt_ok), gc.TRUNK)
+
+        # 2. Detached checkout with an unmerged commit -> must be preserved
+        wt_unmerged = ws / 'wt-detached-unmerged'
+        run_git(repo, 'worktree', 'add', '-q', '--detach', str(wt_unmerged), gc.TRUNK)
+        (wt_unmerged / 'wip.txt').write_text('wip\n')
+        run_git(wt_unmerged, 'add', 'wip.txt')
+        run_git(wt_unmerged, 'commit', '-qm', 'unmerged detached commit')
+
+        # 3. Detached checkout whose diff was squash-merged into trunk (detached OID not reachable) -> must be preserved
+        wt_squash = ws / 'wt-detached-squash'
+        run_git(repo, 'worktree', 'add', '-q', '--detach', str(wt_squash), gc.TRUNK)
+        (wt_squash / 'sq.txt').write_text('squashed\n')
+        run_git(wt_squash, 'add', 'sq.txt')
+        run_git(wt_squash, 'commit', '-qm', 'detached squash source')
+        (repo / 'sq.txt').write_text('squashed\n')
+        run_git(repo, 'add', 'sq.txt')
+        run_git(repo, 'commit', '-qm', 'squash commit on trunk')
+
+        # 4. Explicitly locked detached checkout -> must stay locked
+        wt_locked = ws / 'wt-detached-locked'
+        run_git(repo, 'worktree', 'add', '-q', '--detach', str(wt_locked), gc.TRUNK)
+        run_git(repo, 'worktree', 'lock', '--reason', 'manual hold', str(wt_locked))
+
+        old = time.time() - 72 * 3600
+        for wt in (wt_ok, wt_unmerged, wt_squash, wt_locked):
+            gd = Path(run_git(wt, 'rev-parse', '--absolute-git-dir'))
+            log = gd / 'logs/HEAD'
+            log.write_text(re.sub(r'> \d+ ([+-]\d{4})', rf'> {int(old)} \1', log.read_text()))
+            for p in (wt, gd / 'HEAD', gd / 'index', log):
+                if p.exists():
+                    os.utime(p, (old, old))
+
+        args_apply = gc.argparse.Namespace(
+            target_branch=gc.TRUNK, merged_oids_file=None, min_age_hours=24,
+            keep=[], apply=True, scheduled=False, reviewed=None)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            gc.collect(args_apply, repo, False)
+        text = out.getvalue()
+        self.assertIn('removed=1', text)
+        self.assertIn('branch=(detached)', text)
+        self.assertFalse(wt_ok.exists())
+        self.assertTrue(wt_unmerged.exists())
+        self.assertTrue(wt_squash.exists())
+        self.assertTrue(wt_locked.exists())
+        self.assertIn(f'[SKIP:locked] {wt_locked}', text)
+        self.assertIn(f'[SKIP:unmerged] {wt_unmerged}', text)
+        self.assertIn(f'[SKIP:unmerged] {wt_squash}', text)
+
+    def test_personal_scans_extra_bare_work_repo_and_protects_cross_repo_donors(self):
+        git_env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME='Test',
+            GIT_AUTHOR_EMAIL='test@example.com',
+            GIT_COMMITTER_NAME='Test',
+            GIT_COMMITTER_EMAIL='test@example.com',
+            GIT_CONFIG_NOSYSTEM='1',
+            GIT_CONFIG_GLOBAL='/dev/null',
+        )
+
+        def run_git(cwd, *cmd):
+            return gc.subprocess.check_output(['git', '-C', str(cwd), *cmd], env=git_env).decode().strip()
+
+        origin = self.root / 'origin.git'
+        origin.mkdir()
+        run_git(origin, 'init', '-q', '--bare', '-b', gc.TRUNK)
+
+        canon = self.root / 'canon'
+        canon.mkdir()
+        run_git(canon, 'init', '-q', '-b', gc.TRUNK)
+        run_git(canon, 'remote', 'add', 'origin', str(origin))
+        (canon / 'README.md').write_text('v1\n')
+        run_git(canon, 'add', 'README.md')
+        run_git(canon, 'commit', '-qm', 'init')
+        run_git(canon, 'push', '-q', '-u', 'origin', gc.TRUNK)
+
+        host_ws = self.root / 'host_vol' / 'workspace'
+        fake_container_ws = self.root / 'container_alias' / 'workspace'
+        bare = host_ws / '.git-bare' / 'smart-assistant.git'
+        bare.parent.mkdir(parents=True)
+        run_git(self.root, 'clone', '-q', '--bare', str(origin), str(bare))
+
+        # Advance origin & canon with a new commit so bare's refs intentionally lag behind canon!
+        (canon / 'CHANGELOG.md').write_text('v2\n')
+        run_git(canon, 'add', 'CHANGELOG.md')
+        run_git(canon, 'commit', '-qm', 'advance trunk')
+        run_git(canon, 'push', '-q', 'origin', gc.TRUNK)
+        run_git(canon, 'fetch', '-q', 'origin', gc.TRUNK)
+
+        wt_container = host_ws / 'wt-bare-container-merged'
+        wt_detached = host_ws / 'wt-bare-detached-merged'
+        wt_unmerged = host_ws / 'wt-bare-unmerged'
+        wt_donor = host_ws / 'wt-bare-donor'
+        wt_consumer = host_ws / 'wt-canon-consumer'
+
+        run_git(bare, 'worktree', 'add', '-q', '-b', 'feat/bare-merged', str(wt_container), gc.TRUNK)
+        run_git(bare, 'worktree', 'add', '-q', '--detach', str(wt_detached), gc.TRUNK)
+        run_git(bare, 'worktree', 'add', '-q', '-b', 'feat/bare-unmerged', str(wt_unmerged), gc.TRUNK)
+        (wt_unmerged / 'draft.txt').write_text('unpushed\n')
+        run_git(wt_unmerged, 'add', 'draft.txt')
+        run_git(wt_unmerged, 'commit', '-qm', 'local unmerged work')
+        run_git(bare, 'worktree', 'add', '-q', '-b', 'feat/bare-donor', str(wt_donor), gc.TRUNK)
+        run_git(canon, 'worktree', 'add', '-q', '-b', 'feat/canon-consumer', str(wt_consumer), gc.TRUNK)
+        (wt_consumer / 'node_modules').mkdir()
+        (wt_consumer / 'node_modules' / 'linked-lib').symlink_to(fake_container_ws / wt_donor.name / 'README.md')
+
+        old = time.time() - 72 * 3600
+        for wt in (wt_container, wt_detached, wt_unmerged, wt_donor, wt_consumer):
+            gd = Path(run_git(wt, 'rev-parse', '--absolute-git-dir'))
+            log = gd / 'logs/HEAD'
+            log.write_text(re.sub(r'> \d+ ([+-]\d{4})', rf'> {int(old)} \1', log.read_text()))
+            for child in list(wt.rglob('*')) + [wt, gd / 'HEAD', gd / 'index', log]:
+                if child.exists() and not child.is_symlink():
+                    os.utime(child, (old, old))
+
+        gd_c = Path(run_git(wt_container, 'rev-parse', '--absolute-git-dir'))
+        (wt_container / '.git').write_text(f'gitdir: {fake_container_ws / gd_c.relative_to(host_ws)}\n')
+        (gd_c / 'gitdir').write_text(f'{fake_container_ws / wt_container.relative_to(host_ws) / ".git"}\n')
+        os.utime(wt_container / '.git', (old, old))
+        os.utime(wt_container, (old, old))
+
+        gd_d = Path(run_git(wt_detached, 'rev-parse', '--absolute-git-dir'))
+        (wt_detached / '.git').write_text(f'gitdir: {os.path.relpath(gd_d, wt_detached)}\n')
+        os.utime(wt_detached / '.git', (old, old))
+        os.utime(wt_detached, (old, old))
+
+        reg = self.root / 'registry.json'
+        reg.write_text('{"worktrees": {}}')
+        orig_read_bytes = Path.read_bytes
+
+        def fake_read_bytes(path_obj):
+            if str(path_obj) == '/opt/openclaude/worktrees-registry.json':
+                return reg.read_bytes()
+            return orig_read_bytes(path_obj)
+
+        @contextlib.contextmanager
+        def noop_guard(_personal):
+            yield
+
+        args_apply = gc.argparse.Namespace(
+            target_branch=None, merged_oids_file=None, min_age_hours=24,
+            keep=['wt-canon-consumer'], apply=True, scheduled=False, reviewed=None)
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(patch.multiple(gc, WORK=host_ws, ALIAS=fake_container_ws, CANON=canon))
+            stack.enter_context(patch.object(Path, 'read_bytes', fake_read_bytes))
+            stack.enter_context(patch.object(gc, 'disk', return_value=92))
+            stack.enter_context(patch.object(gc, 'references', return_value=(set(), set())))
+            stack.enter_context(patch.object(gc, 'accepted_tickets', return_value=set()))
+            stack.enter_context(patch.object(gc, 'release_guard', side_effect=noop_guard))
+            stack.enter_context(patch.object(gc, 'sweep_cache', return_value=0))
+            gc.collect(args_apply, canon, True)
+
+        text = out.getvalue()
+        self.assertIn('removed=2', text)
+        self.assertFalse(wt_container.exists())
+        self.assertFalse(wt_detached.exists())
+        self.assertTrue(wt_unmerged.exists())
+        self.assertTrue(wt_donor.exists())
+        self.assertTrue(wt_consumer.exists())
+        self.assertTrue(bare.exists())
+        self.assertIn(f'[SKIP:unmerged] {wt_unmerged}', text)
+        self.assertIn(f'[SKIP:referenced] {wt_donor}', text)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -450,4 +452,94 @@ test('revalidation cannot reuse a cached success after the listener changes', as
   await assert.rejects(proc.waitHealthy(), { code: 'DESKTOP_BOOT_MISMATCH' })
   assert.equal(attempts[0].killed, true)
   assert.equal(states.at(-1).executionReady, false)
+})
+
+test('stub-gateway fixture exits promptly instead of leaking as orphan when parent is SIGKILLd', { timeout: 15_000 }, async () => {
+  const port = await freePort()
+  const helperScript = `
+    import { spawn } from 'node:child_process';
+    const child = spawn(process.execPath, [process.argv[1]], {
+      env: { ...process.env, OPENCLAUDE_GATEWAY_PORT: process.argv[2] },
+      stdio: 'ignore',
+    });
+    process.stdout.write(String(child.pid) + '\\n');
+    setInterval(() => {}, 10000);
+  `
+  const parent = spawn(process.execPath, ['--input-type=module', '-e', helperScript, stubGateway, String(port)], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let stubPid = 0
+  try {
+    stubPid = await new Promise((resolve, reject) => {
+      let buf = ''
+      parent.stdout.on('data', chunk => {
+        buf += chunk.toString('utf8')
+        const line = buf.split('\n')[0].trim()
+        if (line && /^\d+$/.test(line)) resolve(Number(line))
+      })
+      parent.once('exit', code => reject(new Error(`helper parent exited early: ${code}`)))
+      setTimeout(() => reject(new Error('timed out waiting for stub pid')), 5000).unref?.()
+    })
+
+    // Wait for stub-gateway to bind and answer /healthz
+    const deadlineReady = Date.now() + 5000
+    let healthy = false
+    while (Date.now() < deadlineReady) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/healthz`)
+        if (res.ok) {
+          healthy = true
+          break
+        }
+      } catch { /* retry */ }
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.equal(healthy, true, 'stub-gateway must become healthy before killing parent')
+
+    // Simulate abrupt test runner / hostMain death via SIGKILL
+    parent.kill('SIGKILL')
+    await new Promise(resolve => parent.once('exit', resolve))
+
+    // Stub must self-exit promptly and release its listening port (even if a container subreaper delays reaping a zombie)
+    const isStubGone = () => {
+      if (process.platform === 'linux') {
+        try {
+          const stat = fs.readFileSync(`/proc/${stubPid}/stat`, 'utf8')
+          const rparen = stat.lastIndexOf(')')
+          if (rparen !== -1 && stat.slice(rparen + 2).split(' ')[0] === 'Z') return true
+        } catch (err) {
+          if (err && err.code === 'ENOENT') return true
+        }
+      }
+      try {
+        process.kill(stubPid, 0)
+        return false
+      } catch (err) {
+        return Boolean(err && err.code === 'ESRCH')
+      }
+    }
+
+    const deadlineExit = Date.now() + 4000
+    let exited = false
+    while (Date.now() < deadlineExit) {
+      if (isStubGone()) {
+        exited = true
+        break
+      }
+      await new Promise(r => setTimeout(r, 100))
+    }
+    assert.equal(exited, true, `stub-gateway (pid ${stubPid}) must exit after parent SIGKILL`)
+
+    // Confirm the TCP port is actually released and can be rebound immediately
+    await new Promise((resolve, reject) => {
+      const probe = net.createServer()
+      probe.once('error', reject)
+      probe.listen(port, '127.0.0.1', () => probe.close(resolve))
+    })
+  } finally {
+    try { parent.kill('SIGKILL') } catch { /* */ }
+    if (stubPid > 0) {
+      try { process.kill(stubPid, 'SIGKILL') } catch { /* */ }
+    }
+  }
 })

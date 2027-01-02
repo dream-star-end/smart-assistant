@@ -3,6 +3,7 @@
  * Stub gateway child for Host tests. Binds loopback, echoes local-bridge,
  * healthz capabilities, optional /ws upgrade.
  */
+import fs from 'node:fs'
 import http from 'node:http'
 import { attachWssUpgrade } from '../../src/tunnel/wss.mjs'
 
@@ -81,7 +82,49 @@ if (crashAfter > 0) {
   setTimeout(() => process.exit(2), crashAfter).unref?.()
 }
 
-process.on('SIGTERM', () => {
+let shuttingDown = false
+function shutdown() {
+  if (shuttingDown) return
+  shuttingDown = true
   server.close(() => process.exit(0))
+  server.closeAllConnections?.()
   setTimeout(() => process.exit(0), 200).unref?.()
-})
+}
+
+function readCurrentPpid() {
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync('/proc/self/stat', 'utf8')
+      const rparen = stat.lastIndexOf(')')
+      if (rparen !== -1) {
+        const ppid = Number(stat.slice(rparen + 2).split(' ')[1])
+        if (Number.isInteger(ppid) && ppid > 0) return ppid
+      }
+    } catch { /* fallback to kill(0) */ }
+  }
+  return process.ppid
+}
+
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)
+if (process.send) {
+  process.on('disconnect', shutdown)
+}
+
+// Exit promptly if the parent test runner or hostMain is SIGKILL'd and this
+// fixture is reparented to init/subreaper or its original parent disappears.
+const initialPpid = process.ppid
+if (initialPpid > 1) {
+  const parentWatch = setInterval(() => {
+    if (readCurrentPpid() !== initialPpid) {
+      shutdown()
+      return
+    }
+    try {
+      process.kill(initialPpid, 0)
+    } catch (err) {
+      if (err && err.code === 'ESRCH') shutdown()
+    }
+  }, 500)
+  parentWatch.unref?.()
+}
